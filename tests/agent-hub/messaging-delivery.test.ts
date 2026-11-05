@@ -337,6 +337,27 @@ describe("message notification delivery", () => {
 		expect(sendUserMessage.mock.calls[1]?.[0]).toContain("1 new message");
 	});
 
+	it("does not steer for agent-channel mail even when chat steering is enabled", () => {
+		const agentTransport = makeTransport();
+		registerChannel("agent", agentTransport);
+		try {
+			setContext(false);
+			agentTransport.push({ id: "a1", from: "peer", text: "hi", ts: Date.now() });
+			core.schedulePoke();
+			vi.advanceTimersByTime(2_000);
+			// Only "matrix" is opted in; peer mail must not interrupt the run.
+			expect(pokeCount()).toBe(0);
+
+			// The idle boundary still announces it with the exact count.
+			setContext(true);
+			core.pokeNow();
+			expect(pokeCount()).toBe(1);
+			expect(sendUserMessage.mock.calls[0]?.[0]).toContain("1 new message");
+		} finally {
+			unregisterChannel("agent");
+		}
+	});
+
 	it("does not steer a busy agent when no chat channel is opted in", () => {
 		core.dispose();
 		core = new MessagingCore(
