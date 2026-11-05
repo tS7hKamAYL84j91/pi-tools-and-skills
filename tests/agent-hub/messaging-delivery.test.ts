@@ -73,9 +73,10 @@ function makeRegistry(): Registry {
 	} as unknown as Registry;
 }
 
-function makeContext(isIdle: boolean): ExtensionContext {
+function makeContext(isIdle: boolean, hasPendingMessages = false): ExtensionContext {
 	return {
 		isIdle: vi.fn(() => isIdle),
+		hasPendingMessages: vi.fn(() => hasPendingMessages),
 		hasUI: false,
 		cwd: "/tmp/gm",
 		ui: { notify: vi.fn(), setStatus: vi.fn() },
@@ -95,7 +96,7 @@ beforeEach(() => {
 	core = new MessagingCore(
 		{ sendUserMessage } as unknown as ExtensionAPI,
 		makeRegistry(),
-		{ send: transport, broadcast: transport },
+		{ send: transport, broadcast: transport, busySteerChannels: ["matrix"] },
 	);
 });
 
@@ -105,8 +106,8 @@ afterEach(() => {
 	vi.useRealTimers();
 });
 
-function setContext(isIdle: boolean): void {
-	core.setContext(makeContext(isIdle));
+function setContext(isIdle: boolean, hasPendingMessages = false): void {
+	core.setContext(makeContext(isIdle, hasPendingMessages));
 }
 
 function pokeCount(): number {
@@ -127,27 +128,65 @@ describe("message notification delivery", () => {
 		);
 	});
 
-	it("holds the announcement while a turn is running instead of queueing a stale count", () => {
+	it("steers a busy agent mid-run for chat mail, then counts exactly when idle", () => {
 		setContext(false);
 		transport.push({ id: "$1", from: "matrix:jim", text: "hi", ts: Date.now() });
 		core.schedulePoke();
 		vi.advanceTimersByTime(2_000);
 
-		// A queued follow-up cannot be recalled; a running turn may still drain this mail.
-		expect(pokeCount()).toBe(0);
+		// A queued follow-up cannot be recalled and the running turn may still drain
+		// this mail, so the busy notice carries no count that could go stale.
+		expect(pokeCount()).toBe(1);
+		expect(sendUserMessage.mock.calls[0]?.[0]).not.toMatch(/\d/);
+		expect(sendUserMessage.mock.calls[0]?.[1]).toEqual({ deliverAs: "steer" });
 
+		// The run settles with the mail unread: the idle path announces the exact count.
 		setContext(true);
 		core.pokeNow();
-		expect(pokeCount()).toBe(1);
-		expect(sendUserMessage.mock.calls[0]?.[1]).toEqual({ deliverAs: "followUp" });
+		expect(pokeCount()).toBe(2);
+		expect(sendUserMessage.mock.calls[1]?.[0]).toContain("1 new message");
 	});
 
-	it("never announces mail the previous turn already drained (issue 57)", () => {
+	it("does not stack busy notices behind an already queued message", () => {
+		setContext(false);
+		transport.push({ id: "$1", from: "matrix:jim", text: "one", ts: Date.now() });
+		core.schedulePoke();
+		vi.advanceTimersByTime(2_000);
+		expect(pokeCount()).toBe(1);
+
+		// The notice is still queued; more mail must not queue another prompt.
+		setContext(false, true);
+		transport.push({ id: "$2", from: "matrix:jim", text: "two", ts: Date.now() });
+		core.schedulePoke();
+		vi.advanceTimersByTime(2_000);
+		expect(pokeCount()).toBe(1);
+	});
+
+	it("one busy notice covers a burst, and a later chat batch may be noticed again", () => {
+		setContext(false);
+		transport.push({ id: "$1", from: "matrix:jim", text: "one", ts: Date.now() });
+		transport.push({ id: "$2", from: "matrix:jim", text: "two", ts: Date.now() });
+		core.schedulePoke();
+		vi.advanceTimersByTime(2_000);
+		expect(pokeCount()).toBe(1);
+
+		// The notice was pulled by a turn and the model did not read; the run is
+		// still going. Genuinely new mail is worth one more count-free notice.
+		core.noteTurnBoundary();
+		transport.push({ id: "$3", from: "matrix:jim", text: "three", ts: Date.now() });
+		core.schedulePoke();
+		vi.advanceTimersByTime(2_000);
+		expect(pokeCount()).toBe(2);
+		expect(sendUserMessage.mock.calls[1]?.[0]).not.toMatch(/\d/);
+	});
+
+	it("never re-announces mail the running turn already drained (issue 57)", () => {
 		setContext(false);
 		transport.push({ id: "$1", from: "matrix:jim", text: "hi", ts: Date.now() });
 		core.schedulePoke();
 		vi.advanceTimersByTime(2_000);
-		expect(pokeCount()).toBe(0);
+		// One count-free busy notice; no number can be wrong later.
+		expect(pokeCount()).toBe(1);
 
 		// The running turn reads and acknowledges the same mail.
 		expect(core.drainAllChannels()).toHaveLength(1);
@@ -155,8 +194,8 @@ describe("message notification delivery", () => {
 		core.schedulePoke();
 		vi.advanceTimersByTime(120_000);
 
-		// No phantom "1 new message" for a verified-empty inbox.
-		expect(pokeCount()).toBe(0);
+		// No additional reminder for a verified-empty inbox.
+		expect(pokeCount()).toBe(1);
 		expect(transport.pendingCount("")).toBe(0);
 	});
 
@@ -282,7 +321,38 @@ describe("message notification delivery", () => {
 		expect(pokeCount()).toBe(0);
 	});
 
-	it("recovers when injection throws", () => {
+	it("recovers a busy notice injection failure and still reminds when idle", () => {
+		setContext(false);
+		transport.push({ id: "$1", from: "matrix:jim", text: "hi", ts: Date.now() });
+		sendUserMessage.mockImplementationOnce(() => {
+			throw new Error("compaction in progress");
+		});
+		core.pokeNow();
+		expect(pokeCount()).toBe(1);
+
+		// The failed notice is not recorded as announced; the idle path retries.
+		setContext(true);
+		core.pokeNow();
+		expect(pokeCount()).toBe(2);
+		expect(sendUserMessage.mock.calls[1]?.[0]).toContain("1 new message");
+	});
+
+	it("does not steer a busy agent when no chat channel is opted in", () => {
+		core.dispose();
+		core = new MessagingCore(
+			{ sendUserMessage } as unknown as ExtensionAPI,
+			makeRegistry(),
+			{ send: transport, broadcast: transport },
+		);
+		setContext(false);
+		transport.push({ id: "$1", from: "matrix:jim", text: "hi", ts: Date.now() });
+		core.schedulePoke();
+		vi.advanceTimersByTime(2_000);
+		// Default stays fail-closed: mail waits for the idle boundary.
+		expect(pokeCount()).toBe(0);
+	});
+
+	it("recovers when an idle reminder injection throws", () => {
 		setContext(true);
 		transport.push({ id: "$1", from: "matrix:jim", text: "hi", ts: Date.now() });
 		sendUserMessage.mockImplementationOnce(() => {
@@ -295,4 +365,5 @@ describe("message notification delivery", () => {
 		vi.advanceTimersByTime(30_000);
 		expect(pokeCount()).toBe(2);
 	});
+
 });

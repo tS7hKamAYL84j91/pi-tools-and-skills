@@ -40,6 +40,8 @@ export class MessagingCore {
 	private lastPokeAt = 0;
 	private turnSincePoke = false;
 	private pokeRetries = 0;
+	/** Unread count most recently announced to a session that was mid-run. */
+	private busyNoticeCount = 0;
 
 	constructor(
 		private pi: ExtensionAPI,
@@ -95,6 +97,7 @@ export class MessagingCore {
 		this.lastPokeAt = 0;
 		this.turnSincePoke = false;
 		this.pokeRetries = 0;
+		this.busyNoticeCount = 0;
 	}
 
 	/**
@@ -127,10 +130,15 @@ export class MessagingCore {
 		if (!force && !this.isIdle()) {
 			// Never queue a count-bearing prompt into a running turn: message_read can
 			// drain the same mail before the follow-up lands, which is the phantom
-			// "N new messages" prompt (issue 57). Re-evaluate at the next boundary.
+			// "N new messages" prompt (issue 57). Announce without a count instead, so a
+			// long run sees mail at its next turn rather than only when it settles.
+			this.noticeBusyMail();
 			this.schedulePoke();
 			return;
 		}
+		// The session is idle, so a fresh count is exact: the count-bearing reminder
+		// supersedes any count-free notice sent while it was busy.
+		this.busyNoticeCount = 0;
 		const count = this.totalPending();
 		if (count === 0) {
 			this.resetPokeState();
@@ -182,6 +190,57 @@ export class MessagingCore {
 			this.turnSincePoke = previousTurn;
 			this.schedulePoke();
 		}
+	}
+
+	/**
+	 * Announce unread mail to a session that is mid-run.
+	 *
+	 * Count-free by construction: the running turn may drain this mail before the
+	 * notice is pulled, so a queued number could be wrong when read. At most one
+	 * notice per unread batch, and none while the session already has a queued
+	 * message, so a burst cannot stack reminders. If the run ends with the mail
+	 * still unread, the idle path announces it again with an exact count.
+	 */
+	private noticeBusyMail(): void {
+		const steered = this.config.busySteerChannels ?? [];
+		if (steered.length === 0) return;
+		const count = this.pendingOn(steered);
+		if (count === 0) {
+			this.busyNoticeCount = 0;
+			return;
+		}
+		if (count <= this.busyNoticeCount) return;
+		if (this.hasQueuedMessages()) return;
+		try {
+			// steer, not followUp: a follow-up is drained only at the end of the run,
+			// which is the same latency as the idle gate. Steering is delivered after
+			// the current tool call, before the next model call, so a long run sees
+			// the mail while it is still working.
+			this.pi.sendUserMessage(
+				"New message in your Matrix chat. Use message_read to see it.",
+				{ deliverAs: "steer" },
+			);
+			this.busyNoticeCount = count;
+		} catch {
+			// Stay unannounced; the idle reminder still fires at the next boundary.
+		}
+	}
+
+	/** Pending inbound count across the named channels only. */
+	private pendingOn(channels: readonly string[]): number {
+		const record = this.registry.getRecord();
+		if (!record) return 0;
+		let count = 0;
+		for (const [name, transport] of getChannels()) {
+			if (channels.includes(name)) count += transport.pendingCount(record.id);
+		}
+		return count;
+	}
+
+	/** Whether the session already has a steering or follow-up message queued. */
+	private hasQueuedMessages(): boolean {
+		const ctx = this.extensionCtx;
+		return typeof ctx?.hasPendingMessages === "function" ? ctx.hasPendingMessages() : false;
 	}
 
 	drainAllChannels(): ChannelMessage[] {

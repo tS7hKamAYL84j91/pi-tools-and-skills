@@ -67,6 +67,10 @@ function setupPanopticon(pi: ExtensionAPI): void {
 		send: maildir,
 		broadcast: maildir,
 		onMessage: (text) => reconciler.handleInboundMessage(text),
+		// Human chat is the one channel where a mid-run steer is worth the
+		// interruption (the rendered channel label is "matrix"). Agent mail keeps
+		// the idle-boundary contract, so peers cannot redirect an autonomous run.
+		busySteerChannels: ["matrix"],
 	})(pi, registry);
 	const spawner = setupSpawner(pi, registry);
 	setupPeek(pi, registry, listMode);
