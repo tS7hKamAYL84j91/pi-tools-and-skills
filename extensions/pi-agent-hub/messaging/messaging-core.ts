@@ -216,8 +216,9 @@ export class MessagingCore {
 			// which is the same latency as the idle gate. Steering is delivered after
 			// the current tool call, before the next model call, so a long run sees
 			// the mail while it is still working.
+			const where = steered.length === 1 ? `the ${steered[0]} channel` : `${steered.join(", ")} channels`;
 			this.pi.sendUserMessage(
-				"New message in your Matrix chat. Use message_read to see it.",
+				`New message on ${where}. Use message_read to see it.`,
 				{ deliverAs: "steer" },
 			);
 			this.busyNoticeCount = count;

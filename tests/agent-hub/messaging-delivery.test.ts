@@ -138,6 +138,8 @@ describe("message notification delivery", () => {
 		// this mail, so the busy notice carries no count that could go stale.
 		expect(pokeCount()).toBe(1);
 		expect(sendUserMessage.mock.calls[0]?.[0]).not.toMatch(/\d/);
+		// The notice names only the opted-in channel; it does not hardcode one.
+		expect(sendUserMessage.mock.calls[0]?.[0]).toContain("matrix");
 		expect(sendUserMessage.mock.calls[0]?.[1]).toEqual({ deliverAs: "steer" });
 
 		// The run settles with the mail unread: the idle path announces the exact count.

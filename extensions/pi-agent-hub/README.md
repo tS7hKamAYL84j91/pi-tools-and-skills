@@ -44,11 +44,11 @@ notifications. Watchers and timers stop on session shutdown/reload.
 
 Channels listed in `MessagingConfig.busySteerChannels` (agent-hub opts in only
 for the human Matrix chat channel) additionally get one count-free steer while
-the agent is mid-run: "New message in your Matrix chat. Use
-message_read to see it." That reaches the running session at its next model call
-instead of waiting for the whole run to settle; no count is queued, so it cannot
-go stale. All other mail, including agent-to-agent mail, keeps the idle boundary,
-so a peer cannot redirect an autonomous run.
+the agent is mid-run, naming only those channels: "New message on the matrix
+channel. Use message_read to see it." That reaches the running session at its
+next model call instead of waiting for the whole run to settle; no count is
+queued, so it cannot go stale. All other mail, including agent-to-agent mail,
+keeps the idle boundary, so a peer cannot redirect an autonomous run.
 
 After `message_read`, agents should continue already-authorized work when the
 message resolves a blocker, not merely acknowledge it. Message contents remain
