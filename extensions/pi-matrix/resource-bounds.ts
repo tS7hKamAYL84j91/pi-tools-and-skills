@@ -191,6 +191,11 @@ export class BoundedTaskSet {
 		}
 	}
 
+	/** Whether the set still accepts work (false once closeAndDrain starts). */
+	isOpen(): boolean {
+		return this.accepting;
+	}
+
 	/** True when no callback is running and nothing is queued behind the bound. */
 	idle(): boolean {
 		return this.active.size === 0 && this.pending.length === 0;

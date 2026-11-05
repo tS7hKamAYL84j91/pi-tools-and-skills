@@ -149,6 +149,12 @@ export class MatrixJsSdkAdapter implements MatrixClientAdapter {
 	 */
 	private canPersistCursor?: () => boolean;
 	private readonly callbackTasks = new BoundedTaskSet(MAX_CALLBACK_TASKS);
+	/**
+	 * An ingress event was refused because the callback set had closed for
+	 * shutdown. That event's sync cursor must never become durable: a restart
+	 * would then resume past mail that was never delivered.
+	 */
+	private cursorUnsafe = false;
 	/** Wall clock at start; only used to reject replay when no token was saved. */
 	private startWallClockMs = Date.now();
 	/**
@@ -166,6 +172,7 @@ export class MatrixJsSdkAdapter implements MatrixClientAdapter {
 
 	async start(config: MatrixConfig, callbacks: MatrixAdapterCallbacks): Promise<void> {
 		this.callbackTasks.open();
+		this.cursorUnsafe = false;
 		this.callbacks = callbacks;
 		const sdk = await this.loadSdk();
 		await silenceSdkGlobalLogger(callbacks.onLog);
@@ -325,6 +332,9 @@ export class MatrixJsSdkAdapter implements MatrixClientAdapter {
 			// reached the transport buffer yet, so an empty buffer is not proof that
 			// this cursor is safe to make durable.
 			if (!this.callbackTasks.idle()) return;
+			// Nor when an event in this generation was refused at shutdown: persisting
+			// would skip it forever instead of re-syncing it on the next start.
+			if (this.cursorUnsafe) return;
 			await this.persistCursor(token, callbacks);
 		});
 	}
@@ -335,6 +345,7 @@ export class MatrixJsSdkAdapter implements MatrixClientAdapter {
 		if (!token || token === this.persistedToken) return;
 		if (this.canPersistCursor && !this.canPersistCursor()) return;
 		if (!this.callbackTasks.idle()) return;
+		if (this.cursorUnsafe) return;
 		await this.persistCursor(token, this.callbacks);
 	}
 
@@ -422,6 +433,7 @@ export class MatrixJsSdkAdapter implements MatrixClientAdapter {
 			),
 		);
 		if (!accepted) {
+			if (!this.callbackTasks.isOpen()) this.cursorUnsafe = true;
 			callbacks.onLog?.(`Matrix ${kind} event dropped: callback queue overflow.`, "warning");
 		}
 	}
