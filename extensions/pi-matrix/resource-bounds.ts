@@ -191,6 +191,11 @@ export class BoundedTaskSet {
 		}
 	}
 
+	/** True when no callback is running and nothing is queued behind the bound. */
+	idle(): boolean {
+		return this.active.size === 0 && this.pending.length === 0;
+	}
+
 	async closeAndDrain(): Promise<void> {
 		this.accepting = false;
 		// Accepted events still run to completion; only events past close are refused.

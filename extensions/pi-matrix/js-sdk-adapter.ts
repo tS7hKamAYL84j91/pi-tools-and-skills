@@ -321,6 +321,10 @@ export class MatrixJsSdkAdapter implements MatrixClientAdapter {
 			// process's unread buffer: a restart would skip mail Jim sent while the
 			// agent was busy in a long turn. The transport flushes on drain.
 			if (this.canPersistCursor && !this.canPersistCursor()) return;
+			// The same applies to events queued in the callback bound: they have not
+			// reached the transport buffer yet, so an empty buffer is not proof that
+			// this cursor is safe to make durable.
+			if (!this.callbackTasks.idle()) return;
 			await this.persistCursor(token, callbacks);
 		});
 	}
@@ -330,6 +334,7 @@ export class MatrixJsSdkAdapter implements MatrixClientAdapter {
 		const token = this.latestToken;
 		if (!token || token === this.persistedToken) return;
 		if (this.canPersistCursor && !this.canPersistCursor()) return;
+		if (!this.callbackTasks.idle()) return;
 		await this.persistCursor(token, this.callbacks);
 	}
 
