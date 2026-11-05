@@ -35,12 +35,20 @@ rename does not edit live settings.
 ## Inbox Notifications
 
 Unread inbox notifications are independent of reconciliation alerts. Filesystem
-changes trigger a two-second debounced, idle-gated wakeup; a five-second
-count-only check recovers missed events and retries failed watchers. Notifications
-contain only the unread count and ask the agent to call `message_read`; they do
-not read or acknowledge messages automatically. Repeated checks do not repeat a
-notification for the same unread count; new arrivals or a subsequent inbox drain
-rearm notifications. Watchers and timers stop on session shutdown/reload.
+changes trigger a two-second debounced wakeup; a five-second count-only check
+recovers missed events and retries failed watchers. An idle agent gets a
+count-bearing reminder and is asked to call `message_read`; they do not read or
+acknowledge messages automatically. Repeated checks do not repeat a notification
+for the same unread count; new arrivals or a subsequent inbox drain rearm
+notifications. Watchers and timers stop on session shutdown/reload.
+
+Channels listed in `MessagingConfig.busySteerChannels` (agent-hub opts in only
+for the human Matrix chat channel) additionally get one count-free steer while
+the agent is mid-run: "New message in your Matrix chat. Use
+message_read to see it." That reaches the running session at its next model call
+instead of waiting for the whole run to settle; no count is queued, so it cannot
+go stale. All other mail, including agent-to-agent mail, keeps the idle boundary,
+so a peer cannot redirect an autonomous run.
 
 After `message_read`, agents should continue already-authorized work when the
 message resolves a blocker, not merely acknowledge it. Message contents remain
