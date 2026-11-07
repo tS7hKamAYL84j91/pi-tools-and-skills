@@ -54,6 +54,12 @@ no per-pane cwd CLI; checking `/proc/<agent-pid>/cwd` instead would not establis
 the claimed pane's identity. Full action latency therefore remains distinct from
 UI responsiveness and cheap background-check latency.
 
+## Shared-reader experiment
+
+The opt-in [shared Hub prototype](shared/README.md) uses one read-only WASI cache
+and a tab-following pinned overlay. It is single-client, has native-host limitations,
+and does not replace these interactive controls or change live layouts.
+
 ## Testing
 
 Fixture snapshot (offline, no live registry access):
