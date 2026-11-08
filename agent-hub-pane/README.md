@@ -20,6 +20,40 @@ Compact, interactive terminal side pane for Zellij tabs. Shows the tab's lead ag
 
 Exit codes: `0` success, `2` argument error, `3` registry unreadable.
 
+## Advisory scope index
+
+New Agent Hub writers maintain `.scope-index-v1/` alongside canonical records.
+Its private `0700` directory contains empty `0600` markers: hashed record filename,
+hashed scope, and a file-version tuple (device, inode, size, mtime, ctime). No
+records, tasks, messages or transcripts are copied into the index, and namespace
+labels never become filesystem paths.
+
+Continuous **display** snapshots use matching hints to open only their scope's
+JSON records. They still enumerate canonical filenames and check metadata for
+all records: missing/stale/ambiguous hints, old writers, malformed state, unsafe
+paths or observed directory changes fall back to the original full scan. Every
+selected body is checked against its own ID, scope and post-read file stamp.
+The pane never repairs/writes the index or changes file modes.
+
+Canonical publication happens first, then a marker bound to that writer's temp
+inode is published. Exit/reaping removes the canonical record first. Failed hint
+publication never blocks a canonical update; existing heartbeat publication can
+recover it. Already-private files/directories are no longer chmod'd on reads,
+avoiding artificial ctime changes while retaining all permission repair/checks.
+Mixed versions remain correct but may stay on the full-scan fallback.
+
+The index is **not authority or a signature**. Action preflights, name checks,
+post-await revalidation and one-shot/JSON snapshots keep the full canonical path.
+Same-user index tampering is not an authentication boundary; it cannot inject a
+foreign-scope body or authorize an action. Snapshots remain per-file observations,
+not globally atomic transactions: an unselected in-place edit after its metadata
+observation can appear on the next refresh, just as a concurrent full-scan edit can.
+
+This reduces canonical JSON reads toward the sum of displayed scope sizes. It
+**does not eliminate O(agents × tabs) metadata checks**. Warm-cache CPU benefits
+depend on record size; fewer JSON reads are not an eleven-fold latency claim.
+No daemon, election, new cadence or UI/layout change is introduced.
+
 ## Interactive Controls (Zellij)
 
 Footer: `n:new c:close l:lead q:quit` (`n+ c- l:lead q:quit` below 27 columns; read-only fallback: `q:quit`).
@@ -95,7 +129,20 @@ and times the advisory metadata path separately from arming and action latency.
 
 ```sh
 node agent-hub-pane/test-agent-pane-scale.mjs
+node agent-hub-pane/test-agent-pane-scale.mjs --indexed
+node agent-hub-pane/test-agent-pane-scale.mjs --indexed --full-scan
+node benchmarks/pane-index.mjs
 ```
+
+`--indexed` uses the real scope-index publisher in standing Node fixture agents.
+A quiescent 2.5-second window measures canonical reads and metadata checks in all
+11 real panes, normalized by their snapshot counts. It then resumes writers and
+checks renames, namespace moves, cross-tab action refusal, a real join/exit, legacy
+in-place edits, and publisher recovery. Fixtures retain the production 5-second
+heartbeat cadence; no models are called. `--full-scan` uses the same Node producers,
+holding the index outside the fixture registry only during the frozen measurement
+window, then restoring it before churn checks. The offline benchmark alternates warmed
+full/indexed reads and reports timings without turning them into a flaky CI gate.
 
 Fixtures are lightweight Python processes, not model workers. Registry polling
 uses the normal 2-second interval; only the fixture startup redraw delay is

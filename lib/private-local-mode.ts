@@ -93,7 +93,7 @@ export function ensurePrivateDirectory(path: string): void {
 	const stat = lstatSync(path);
 	if (stat.isSymbolicLink()) throw new Error(`private local path is a symlink: ${path}`);
 	if (!stat.isDirectory()) throw new Error(`private local path is not a directory: ${path}`);
-	chmodSync(path, PRIVATE_DIR_MODE);
+	if ((stat.mode & 0o777) !== PRIVATE_DIR_MODE) chmodSync(path, PRIVATE_DIR_MODE);
 }
 
 export function assertPrivateFileForRead(path: string): void {
@@ -107,7 +107,7 @@ export function ensurePrivateFileForRead(path: string): void {
 	const stat = lstatSync(path);
 	if (stat.isSymbolicLink()) throw new Error(`private local file is a symlink: ${path}`);
 	if (!stat.isFile()) throw new Error(`private local path is not a file: ${path}`);
-	chmodSync(path, PRIVATE_FILE_MODE);
+	if ((stat.mode & 0o777) !== PRIVATE_FILE_MODE) chmodSync(path, PRIVATE_FILE_MODE);
 }
 
 export function assertPrivateFileTarget(path: string): void {
@@ -127,7 +127,7 @@ export function setPrivateFileMode(path: string): void {
 	const stat = lstatSync(path);
 	if (stat.isSymbolicLink()) throw new Error(`private local file is a symlink: ${path}`);
 	if (!stat.isFile()) throw new Error(`private local path is not a file: ${path}`);
-	chmodSync(path, PRIVATE_FILE_MODE);
+	if ((stat.mode & 0o777) !== PRIVATE_FILE_MODE) chmodSync(path, PRIVATE_FILE_MODE);
 }
 
 export function writeNewPrivateFileSync(path: string, data: string): void {

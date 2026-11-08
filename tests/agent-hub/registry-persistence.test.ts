@@ -1,5 +1,7 @@
 /** File-backed registry lifecycle with disposable storage and no live reaping. */
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readdirSync } from "node:fs";
+import { indexedCandidates, SCOPE_INDEX_DIR } from "../../lib/agent-scope-index.mjs";
+import * as scopeIndex from "../../lib/agent-scope-index.mjs";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +10,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Registry from "../../extensions/pi-agent-hub/registry/registry.js";
 import * as paneMetadata from "../../extensions/pi-agent-hub/registry/zellij-pane.mjs";
 import { makeAgentRecord, makeMockContext } from "./helpers.js";
+import { flushRecord } from "../../extensions/pi-agent-hub/registry/registry-persistence.js";
+vi.mock("../../extensions/pi-agent-hub/registry/registry-audit.js", () => ({ auditRegistryRelease: vi.fn() }));
+vi.mock("../../extensions/pi-agent-hub/registry/declared-name.js", () => ({ readDeclaredName: () => undefined }));
 
 const paths = vi.hoisted(() => ({ registry: "" }));
 vi.mock("../../lib/agent-registry.js", async (original) => ({
@@ -18,6 +23,7 @@ vi.mock("../../lib/agent-registry.js", async (original) => ({
 }));
 let registry: Registry;
 beforeEach(async () => {
+	for (const key of ["PI_PANOPTICON_NAMESPACE", "PI_PANOPTICON_SPAWN_NAME", "PI_PANOPTICON_PARENT_ID", "PI_PANOPTICON_VISIBILITY"]) vi.stubEnv(key, "");
 	paths.registry = await mkdtemp(join(tmpdir(), "pi-file-registry-"));
 	vi.useFakeTimers();
 	registry = new Registry(`${process.pid}-fixture`, () => "native-fixture");
@@ -29,6 +35,7 @@ afterEach(async () => {
 	await registry.awaitOwnershipWrite();
 	vi.useRealTimers();
 	vi.restoreAllMocks();
+	vi.unstubAllEnvs();
 	await rm(paths.registry, { recursive: true, force: true });
 });
 
@@ -49,6 +56,29 @@ describe("file-backed registry", () => {
 		expect(vi.getTimerCount()).toBe(0);
 	});
 
+	it("publishes current scope hints on real register/rename/heartbeat and removes them on exit", () => {
+		registry.register(makeMockContext() as unknown as ExtensionContext);
+		const name = registry.getRecord()?.name ?? "";
+		expect(indexedCandidates(paths.registry, name)?.files.map(f => f.filename)).toEqual([`${registry.selfId}.json`]);
+		registry.readAllPeers(); // privacy checks must not churn ctime on every read
+		expect(indexedCandidates(paths.registry, name)).not.toBeNull();
+		expect(registry.setName("index-renamed", "programmatic")).toBe(true);
+		expect(indexedCandidates(paths.registry, "index-renamed")?.files).toHaveLength(1);
+		vi.advanceTimersByTime(5000);
+		expect(indexedCandidates(paths.registry, registry.getRecord()?.name ?? "")?.files).toHaveLength(1);
+		expect(readdirSync(join(paths.registry, SCOPE_INDEX_DIR))).toHaveLength(1);
+		registry.unregister();
+		expect(readdirSync(join(paths.registry, SCOPE_INDEX_DIR))).toEqual([]);
+	});
+
+	it("commits canonical updates even when advisory route calculation fails", async () => {
+		registry.register(makeMockContext() as unknown as ExtensionContext);
+		vi.spyOn(scopeIndex, "scopeIndexKey").mockImplementation(() => { throw new Error("index unavailable"); });
+		registry.setStatus("running");
+		expect(JSON.parse(await readFile(join(paths.registry, `${registry.selfId}.json`), "utf8")).status).toBe("running");
+		expect(indexedCandidates(paths.registry, registry.getRecord()?.name ?? "")).toBeNull();
+	});
+
 	it("refreshes optional self-reported pane metadata on registration and heartbeat", async () => {
 		const capture = vi.spyOn(paneMetadata, "ownPaneIdentity").mockReturnValue({ sessionName: "fixture", paneId: 2 });
 		registry.register(makeMockContext() as unknown as ExtensionContext);
@@ -60,6 +90,15 @@ describe("file-backed registry", () => {
 		capture.mockReturnValue(undefined);
 		vi.advanceTimersByTime(5000);
 		expect(JSON.parse(await readFile(path, "utf8")).zellij).toBeUndefined();
+	});
+
+	it("removes only a reaped record's index markers through the real lifecycle reader", () => {
+		registry.register(makeMockContext() as unknown as ExtensionContext);
+		flushRecord(makeAgentRecord({ id: "dead-fixture", name: "dead-fixture", pid: 2147483647, namespace: "scope" }));
+		expect(readdirSync(join(paths.registry, SCOPE_INDEX_DIR))).toHaveLength(2);
+		expect(registry.readAllPeers().map(r => r.id)).toEqual([registry.selfId]);
+		expect(readdirSync(join(paths.registry, SCOPE_INDEX_DIR))).toHaveLength(1);
+		expect(indexedCandidates(paths.registry, "scope")?.files).toEqual([]);
 	});
 
 	it("merges validated external peers with native disk records", () => {

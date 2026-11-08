@@ -14,6 +14,7 @@ import {
 	STALE_MS,
 } from "../../../lib/agent-registry.js";
 import { ensurePrivateFileForRead } from "../../../lib/private-local-mode.js";
+import { removeScopeIndex } from "../../../lib/agent-scope-index.mjs";
 import { auditRegistryRelease } from "./registry-audit.js";
 import { NAMESPACE_OWNERS_FILE } from "./namespace-ownership.js";
 
@@ -33,6 +34,7 @@ export function classifyRecord(
 function removeRegistryFile(fullPath: string): void {
 	try {
 		unlinkSync(fullPath);
+		removeScopeIndex(REGISTRY_DIR, basename(fullPath));
 	} catch {
 		// Already gone.
 	}

@@ -6,6 +6,7 @@ import {
 	closeSync,
 	constants,
 	fstatSync,
+	lstatSync,
 	openSync,
 	opendirSync,
 	readSync,
@@ -16,6 +17,7 @@ import { basename, join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { ownPaneIdentity } from "../extensions/pi-agent-hub/registry/zellij-pane.mjs";
 import { createNavigator, inputParser } from "./pi-agents-pane-navigation.mjs";
+import { indexedCandidates, recordStamp, scopeIndexKey, SCOPE_INDEX_DIR } from "../lib/agent-scope-index.mjs";
 
 const MAX_RECORD = 64 * 1024;
 const MAX_FILES = 4096;
@@ -79,6 +81,7 @@ export function nameAvailable(registry, name) {
 		dir = opendirSync(registry);
 		let count = 0;
 		for (let entry = dir.readSync(); entry !== null; entry = dir.readSync()) {
+			if (entry.name === SCOPE_INDEX_DIR) continue;
 			if (++count > MAX_FILES) return false;
 			if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
 			if (entry.name === "namespace-owners.json") {
@@ -157,7 +160,7 @@ function sessionId(record) {
 	);
 }
 
-export function snapshot(registry, scope, state, navigation = false) {
+export function snapshot(registry, scope, state, navigation = false, useIndex = false) {
 	let procStat;
 	const readProc = (path) => {
 		if (path !== "/proc/stat") return readFileSync(path, "utf8");
@@ -167,12 +170,38 @@ export function snapshot(registry, scope, state, navigation = false) {
 	const getState = state ?? ((record) => processState(record, readProc));
 	let dir;
 	const records = [];
+	const append = (record) => {
+		if (record.kind === "external") return;
+		const lead = record.namespace == null && (record.declared_name == null ? record.name === scope : record.declared_name === scope);
+		if (!lead && record.namespace !== scope.toLowerCase()) return;
+		records.push({
+			id: safeText(record.id), name: safeText(record.name), lead,
+			parentId: record.parentId ? safeText(record.parentId) : null,
+			pid: record.pid, state: getState(record), status: safeText(record.status), model: safeText(record.model),
+			heartbeat: Number.isFinite(record.heartbeat) && record.heartbeat >= 0 ? record.heartbeat : null,
+			pendingMessages: Number.isSafeInteger(record.pendingMessages) && record.pendingMessages >= 0 ? record.pendingMessages : null,
+			sessionId: sessionId(record) === null ? null : safeText(sessionId(record)), sessionTitle: null,
+			...(navigation ? { navigation: { cwd: record.cwd, startedAt: record.startedAt, parentId: record.parentId, zellij: record.zellij } } : {}),
+		});
+	};
+	const index = useIndex ? indexedCandidates(registry, scope) : null;
 	let skipped = 0,
 		truncated = false;
 	try {
+		if (index) {
+			for (const item of index.files) {
+				const path = join(registry, item.filename);
+				const record = recordFile(path);
+				if (!record || `${record.id}.json` !== item.filename || scopeIndexKey(record) !== item.route || recordStamp(lstatSync(path, { bigint: true })) !== item.stamp)
+					return snapshot(registry, scope, state, navigation);
+				append(record);
+			}
+			if (!index.unchanged()) return snapshot(registry, scope, state, navigation);
+		} else {
 		dir = opendirSync(registry);
 		let count = 0;
 		for (let entry = dir.readSync(); entry !== null; entry = dir.readSync()) {
+			if (entry.name === SCOPE_INDEX_DIR) continue;
 			if (++count > MAX_FILES) {
 				truncated = true;
 				break;
@@ -188,48 +217,11 @@ export function snapshot(registry, scope, state, navigation = false) {
 				skipped++;
 				continue;
 			}
-			if (record.kind === "external") continue;
-			const lead =
-				record.namespace == null &&
-				(record.declared_name == null
-					? record.name === scope
-					: record.declared_name === scope);
-			// Hub normalizes namespace anchors to lowercase; declared lead names retain case.
-			if (!lead && record.namespace !== scope.toLowerCase()) continue;
-			records.push({
-				id: safeText(record.id),
-				name: safeText(record.name),
-				lead,
-				parentId: record.parentId ? safeText(record.parentId) : null,
-				pid: record.pid,
-				state: getState(record),
-				status: safeText(record.status),
-				model: safeText(record.model),
-				heartbeat:
-					Number.isFinite(record.heartbeat) && record.heartbeat >= 0
-						? record.heartbeat
-						: null,
-				pendingMessages:
-					Number.isSafeInteger(record.pendingMessages) &&
-					record.pendingMessages >= 0
-						? record.pendingMessages
-						: null,
-				sessionId:
-					sessionId(record) === null ? null : safeText(sessionId(record)),
-				sessionTitle: null,
-				...(navigation
-					? {
-							navigation: {
-								cwd: record.cwd,
-								startedAt: record.startedAt,
-								parentId: record.parentId,
-								zellij: record.zellij,
-							},
-						}
-					: {}),
-			});
+			append(record);
+		}
 		}
 	} catch {
+		if (index) return snapshot(registry, scope, state, navigation);
 		return { error: "registry unreadable", path: safeText(registry) };
 	} finally {
 		if (dir) dir.closeSync();
@@ -677,7 +669,7 @@ export function main(args = process.argv.slice(2)) {
 		// Otherwise returning clicks are lost until the next polling tick.
 		setMouse(enabled);
 		if (rescan || !registryView)
-			registryView = snapshot(options.registry, options.scope, undefined, input);
+			registryView = snapshot(options.registry, options.scope, undefined, input, true);
 		view = designateLead(registryView, chosenLeadId);
 		const rows = view.records ?? [];
 		let index = rows.findIndex((row) => row.id === selectedId);

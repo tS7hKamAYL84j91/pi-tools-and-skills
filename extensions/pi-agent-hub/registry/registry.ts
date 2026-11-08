@@ -27,6 +27,7 @@ import {
 	REGISTRY_DIR,
 } from "../../../lib/agent-registry.js";
 import type { Registry as RegistryInterface } from "../types.js";
+import { removeScopeIndex } from "../../../lib/agent-scope-index.mjs";
 import { readDeclaredName } from "./declared-name.js";
 import {
 	isReservedName,
@@ -185,6 +186,7 @@ export default class Registry implements RegistryInterface {
 		if (this.record) {
 			try {
 				unlinkSync(join(REGISTRY_DIR, `${this.record.id}.json`));
+				removeScopeIndex(REGISTRY_DIR, `${this.record.id}.json`);
 			} catch {
 				// already gone
 			}

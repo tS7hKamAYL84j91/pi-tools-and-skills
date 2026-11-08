@@ -11,6 +11,7 @@ module has multiple independent owners.
 | Modules | Consumers / reason to keep central |
 | --- | --- |
 | `agent-api.ts`, `agent-registry.ts`, `agent-names.ts` | Agent lookup/identity shared by Team Workflows, Agent Hub, transports and Fleet; names also serve the shared agent API |
+| `agent-scope-index.mjs` | Agent Hub persistence/lifecycle and the standalone Node pane share an advisory on-disk routing format; canonical records remain authoritative. JavaScript keeps the pane independent of a TS loader |
 | `message-transport.ts`, `maildir.ts` (under `transports/`) | Matrix, Team Workflows, Agent Hub and Fleet transport contracts/adapters |
 | `file-lock.ts`, `file-persistence.ts`, `pi-settings.ts`, `private-local-mode.ts` | Multiple extensions, Fleet applications and shared stores |
 | `confined-store.ts`, `confined-store-security.ts`, `path-inside.ts` | Automations stores and shared path/config primitives; keep the security boundary central, not copied into consumers |

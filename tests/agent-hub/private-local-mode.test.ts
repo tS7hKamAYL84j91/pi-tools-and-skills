@@ -1,6 +1,6 @@
 /** Tests for private local IPC path metadata hardening. */
 
-import { chmodSync, closeSync, mkdtempSync, openSync, rmSync, symlinkSync } from "node:fs";
+import { chmodSync, closeSync, lstatSync, mkdtempSync, openSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -75,6 +75,19 @@ describe("private local IPC path hardening", () => {
 
 		expect(() => ensurePrivateFileForRead(recordPath)).not.toThrow();
 		expect(auditPrivateFile(recordPath)).toMatchObject({ ok: true, mode: PRIVATE_FILE_MODE });
+	});
+
+	it("does not change ctime when already-private paths are checked", async () => {
+		const directory = join(tmpDir, "agents");
+		ensurePrivateDirectory(directory);
+		const file = join(directory, "agent.json");
+		writeNewPrivateFileSync(file, "{}");
+		const before = [directory, file].map((path) => lstatSync(path, { bigint: true }).ctimeNs);
+		await new Promise((resolve) => setTimeout(resolve, 5));
+		ensurePrivateDirectory(directory);
+		ensurePrivateFileForRead(file);
+		setPrivateFileMode(file);
+		expect([directory, file].map((path) => lstatSync(path, { bigint: true }).ctimeNs)).toEqual(before);
 	});
 
 	it("rejects symlinked registry/maildir directories", () => {
