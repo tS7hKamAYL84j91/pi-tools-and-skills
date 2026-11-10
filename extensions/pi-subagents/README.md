@@ -24,9 +24,8 @@ Tool names and argument schemas remain unchanged. A supplied task/brief starts
 work immediately; otherwise the worker stays idle until `rpc_send`. Session
 shutdown/reload stops owned children (abort → wait → SIGTERM → wait → SIGKILL).
 Unexpected exits without a completion signal produce a recovery follow-up;
-deliberate stops do not. Known limitation: completion tracking is keyed by worker
-name, so reusing a name after a signalled exit can suppress the replacement's
-missing-completion warning. Use a fresh name until this is corrected.
+deliberate stops do not. Completion tracking is scoped to each spawned child,
+so reusing a worker name (or PID) cannot suppress the replacement's warning.
 
 ## Messaging is optional
 

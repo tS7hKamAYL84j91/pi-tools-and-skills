@@ -98,18 +98,18 @@ function eventHasCompletionSignal(line: string): boolean {
 /** Scan agent events for any completion signal (structured or legacy). */
 export function hasCompletionSignal(
 	agent: SpawnedAgent,
-	signalledAgents: Set<string>,
+	signalledAgents: WeakSet<SpawnedAgent>,
 ): boolean {
-	if (signalledAgents.has(agent.name)) return true;
+	if (signalledAgents.has(agent)) return true;
 	if (!agent.recentEvents.some(eventHasCompletionSignal)) return false;
-	signalledAgents.add(agent.name);
+	signalledAgents.add(agent);
 	return true;
 }
 
 /** True when an exited agent should raise the missing-DONE notice (unexpected exit without a signal). */
 export function shouldNotifyMissingDone(
 	agent: SpawnedAgent,
-	signalledAgents: Set<string>,
+	signalledAgents: WeakSet<SpawnedAgent>,
 ): boolean {
 	if (agent.expectedExit) return false;
 	return !hasCompletionSignal(agent, signalledAgents);
