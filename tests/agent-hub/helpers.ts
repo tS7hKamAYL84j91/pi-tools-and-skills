@@ -85,6 +85,7 @@ export function asExtensionApi(api: MockExtensionApi): ExtensionAPI {
 export function makeMockContext() {
 	return {
 		isIdle: vi.fn(() => true),
+		hasPendingMessages: vi.fn(() => false),
 		ui: { notify: vi.fn(), setStatus: vi.fn(), theme: makeTheme() },
 		hasUI: true,
 		cwd: "/tmp",

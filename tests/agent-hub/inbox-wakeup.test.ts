@@ -67,13 +67,13 @@ describe("Agent Hub inbox wakeups", () => {
 		expect(transport.receive).not.toHaveBeenCalled();
 	});
 
-	it("waits for an idle moment instead of queueing mail the running turn may drain", () => {
+	it("waits for an idle moment for agent mail instead of steering a running turn", () => {
 		const { core, api, ctx } = fixture();
 		ctx.isIdle.mockReturnValue(false);
 		core.schedulePoke();
 		vi.advanceTimersByTime(4000);
-		// Issue 57: a queued count cannot be recalled, and message_read in the
-		// running turn turns it into a phantom "N new messages" prompt.
+		// Agent mail keeps the idle-boundary contract: only an opted-in chat channel
+		// may steer a run, so a peer cannot redirect unrelated autonomous work.
 		expect(api.sendUserMessage).not.toHaveBeenCalled();
 
 		// The turn ends and the count is re-read: only unread mail is announced.

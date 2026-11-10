@@ -12,6 +12,7 @@ import { MatrixJsSdkAdapter } from "../../extensions/pi-matrix/js-sdk-adapter.js
 import {
 	AttachmentDownloadResources,
 	BoundedRecentSet,
+	BoundedTaskSet,
 } from "../../extensions/pi-matrix/resource-bounds.js";
 import type { MatrixConfig } from "../../extensions/pi-matrix/types.js";
 
@@ -194,6 +195,21 @@ describe("Matrix attachment resource bounds", () => {
 
 		expect(result?.error).toContain("timed out");
 		expect(bodyCancelled).toBe(true);
+	});
+});
+
+describe("Matrix callback task-set idleness", () => {
+	it("is idle only when nothing is running and nothing is queued", async () => {
+		const tasks = new BoundedTaskSet(1);
+		const blocker = deferred<void>();
+		expect(tasks.idle()).toBe(true);
+
+		expect(tasks.tryRun(() => blocker.promise, () => {})).toBe(true);
+		expect(tasks.tryRun(() => {}, () => {})).toBe(true);
+		expect(tasks.idle()).toBe(false);
+
+		blocker.resolve();
+		await waitFor(() => tasks.idle());
 	});
 });
 

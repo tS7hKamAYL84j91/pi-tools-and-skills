@@ -90,6 +90,7 @@ async function startHarness(
 	savedToken: string | null,
 	save?: (token: string) => Promise<void>,
 	canPersistCursor?: () => boolean,
+	onMessageOverride?: (event: MatrixInboundEvent) => void | Promise<void>,
 ) {
 	const client = createFakeClient();
 	mocks.sdk.createClient.mockReturnValue(client);
@@ -113,6 +114,7 @@ async function startHarness(
 		onMembership: () => {},
 		onMessage: (event: MatrixInboundEvent) => {
 			inbound.push(event);
+			return onMessageOverride?.(event);
 		},
 		onLog,
 	} as unknown as MatrixAdapterCallbacks;
@@ -223,6 +225,43 @@ describe("MatrixJsSdkAdapter held cursor on a busy turn", () => {
 		drained = true;
 		client.emit("sync", "SYNCING", "SYNCING", { nextSyncToken: "s_3" });
 		await vi.waitFor(() => expect(saveCalls).toEqual(["s_3"]));
+	});
+});
+
+describe("MatrixJsSdkAdapter cursor held while callbacks are queued", () => {
+	it("does not make a cursor durable while its events are still queued", async () => {
+		const gates: Array<() => void> = [];
+		const { client, adapter, saveCalls } = await startHarness(
+			null,
+			undefined,
+			() => true,
+			() => new Promise<void>((resolve) => { gates.push(resolve); }),
+		);
+		// 9 events against MAX_CALLBACK_TASKS=8: 8 running, 1 queued. None has
+		// reached the transport buffer, so an empty buffer alone must not let the
+		// cursor advance past them.
+		for (let index = 0; index < 9; index += 1) {
+			client.emit("timeline", timelineEvent({ id: `$${index}`, ts: Date.now() }), null, false);
+		}
+		client.emit("sync", "SYNCING", "PREPARED", { nextSyncToken: "s_queued" });
+		await Promise.resolve();
+		expect(saveCalls).toEqual([]);
+
+		// flushCursor is gated the same way (message_read can race the queue).
+		await adapter.flushCursor();
+		expect(saveCalls).toEqual([]);
+
+		for (let guard = 0; guard < 20 && gates.length > 0; guard += 1) {
+			gates.shift()?.();
+			await Promise.resolve();
+			await Promise.resolve();
+		}
+		// Once the queue has drained the held cursor becomes durable.
+		await vi.waitFor(async () => {
+			await adapter.flushCursor();
+			expect(saveCalls).toEqual(["s_queued"]);
+		});
+		await adapter.stop();
 	});
 });
 
