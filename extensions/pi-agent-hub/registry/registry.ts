@@ -27,7 +27,7 @@ import {
 	REGISTRY_DIR,
 } from "../../../lib/agent-registry.js";
 import type { Registry as RegistryInterface } from "../types.js";
-import { readDeclaredName } from "./declared-name.js";
+import { hasLauncherDesignation, readDeclaredName } from "./declared-name.js";
 import {
 	isReservedName,
 	recordDeclaredOwnership,
@@ -59,6 +59,7 @@ export default class Registry implements RegistryInterface {
 	private externalPeers: AgentRecord[] = [];
 	private lastSyncedSessionName: string | undefined;
 	private declaredName: string | undefined;
+	private launcherDesignated = false;
 	private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 	private orphanReapTimer: ReturnType<typeof setInterval> | null = null;
 	private ownershipWrite: Promise<void> = Promise.resolve();
@@ -84,9 +85,21 @@ export default class Registry implements RegistryInterface {
 		const records = this.readAllPeers();
 		const spawnName = process.env[PANOPTICON_SPAWN_NAME_ENV];
 		const sessionName = this.readSessionName();
-		// Root agents adopt the project's declared panopticon name from trusted
-		// launch metadata; spawned agents keep their spawn name (see pickActiveName).
-		this.declaredName = spawnName ? undefined : readDeclaredName(cwd);
+		// Launcher designation (GM_AGENT_NAME/ABBS_AGENT_NAME — the gm-pi /
+		// office-layout / coas-restart-agent contract) is a launch-time property
+		// of the process, captured once here. The declared panopticonName is
+		// rendered into the project settings, so any process sharing the cwd
+		// inherits it; only a launcher-designated process is the project's root
+		// agent. An undesignated same-cwd session (editor- or fleet-hosted)
+		// therefore does not adopt the lead label at all: it registers as a plain
+		// agent (session/basename name), neither claims the durable journal nor
+		// intercepts routing to the lead's label, and its children anchor to its
+		// own label. Spawned agents keep their spawn name (see pickActiveName).
+		this.launcherDesignated = hasLauncherDesignation();
+		this.declaredName =
+			spawnName || !this.launcherDesignated
+				? undefined
+				: readDeclaredName(cwd);
 		// Reserved lead labels (durable ownership journal) are never claimable;
 		// an agent may retake only its own declared label (restart takeover).
 		const reservedNames = reservedNamesFor({
@@ -151,8 +164,17 @@ export default class Registry implements RegistryInterface {
 		// Write to disk
 		this.flush();
 
-		// Reserve the claimable launch label even when resuming under a session alias.
-		if (declaredClaimed) {
+		// Journalled ownership for declared leads. The claim keys on the DECLARED
+		// launch label, not the picked display name: a lead resuming a session with
+		// a pre-existing session name must still reserve its canonical label, or
+		// reservation/child-namespace protection would silently disengage.
+		// declaredClaimed means the label was present AND claimable at pick time
+		// (not held by a live peer, not reserved for another owner), and only a
+		// launcher-designated process reads a declared label at all — so a
+		// same-cwd session that merely inherits the settings' panopticonName can
+		// neither publish the label nor flip the claim (the designation check is
+		// kept as defense in depth).
+		if (declaredClaimed && this.launcherDesignated) {
 			this.refreshOwnership(Date.now());
 		}
 
@@ -312,10 +334,13 @@ export default class Registry implements RegistryInterface {
 
 		this.flush();
 
-		// Declared leads keep their durable ownership claim fresh.
+		// Declared leads keep their durable ownership claim fresh — but only a
+		// launcher-designated process: an undesignated same-cwd declarer must not
+		// flip a designated claimant's journal entry on each heartbeat.
 		if (
 			this.record.declared_name &&
 			this.record.declared_name === this.declaredName &&
+			this.launcherDesignated &&
 			now - this.lastOwnershipRefreshAt >= OWNERSHIP_REFRESH_MS
 		) {
 			this.refreshOwnership(now);

@@ -35,6 +35,8 @@ const ENV_KEYS = [
 	"PI_PANOPTICON_PARENT_ID",
 	"PI_PANOPTICON_SPAWN_NAME",
 	"PI_PANOPTICON_VISIBILITY",
+	"GM_AGENT_NAME",
+	"ABBS_AGENT_NAME",
 ] as const;
 
 let savedEnv: Record<string, string | undefined>;
@@ -130,6 +132,9 @@ describe("legacy selectors after namespace activation", () => {
 	it("a lead resuming a stale session alias still reserves its declared canonical label", async () => {
 		const project = makeProject("canonical-lead");
 		process.chdir(project);
+		// Launcher designation (gm-pi) — the durable claim is a designated
+		// process's to write.
+		process.env.GM_AGENT_NAME = "canonical-lead";
 		// The resumed session carries an older display alias.
 		const registry = new Registry("9000-lead", () => "stale-alias");
 		registries.push(registry);

@@ -8,13 +8,13 @@
 
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentRecord } from "../../lib/agent-registry.js";
 import { normalizeNamespace } from "../../lib/agent-registry.js";
 import { assertSafeAgentId, ensurePiInbox } from "../../lib/transports/maildir.js";
-import { readDeclaredName } from "../../extensions/pi-agent-hub/registry/declared-name.js";
+import { hasLauncherDesignation, readDeclaredName } from "../../extensions/pi-agent-hub/registry/declared-name.js";
 import {
 	loadNamespaceOwners,
 	ownershipJournalPath,
@@ -51,6 +51,8 @@ const ENV_KEYS = {
 	parent: "PI_PANOPTICON_PARENT_ID",
 	spawn: "PI_PANOPTICON_SPAWN_NAME",
 	visibility: "PI_PANOPTICON_VISIBILITY",
+	gmName: "GM_AGENT_NAME",
+	abbsName: "ABBS_AGENT_NAME",
 } as const;
 
 let savedEnv: Record<string, string | undefined>;
@@ -298,11 +300,13 @@ describe("Registry namespace + declared-name capture", () => {
 		registry.unregister();
 	});
 
-	it("adopts the declared panopticon name for root agents", () => {
+	it("adopts the declared panopticon name for launcher-designated root agents", () => {
 		const project = makeProject({ panopticonName: "eo-agent-comms-gm" });
 		const restoreCwd = chdirInto(project);
 		try {
 			vi.useFakeTimers();
+			// The office launch contract: gm-pi designates the root agent.
+			process.env[ENV_KEYS.gmName] = "eo-agent-comms-gm";
 			const registry = new Registry("2001-lead", () => undefined);
 			registry.register(makeContext(project));
 			expect(registry.getRecord()).toMatchObject({
@@ -312,6 +316,7 @@ describe("Registry namespace + declared-name capture", () => {
 			expect(registry.getRecord()?.namespace).toBeUndefined();
 			registry.unregister();
 		} finally {
+			delete process.env[ENV_KEYS.gmName];
 			restoreCwd();
 		}
 	});
@@ -322,6 +327,9 @@ describe("Registry namespace + declared-name capture", () => {
 		const registry = new Registry("2007-duplicate", () => alias);
 		try {
 			vi.useFakeTimers();
+			// The office launcher designates this second root; the collision is
+			// with the live peer that already holds the label.
+			process.env[ENV_KEYS.gmName] = "eo-lead";
 			writePeerRecord({ id: "2008-lead", name: "eo-lead" });
 			registry.register(makeContext(project));
 			expect(registry.getRecord()?.name).toBe(alias ?? "eo-lead-2");
@@ -578,6 +586,9 @@ describe("namespace ownership journal", () => {
 		const restoreCwd = chdirInto(project);
 		try {
 			vi.useFakeTimers();
+			// The launcher (gm-pi) designates the office pane as the project's root
+			// agent; the durable claim belongs to designated processes only.
+			process.env[ENV_KEYS.gmName] = "eo-lead";
 			// Lead registers (declared) and journals its ownership.
 			const lead = new Registry("6001-lead", () => undefined);
 			lead.register(makeContext(project));
@@ -611,6 +622,80 @@ describe("namespace ownership journal", () => {
 		} finally {
 			restoreCwd();
 		}
+	});
+
+	it("an undesignated same-cwd session never adopts the lead label nor claims it", async () => {
+		// The live 2026-11-09 shape: a fleet/codex-hosted pi session in the lead's
+		// repo inherits the rendered settings without any launcher identity key.
+		// It must not adopt the declared panopticonName at all — not as a display
+		// label (that misroutes bare-label sends to the undesignated process),
+		// not as a canonical label, not as a claim. It registers as a plain
+		// agent under its basename; the designated office pane keeps the bare
+		// lead label without a suffix, and routing to the label reaches it only.
+		const project = makeProject({ panopticonName: "eo-lead" });
+		const restoreCwd = chdirInto(project);
+		try {
+			vi.useFakeTimers();
+			// No GM_AGENT_NAME/ABBS_AGENT_NAME: an undesignated session.
+			const stray = new Registry("6101-stray", () => undefined);
+			stray.register(makeContext(project));
+			expect(stray.getRecord()?.declared_name).toBeUndefined();
+			expect(stray.getRecord()?.name).toBe(basename(project));
+			expect(stray.getRecord()?.name_source).toBe("generated");
+			await stray.awaitOwnershipWrite();
+			expect(loadNamespaceOwners()).toEqual([]);
+
+			// Even after many heartbeat windows, no claim appears.
+			vi.advanceTimersByTime(120_000);
+			await stray.awaitOwnershipWrite();
+			expect(loadNamespaceOwners()).toEqual([]);
+			stray.unregister();
+
+			// The designated office pane takes the bare lead label — no -2
+			// suffix, because the stray never held it — and journals its claim.
+			process.env[ENV_KEYS.gmName] = "eo-lead";
+			const office = new Registry("6102-office", () => undefined);
+			office.register(makeContext(project));
+			expect(office.getRecord()).toMatchObject({
+				name: "eo-lead",
+				declared_name: "eo-lead",
+				name_source: "declared",
+			});
+			await office.awaitOwnershipWrite();
+			expect(loadNamespaceOwners()).toEqual([
+				expect.objectContaining({ name: "eo-lead", ownerId: "6102-office" }),
+			]);
+
+			// Re-register the stray WITHOUT designation (the codex/fleet launch
+			// shape), run heartbeats for both: the claim still names the designated
+			// pane, and the lead's bare label routes to that pane only.
+			delete process.env[ENV_KEYS.gmName];
+			stray.register(makeContext(project));
+			expect(stray.getRecord()?.name).not.toBe("eo-lead");
+			vi.advanceTimersByTime(120_000);
+			await stray.awaitOwnershipWrite();
+			await office.awaitOwnershipWrite();
+			expect(loadNamespaceOwners()).toEqual([
+				expect.objectContaining({ name: "eo-lead", ownerId: "6102-office" }),
+			]);
+			const peers = [
+				...stray.readAllPeers().filter((p) => p.id !== "6101-stray"),
+				...(stray.getRecord() ? [stray.getRecord() as AgentRecord] : []),
+			];
+			expect(findAgentByDisplayName(peers, "eo-lead")?.id).toBe("6102-office");
+			expect(findAgentByDisplayName(peers, "eo-lead-2")).toBeUndefined();
+			office.unregister();
+			stray.unregister();
+		} finally {
+			restoreCwd();
+		}
+	});
+
+	it("hasLauncherDesignation accepts either launcher key and ignores blank values", () => {
+		expect(hasLauncherDesignation({})).toBe(false);
+		expect(hasLauncherDesignation({ GM_AGENT_NAME: " " })).toBe(false);
+		expect(hasLauncherDesignation({ GM_AGENT_NAME: "quartermaster" })).toBe(true);
+		expect(hasLauncherDesignation({ ABBS_AGENT_NAME: "gravitas" })).toBe(true);
 	});
 });
 
