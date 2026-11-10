@@ -40,7 +40,8 @@ interface SpawnerModule {
 
 export function setupSpawner(pi: ExtensionAPI, getParentIdentity: () => AgentIdentity): SpawnerModule {
 	const agents = new Map<string, SpawnedAgent>();
-	const signalledAgents = new Set<string>();
+	// Completion belongs to one child incarnation, never its reusable name/PID.
+	const signalledAgents = new WeakSet<SpawnedAgent>();
 	const missingDoneListeners = new Set<MissingDoneCallback>();
 
 	/** Called when a spawned agent's process exits. Checks for missing DONE. */

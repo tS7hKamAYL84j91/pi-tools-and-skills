@@ -22,7 +22,7 @@ import {
 import { asExtensionApi, makeMockExtensionApi } from "../agent-hub/helpers.js";
 
 function createSpawnedAgent(recentEvents: string[]): SpawnedAgent {
-	// Tests only exercise name and recentEvents in hasCompletionSignal.
+	// Tests exercise object identity and recentEvents in hasCompletionSignal.
 	return { name: "worker", recentEvents } as SpawnedAgent;
 }
 
@@ -175,10 +175,13 @@ describe("hasCompletionSignal", () => {
 				args: { message: signal },
 			}),
 		]);
-		const signalledAgents = new Set<string>();
+		const signalledAgents = new WeakSet<SpawnedAgent>();
 
 		expect(hasCompletionSignal(agent, signalledAgents)).toBe(true);
-		expect(signalledAgents.has("worker")).toBe(true);
+		expect(signalledAgents.has(agent)).toBe(true);
+		agent.recentEvents = [];
+		expect(hasCompletionSignal(agent, signalledAgents)).toBe(true);
+		expect(hasCompletionSignal(createSpawnedAgent([]), signalledAgents)).toBe(false);
 	});
 
 	it("detects legacy completion in agent_send result text", () => {
@@ -189,7 +192,7 @@ describe("hasCompletionSignal", () => {
 			}),
 		]);
 
-		expect(hasCompletionSignal(agent, new Set<string>())).toBe(true);
+		expect(hasCompletionSignal(agent, new WeakSet<SpawnedAgent>())).toBe(true);
 	});
 
 	it("ignores unrelated and malformed events", () => {
@@ -198,7 +201,7 @@ describe("hasCompletionSignal", () => {
 			JSON.stringify({ type: "message_update", text: "DONE T-004 — no send" }),
 		]);
 
-		expect(hasCompletionSignal(agent, new Set<string>())).toBe(false);
+		expect(hasCompletionSignal(agent, new WeakSet<SpawnedAgent>())).toBe(false);
 	});
 });
 
@@ -332,11 +335,11 @@ describe("shouldNotifyMissingDone", () => {
 	it("suppresses the notice for a deliberate exit", () => {
 		const agent = createSpawnedAgent([]);
 		agent.expectedExit = true;
-		expect(shouldNotifyMissingDone(agent, new Set<string>())).toBe(false);
+		expect(shouldNotifyMissingDone(agent, new WeakSet<SpawnedAgent>())).toBe(false);
 	});
 
 	it("notifies on an unexpected exit without a completion signal", () => {
-		expect(shouldNotifyMissingDone(createSpawnedAgent([]), new Set<string>())).toBe(true);
+		expect(shouldNotifyMissingDone(createSpawnedAgent([]), new WeakSet<SpawnedAgent>())).toBe(true);
 	});
 
 	it("does not notify when a completion signal was observed", () => {
@@ -350,6 +353,6 @@ describe("shouldNotifyMissingDone", () => {
 		const agent = createSpawnedAgent([
 			JSON.stringify({ type: "tool_execution_start", toolName: "agent_send", args: { message: signal } }),
 		]);
-		expect(shouldNotifyMissingDone(agent, new Set<string>())).toBe(false);
+		expect(shouldNotifyMissingDone(agent, new WeakSet<SpawnedAgent>())).toBe(false);
 	});
 });

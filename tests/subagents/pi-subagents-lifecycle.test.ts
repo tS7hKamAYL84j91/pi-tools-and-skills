@@ -116,6 +116,31 @@ describe("standalone Subagents", () => {
 		);
 	});
 
+	it.each(["DONE", "BLOCKED", "FAILED"])("does not borrow a previous %s signal when a worker name is reused", async (status) => {
+		await spawn();
+		agent.recentEvents.push(JSON.stringify({
+			type: "tool_execution_start", toolName: "agent_send",
+			args: { message: `${status} T-001 — previous worker finished` },
+		}));
+		agent.done = true;
+		agent.emitter.emit("line", JSON.stringify({ type: "process_exit" }));
+		expect(api.sendUserMessage).not.toHaveBeenCalled();
+
+		// A replacement is a new process object, even if the OS reuses its PID.
+		const replacement: SpawnedAgent = {
+			...agent, recentEvents: [], emitter: new EventEmitter(), done: false,
+		};
+		vi.mocked(spawnChild).mockReturnValueOnce(replacement);
+		expect(toolText(await spawn())).toContain('Spawned "worker"');
+		expect(spawnChild).toHaveBeenCalledTimes(2);
+		replacement.done = true;
+		replacement.emitter.emit("line", JSON.stringify({ type: "process_exit" }));
+		expect(api.sendUserMessage).toHaveBeenCalledExactlyOnceWith(
+			expect.stringContaining('Agent "worker" (pid 1234) exited'),
+			{ deliverAs: "followUp" },
+		);
+	});
+
 	it("owns child shutdown, marks deliberate exits expected, and suppresses warnings", async () => {
 		await spawn();
 		await fire("session_shutdown");
