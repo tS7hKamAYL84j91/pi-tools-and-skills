@@ -1,8 +1,4 @@
-/**
- * Pure AgentRecord helpers extracted from the Registry module (split per the
- * line-budget fitness test): status symbols, record building, display-name
- * selection, and ordering. No IO — callers supply timestamps and records.
- */
+/** Pure AgentRecord construction, naming, ordering, and display helpers. */
 
 import { basename } from "node:path";
 import type {
@@ -124,6 +120,8 @@ function uniqueName(
 export function pickActiveName(input: PickActiveNameInput): {
 	name: string;
 	source: AgentNameSource;
+	/** Only roots with a claimable declared label may publish or reserve it. */
+	declaredClaimed: boolean;
 } {
 	const reserved = input.reservedNames ?? [];
 	const isClaimable = (candidate: string) =>
@@ -137,27 +135,21 @@ export function pickActiveName(input: PickActiveNameInput): {
 		input.spawnName && isValidAgentName(input.spawnName) ? input.spawnName : undefined;
 	const safeDeclaredName =
 		input.declaredName && isValidAgentName(input.declaredName) ? input.declaredName : undefined;
+	// A resumed alias does not change a root's declared claim; a spawn name does.
+	const declaredClaimed =
+		!safeSpawnName &&
+		safeDeclaredName !== undefined &&
+		isClaimable(safeDeclaredName);
 	if (safeSessionName && isClaimable(safeSessionName)) {
-		return { name: safeSessionName, source: "user" };
+		return { name: safeSessionName, source: "user", declaredClaimed };
 	}
 	if (safeSpawnName) {
-		return {
-			name: uniqueName(safeSpawnName, input),
-			source: "spawn",
-		};
-	}
-	if (safeDeclaredName) {
-		if (isClaimable(safeDeclaredName)) {
-			return { name: safeDeclaredName, source: "declared" };
-		}
-		return {
-			name: uniqueName(safeDeclaredName, input),
-			source: "generated",
-		};
+		return { name: uniqueName(safeSpawnName, input), source: "spawn", declaredClaimed };
 	}
 	return {
-		name: uniqueName(basename(input.cwd) || "agent", input),
-		source: "generated",
+		name: uniqueName(safeDeclaredName ?? (basename(input.cwd) || "agent"), input),
+		source: declaredClaimed ? "declared" : "generated",
+		declaredClaimed,
 	};
 }
 

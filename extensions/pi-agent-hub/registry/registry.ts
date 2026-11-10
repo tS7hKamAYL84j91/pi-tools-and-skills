@@ -106,7 +106,7 @@ export default class Registry implements RegistryInterface {
 			selfId: this.selfId,
 			takeoverName: this.declaredName,
 		});
-		const { name, source } = pickActiveName({
+		const { name, source, declaredClaimed } = pickActiveName({
 			cwd,
 			records,
 			selfId: this.selfId,
@@ -141,7 +141,10 @@ export default class Registry implements RegistryInterface {
 			id: this.selfId,
 			name,
 			...(storedSpawnName ? { spawn_name: storedSpawnName } : {}),
-			...(this.declaredName ? { declared_name: this.declaredName } : {}),
+			// Publishing a collided label would make the pane's lead scope ambiguous.
+			...(declaredClaimed && this.declaredName
+				? { declared_name: this.declaredName }
+				: {}),
 			name_source: source,
 			pid: process.pid,
 			cwd,
@@ -165,14 +168,13 @@ export default class Registry implements RegistryInterface {
 		// launch label, not the picked display name: a lead resuming a session with
 		// a pre-existing session name must still reserve its canonical label, or
 		// reservation/child-namespace protection would silently disengage.
-		// Only a launcher-designated process may own the claim: a same-cwd session
-		// that merely inherits the settings' panopticonName would otherwise flip
-		// the claim on every heartbeat (last writer wins per label).
-		if (
-			this.declaredName &&
-			this.launcherDesignated &&
-			!nameTaken(this.declaredName, records, this.selfId)
-		) {
+		// declaredClaimed means the label was present AND claimable at pick time
+		// (not held by a live peer, not reserved for another owner), and only a
+		// launcher-designated process reads a declared label at all — so a
+		// same-cwd session that merely inherits the settings' panopticonName can
+		// neither publish the label nor flip the claim (the designation check is
+		// kept as defense in depth).
+		if (declaredClaimed && this.launcherDesignated) {
 			this.refreshOwnership(Date.now());
 		}
 

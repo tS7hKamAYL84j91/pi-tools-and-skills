@@ -27,7 +27,7 @@ import {
 import Registry from "../../extensions/pi-agent-hub/registry/registry.js";
 import {
 	parentNamespaceAnchor,
-} from "../../extensions/pi-agent-hub/spawner/spawner-launch.js";
+} from "../../extensions/pi-subagents/spawner/spawner-launch.js";
 import {
 	agentDisplayName,
 	findAgentByDisplayName,
@@ -201,27 +201,28 @@ describe("pickActiveName with declared and reserved names", () => {
 	it("prefers a claimable session name", () => {
 		expect(
 			pickActiveName({ ...base, sessionName: "user-name", spawnName: "spawned", declaredName: "declared" }),
-		).toEqual({ name: "user-name", source: "user" });
+		).toEqual({ name: "user-name", source: "user", declaredClaimed: false });
 	});
 
 	it("falls past a taken session name to the spawn name", () => {
 		const records = [makeAgentRecord({ id: "other", name: "user-name" })];
 		expect(
 			pickActiveName({ ...base, records, sessionName: "user-name", spawnName: "spawned" }),
-		).toEqual({ name: "spawned", source: "spawn" });
+		).toEqual({ name: "spawned", source: "spawn", declaredClaimed: false });
 	});
 
 	it("spawned agents never fall through to the project's declared lead label", () => {
 		const records = [makeAgentRecord({ id: "other", name: "spawned" })];
 		expect(
 			pickActiveName({ ...base, records, spawnName: "spawned", declaredName: "the-lead" }),
-		).toEqual({ name: "spawned-2", source: "spawn" });
+		).toEqual({ name: "spawned-2", source: "spawn", declaredClaimed: false });
 	});
 
 	it("root agents adopt the declared name", () => {
 		expect(pickActiveName({ ...base, declaredName: "the-lead" })).toEqual({
 			name: "the-lead",
 			source: "declared",
+			declaredClaimed: true,
 		});
 	});
 
@@ -230,27 +231,39 @@ describe("pickActiveName with declared and reserved names", () => {
 		expect(pickActiveName({ ...base, records, declaredName: "the-lead" })).toEqual({
 			name: "the-lead-2",
 			source: "generated",
+			declaredClaimed: false,
 		});
+	});
+
+	it.each([
+		{ claim: "available", records: [], reservedNames: [], declaredClaimed: true },
+		{ claim: "live peer", records: [makeAgentRecord({ id: "peer", name: "the-lead" })], reservedNames: [], declaredClaimed: false },
+		{ claim: "reserved", records: [], reservedNames: ["the-lead"], declaredClaimed: false },
+	])("a resumed alias preserves the declared claim decision: $claim", ({ records, reservedNames, declaredClaimed }) => {
+		expect(pickActiveName({
+			...base, records, reservedNames, sessionName: "alias", declaredName: "the-lead",
+		})).toEqual({ name: "alias", source: "user", declaredClaimed });
 	});
 
 	it("never picks a reserved lead label, even when no live agent holds it", () => {
 		expect(
 			pickActiveName({ ...base, sessionName: "eo-lead", reservedNames: ["eo-lead"] }),
-		).toEqual({ name: "proj", source: "generated" });
+		).toEqual({ name: "proj", source: "generated", declaredClaimed: false });
 		expect(
 			pickActiveName({ ...base, declaredName: "eo-lead", reservedNames: ["eo-lead"] }),
-		).toEqual({ name: "eo-lead-2", source: "generated" });
+		).toEqual({ name: "eo-lead-2", source: "generated", declaredClaimed: false });
 		expect(
 			pickActiveName({ ...base, spawnName: "eo-lead", reservedNames: ["eo-lead"] }),
-		).toEqual({ name: "eo-lead-2", source: "spawn" });
+		).toEqual({ name: "eo-lead-2", source: "spawn", declaredClaimed: false });
 	});
 
 	it("keeps legacy behaviour without declared/reserved inputs", () => {
 		expect(pickActiveName({ ...base, spawnName: "spawned" })).toEqual({
 			name: "spawned",
 			source: "spawn",
+			declaredClaimed: false,
 		});
-		expect(pickActiveName({ ...base })).toEqual({ name: "proj", source: "generated" });
+		expect(pickActiveName({ ...base })).toEqual({ name: "proj", source: "generated", declaredClaimed: false });
 	});
 });
 
@@ -304,6 +317,27 @@ describe("Registry namespace + declared-name capture", () => {
 			registry.unregister();
 		} finally {
 			delete process.env[ENV_KEYS.gmName];
+			restoreCwd();
+		}
+	});
+
+	it.each([undefined, "resumed-alias"])("does not publish or journal a collided lead label (alias: %s)", async (alias) => {
+		const project = makeProject({ panopticonName: "eo-lead" });
+		const restoreCwd = chdirInto(project);
+		const registry = new Registry("2007-duplicate", () => alias);
+		try {
+			vi.useFakeTimers();
+			// The office launcher designates this second root; the collision is
+			// with the live peer that already holds the label.
+			process.env[ENV_KEYS.gmName] = "eo-lead";
+			writePeerRecord({ id: "2008-lead", name: "eo-lead" });
+			registry.register(makeContext(project));
+			expect(registry.getRecord()?.name).toBe(alias ?? "eo-lead-2");
+			expect(registry.getRecord()?.declared_name).toBeUndefined();
+			await registry.awaitOwnershipWrite();
+			expect(loadNamespaceOwners()).toEqual([]);
+		} finally {
+			registry.unregister();
 			restoreCwd();
 		}
 	});
@@ -823,7 +857,7 @@ describe("spawn namespace inheritance", () => {
 	});
 
 	it("passes the namespace env to children alongside parent id and visibility", async () => {
-		const { buildSpawnEnv } = await import("../../extensions/pi-agent-hub/spawner/spawner-launch.js");
+		const { buildSpawnEnv } = await import("../../extensions/pi-subagents/spawner/spawner-launch.js");
 		const env = buildSpawnEnv("9001-parent", "child-x", "task", "eo-lead");
 		expect(env.PI_PANOPTICON_PARENT_ID).toBe("9001-parent");
 		expect(env.PI_PANOPTICON_VISIBILITY).toBe("scoped");
