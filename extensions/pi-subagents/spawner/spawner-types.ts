@@ -63,6 +63,5 @@ export interface SpawnerContext {
 	isShuttingDown: () => boolean;
 	parentRequests: ReturnType<typeof createParentRequestBridge>;
 	getParentIdentity: () => AgentIdentity;
-	onAgentExit: (agent: SpawnedAgent) => void;
 	onAgentLine: (agent: SpawnedAgent, line: string) => void;
 }

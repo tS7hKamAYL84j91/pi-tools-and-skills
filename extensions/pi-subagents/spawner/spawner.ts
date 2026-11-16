@@ -54,7 +54,7 @@ export function setupSpawner(pi: ExtensionAPI, getParentIdentity: () => AgentIde
 		}
 	}
 	const ctx: SpawnerContext = {
-		agents, records, launching, getParentIdentity, onAgentExit, parentRequests,
+		agents, records, launching, getParentIdentity, parentRequests,
 		isShuttingDown: () => stopped,
 		onAgentLine(agent, line) {
 			observeCompletionSignal(agent, line, signalledAgents);
