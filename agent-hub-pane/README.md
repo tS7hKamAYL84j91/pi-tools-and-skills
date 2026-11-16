@@ -36,6 +36,39 @@ Footer: `n:new c:close l:lead q:quit` (`n+ c- l:lead q:quit` below 27 columns; r
 - **Designate lead**: `l` sets the selected agent as the panel-local lead until exit.
 - **Quit**: `q` or `Ctrl-C` exits and restores terminal state.
 
+### Optional bootstrap (Node sidebar)
+
+At the New confirmation, press **e** to enter an options JSON object, Enter to
+preview, then a separate **y**/Enter to confirm. Blank JSON input resets defaults;
+Escape cancels. The same fields are accepted by `hub_create_agent`:
+
+```json
+{"profile":"reviewer","initial_prompt":"Review the requested scope."}
+```
+
+Optional fields: `profile`, exact `model` (`provider/modelId`), `thinking`,
+`initial_prompt` (1–4,000 characters), `fork: true`, `fork_entry_id` (inclusive),
+`allow_context_model_change`, and `allow_project_profile`. Unknown fields fail.
+Default New remains unchanged. Profiles use the shared [Subagents format](../extensions/pi-subagents/README.md#named-specialist-profiles);
+user scope is the default, and reading project profiles requires explicit
+`allow_project_profile: true` because a sidebar has no Pi host trust context.
+No glob overlays or arbitrary argv/cwd/tab override are accepted.
+
+Fork copies the lead's **published active native leaf**, not a guessed last disk
+branch. It requires fresh leaf/session metadata from the updated Hub and a private
+native source file; unpublished newer writes, source changes, model/provider
+changes without explicit consent, and unknown cursors refuse before dispatch.
+Private extension authority metadata is neutralized while visible history is
+preserved. Fork is lineage and **shared cwd/working tree, not isolation**; prompt
+cache benefits are provider-dependent. No automatic fork-on-decision workflow.
+
+Optional bootstrap creates new `0600` native session/prompt artifacts in a private
+standing-session directory under Pi's agent directory. Prompt bodies are passed
+by file, never exposed in argv or injected as terminal keystrokes. These artifacts
+are retained with history, not deleted as a side effect of Close. Ordinary
+projection/rendering still never reads transcripts. The native Rust owner's
+separate opt-in controls do not expose this Node/MCP bootstrap interface.
+
 ### Pending navigation
 
 Zellij checks run asynchronously, with one action in flight. While checking,
@@ -109,7 +142,8 @@ of the calling agent's PID or identity. Any holder can exercise it. Private file
 are not an OS security boundary against other same-UID processes. Do not give
 this capability to untrusted agents. The named `HUB_SIDEBAR_TOKEN` is removed by
 both sidebar New paths and the shared RPC/team child-environment scrub; ordinary
-child launches do not automatically delegate it. Explicit trusted gate commands
+child launches do not automatically delegate it. New also removes the ambient
+owned-RPC parent-channel flag; a standing agent has no parent reply pipe. Explicit trusted gate commands
 retain their existing environment opt-out. Custom credential variable names may
 still be inherited from the Zellij server; do not expose secrets there. Only loopback POST requests with the bearer token are accepted; browser
 origins and unexpected hosts are rejected. No remote listeners or human-relay
@@ -117,12 +151,12 @@ credentials are enabled.
 
 | MCP tool | Sidebar operation |
 | --- | --- |
-| `hub_list_agents` | Up to 32 verified standing agents in the pinned tab, stable IDs, current lead, and `instance_id`; no cwd/session paths or transcripts. |
-| `hub_create_agent` | Autonomous **New**, using the same launch path, name/cwd/pane validation, credential scrub, and configured model as the keyboard. |
+| `hub_list_agents` | Up to 32 verified standing agents in the pinned tab, stable IDs, public model/session ID, current lead, and `instance_id`; no cwd/session paths or transcripts. |
+| `hub_create_agent` | Autonomous **New**, sharing keyboard validation, credential scrub and optional profile/model/prompt/fork bootstrap. |
 | `hub_close_agent` | Select the verified target and request human **c then y**; the tool never closes a pane autonomously. |
 | `hub_set_lead` | The same panel-local **Lead** designation; no registry, namespace, ownership, or permission changes. |
 
-Create takes `name`; close/lead take `agent_id` from the list. All three also
+Create takes `name` plus optional [bootstrap fields](#optional-bootstrap-node-sidebar); close/lead take `agent_id` from the list. All three also
 require `instance_id` from a fresh list and a unique `request_id` (1–128 letters,
 digits, dots, underscores, or hyphens). Repeating identical input with the same
 request ID returns its original result; changed input is refused. The bounded
@@ -144,7 +178,10 @@ registration or task execution. Its `registration` is `not_yet_verified`; list
 again to observe live registration. Created agents are independent interactive
 sessions, not parent-owned RPC children, and survive their requesting agent's
 exit. Enable Agent Hub in them for registration/messaging. Neither the requester
-nor this MCP endpoint supplies arbitrary argv, model overrides, cwd, or tab IDs.
+nor this MCP endpoint supplies arbitrary argv, cwd, or tab IDs. Model overrides
+are exact explicit bootstrap options, not model-default changes. A fixed child-side
+input/startup guard refuses CLI model substitutions before initial work can run. List again to
+observe the registered model/session; pane creation alone is not task delivery.
 Stopping the sidebar also stops its MCP listener, not the created agents. Use one
 sidebar owner per tab; this is not a fleet supervisor or a cross-process transaction
 against manual Zellij actions.

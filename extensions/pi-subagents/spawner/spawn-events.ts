@@ -5,6 +5,7 @@
  * managers to detect completion signals when an agent exits.
  */
 
+import { readParentFrame } from "../parent-channel.js";
 import { parseCompletionSignal } from "../../../lib/completion-signal.js";
 import { redactSecrets } from "../../../lib/secret-redaction.js";
 import type { SpawnedAgent } from "./spawn-service.js";
@@ -77,6 +78,8 @@ function agentSendMessage(evt: Evt): string | undefined {
 }
 
 function eventCompletionText(evt: Evt): string | undefined {
+	const frame = readParentFrame(evt);
+	if (frame?.type === "subagent_parent_request" && frame.expectReply === false && typeof frame.message === "string") return frame.message;
 	if (evt.type === "tool_execution_end") {
 		return toolResultText(evt);
 	}
@@ -93,6 +96,11 @@ function eventHasCompletionSignal(line: string): boolean {
 	const evt = parseEvent(line);
 	const text = evt ? eventCompletionText(evt) : undefined;
 	return Boolean(text && parseCompletionSignal(text));
+}
+
+/** Observe the full stream before the bounded diagnostic history can evict it. */
+export function observeCompletionSignal(agent: SpawnedAgent, line: string, signalledAgents: WeakSet<SpawnedAgent>): void {
+	if (eventHasCompletionSignal(line)) signalledAgents.add(agent);
 }
 
 /** Scan agent events for any completion signal (structured or legacy). */

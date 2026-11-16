@@ -3,8 +3,8 @@
  *
  * Replaces unstructured prose briefs with a validated, routable type.
  * Encodes Kim et al. (2025) findings: architecture-task alignment
- * matters more than agent count. Classification drives model selection
- * and topology routing at the spawn boundary.
+ * matters more than agent count. Classification can select an operator-configured
+ * model route; topology is advisory, not an automatic dispatcher.
  *
  * Consumed by: extensions/pi-subagents/spawner/spawner.ts
  */
@@ -20,12 +20,12 @@ const TaskClassification = Type.Union(
 		Type.Literal("high-entropy-search"),
 		Type.Literal("tool-heavy"),
 	],
-	{ description: "Task type — determines model and topology routing" },
+	{ description: "Task type — selects a configured model route; topology is advisory" },
 );
 
 const Topology = Type.Union(
 	[Type.Literal("single-agent"), Type.Literal("centralised-mas")],
-	{ description: "Agent topology for this task" },
+	{ description: "Advisory topology for this task; not an automatic dispatcher" },
 );
 
 export const TaskBriefSchema = Type.Object({

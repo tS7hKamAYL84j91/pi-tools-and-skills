@@ -7,8 +7,10 @@ import { BEFORE_AGENT_CHANNEL_SHUTDOWN, type AgentChannelShutdown } from "../../
 import { normalizeNamespace, PANOPTICON_NAMESPACE_ENV } from "../../lib/agent-registry.js";
 import { setupMissingDoneNotice } from "./spawner/missing-done-notice.js";
 import { setupSpawner } from "./spawner/spawner.js";
+import { setupParentChannel } from "./parent-channel.js";
 
 export default function subagents(pi: ExtensionAPI): void {
+	setupParentChannel(pi);
 	const selfId = `${process.pid}-${randomUUID()}`;
 	let sessionFile: string | undefined;
 	const spawner = setupSpawner(pi, () => findCurrentAgentIdentity(sessionFile) ?? {

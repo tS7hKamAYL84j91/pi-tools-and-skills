@@ -8,7 +8,8 @@ description: Add or remove independent standing Pi agents through the Agent Hub 
 Use the running Agent Hub sidebar's tab-scoped MCP controls. Standing agents are
 independent interactive Pi sessions, not `spawn_agent` RPC children. They survive
 the requester and sidebar exiting. Creating a pane does not configure a fleet
-manifest, role, schedule, or restart policy.
+manifest, schedule, or restart policy; a role comes only from an explicitly
+selected profile/prompt.
 
 ## Prerequisites
 
@@ -39,14 +40,26 @@ manifest, role, schedule, or restart policy.
 
    The sidebar launches an independent floating `pi --name reviewer` in its
    pinned tab and verified lead's working directory, using Pi's configured
-   default model. Do not supply arbitrary argv, cwd, model, or tab IDs.
+   default model unless explicit bootstrap options were requested. Optional
+   `profile`, exact `model`/`thinking`, `initial_prompt`, `fork` and
+   `fork_entry_id` use the same validated keyboard path. Do not invent a role,
+   send task text in argv, or supply arbitrary argv, cwd, or tab IDs.
+   Project profiles require `allow_project_profile: true`. Full-history changes
+   of model/provider require explicit `allow_context_model_change` set to `true` after
+   privacy review. Fork is lineage/shared working tree, not isolation; automatic
+   fork-on-decision orchestration is not part of this primitive.
 4. `status: "pane_created"` verifies the pane only;
    `registration: "not_yet_verified"` is not proof of a registered or ready agent.
    List again to observe registration. If it is not yet listed, do not create
-   another pane; report the pending registration. Agent Hub must be enabled in
+   another pane; report the pending registration. When options were supplied,
+   also compare the registered public model/session ID; a pane receipt alone
+   does not verify its model, initial prompt consumption, or completed work.
+   Agent Hub must be enabled in
    the new session for discovery/messaging.
 5. If assigning work was requested, use Agent Hub to discover the registered
-   peer and send the authorized task. Creation itself sends no task. Do not use
+   peer and send the authorized task unless it was already explicitly supplied
+   as `initial_prompt`; do not duplicate that task. Default creation sends no
+   task. Do not use
    `rpc_send` for a standing agent.
 
 ## Remove a standing agent

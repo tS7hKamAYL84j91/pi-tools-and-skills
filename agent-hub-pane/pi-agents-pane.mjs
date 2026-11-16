@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /** Read-only projection of lib/agent-registry.ts AgentRecord. No Hub lifecycle readers:
- * those reap records, change modes, and update counters. No session/transcript IO.
+ * those reap records, change modes, and update counters. Display never reads
+ * transcripts; explicit New/fork reads a validated private native snapshot.
  */
 import {
 	closeSync,
@@ -17,6 +18,7 @@ import { basename, join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { ownPaneIdentity } from "../extensions/pi-agent-hub/registry/zellij-pane.mjs";
 import { createNavigator, inputParser } from "./pi-agents-pane-navigation.mjs";
+import { Input } from "@earendil-works/pi-tui";
 
 const MAX_RECORD = 64 * 1024;
 const MAX_FILES = 4096;
@@ -222,6 +224,9 @@ export function snapshot(registry, scope, state, navigation = false) {
 					? {
 							navigation: {
 								cwd: record.cwd,
+								sessionFile: record.sessionFile,
+								sessionLeafId: record.sessionLeafId,
+								sessionSnapshotAt: record.sessionSnapshotAt,
 								startedAt: record.startedAt,
 								parentId: record.parentId,
 								zellij: record.zellij,
@@ -630,6 +635,7 @@ export function main(args = process.argv.slice(2)) {
 		selectedId,
 		chosenLeadId,
 		newAgentName,
+		optionsEditor,
 		creation,
 		confirmation,
 		initialized = false,
@@ -665,10 +671,12 @@ export function main(args = process.argv.slice(2)) {
 			context?.own.is_focused !== true
 		) {
 			newAgentName = undefined;
+			optionsEditor = undefined;
 			creation = undefined;
 			notice = "New agent cancelled";
 		}
 		if (creation && Date.now() > creation.expires) {
+			optionsEditor = undefined;
 			creation = undefined;
 			notice = "New agent cancelled";
 		}
@@ -748,6 +756,7 @@ export function main(args = process.argv.slice(2)) {
 		if (!row || row.pid !== original.pid ||
 			row.navigation?.startedAt !== original.navigation?.startedAt ||
 			row.navigation?.cwd !== original.navigation?.cwd ||
+			row.navigation?.sessionFile !== original.navigation?.sessionFile ||
 			row.navigation?.parentId !== original.navigation?.parentId ||
 			JSON.stringify(row.navigation?.zellij) !== JSON.stringify(original.navigation?.zellij) ||
 			!guard(row, fresh)) return null;
@@ -765,6 +774,7 @@ export function main(args = process.argv.slice(2)) {
 		return navigator.create(name, options.scope.toLowerCase(), lead, fresh.records ?? [], {
 			...operationOptions,
 			paneLimit,
+			bootstrap: request?.bootstrap ?? operationOptions.bootstrap,
 			refresh: () => refreshTarget(lead, (_row, latest) => !latest.skipped && !latest.truncated &&
 				(!request || Date.now() <= request.expires) && latest.leadState === "resolved" &&
 				latest.records[0]?.id === lead.id && nameAvailable(options.registry, name)),
@@ -845,10 +855,10 @@ export function main(args = process.argv.slice(2)) {
 	const key = async (data) => {
 		if (stopped) return;
 		const raw = data.toString();
-		const events = newAgentName === undefined ? parseInput(data) : [];
+		const events = newAgentName === undefined && !optionsEditor ? parseInput(data) : [];
 		// Releases, partial CSI sequences and bracketed-paste payloads are not
 		// new actions and must not invalidate an awaiting input batch or repaint.
-		if (newAgentName === undefined && !events.length) return;
+		if (newAgentName === undefined && !optionsEditor && !events.length && !(creation && raw === "e")) return;
 		const revision = ++inputRevision;
 		if (operation) {
 			if (events.some((event) => event.type === "quit")) { stop(); return; }
@@ -869,6 +879,36 @@ export function main(args = process.argv.slice(2)) {
 			} else notice = "Action pending; input not queued";
 			draw();
 			return;
+		}
+		if (optionsEditor) {
+			const editor = optionsEditor;
+			if (creation) creation.expires = Date.now() + 10000;
+			editor.bytes += Buffer.byteLength(raw);
+			if (raw === "\x03" || editor.bytes > 16384 || raw.length > 4096) {
+				optionsEditor = undefined; creation = undefined; notice = "Bootstrap options cancelled";
+			} else {
+				editor.input.handleInput(raw);
+				if (optionsEditor === editor) notice = `Options JSON: ${editor.input.getValue().slice(-120)}`;
+			}
+			draw(); return;
+		}
+		if (creation && raw === "e") {
+			const request = creation;
+			const editor = { input: new Input(), bytes: 0 };
+			optionsEditor = editor;
+			editor.input.setValue("");
+			editor.input.onEscape = () => { optionsEditor = undefined; creation = undefined; notice = "Bootstrap options cancelled"; };
+			editor.input.onSubmit = (text) => {
+				optionsEditor = undefined;
+				try {
+					const bootstrap = text.trim() ? JSON.parse(text) : {};
+					if (!bootstrap || typeof bootstrap !== "object" || Array.isArray(bootstrap) || text.length > 8192) throw new Error();
+					creation = { ...request, bootstrap, armedAt: Date.now(), expires: Date.now() + 10000 };
+					notice = `Bootstrap? Y/n ${request.name} (e options)`;
+				} catch { creation = undefined; notice = "Invalid bootstrap JSON"; }
+			};
+			notice = "Options JSON: (profile/model/initial_prompt/fork; blank = defaults)";
+			draw(); return;
 		}
 		if (newAgentName !== undefined) {
 			const input = data.toString();
@@ -904,7 +944,7 @@ export function main(args = process.argv.slice(2)) {
 						armedAt: Date.now(),
 						expires: Date.now() + 10000,
 					};
-					notice = `Default model? Y/n ${name}`;
+					notice = `Default model? Y/n ${name} (e options)`;
 				}
 				draw();
 				return;
@@ -1161,11 +1201,12 @@ export function main(args = process.argv.slice(2)) {
 						agents: fresh.rows.slice(0, 32).map((row) => ({
 							id: row.id, name: row.name.slice(0, 128),
 							status: row.status.slice(0, 32), lead: row.id === fresh.leadId,
+							model: row.model.slice(0, 256), session_id: row.sessionId,
 						})),
 					};
 				}, false, signal),
-				create: ({ name }, signal) => dispatch(async (operationOptions) => {
-					const error = await launchAgent(name, { ...operationOptions, tabId });
+				create: ({ name, instance_id: _instance, request_id: _request, ...bootstrap }, signal) => dispatch(async (operationOptions) => {
+					const error = await launchAgent(name, { ...operationOptions, tabId, bootstrap });
 					if (error) {
 						operationOptions.failure(error);
 						return { status: operationOptions.wasDispatched() ? "uncertain" : "refused", reason: error };

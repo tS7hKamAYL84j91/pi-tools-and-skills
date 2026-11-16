@@ -28,6 +28,10 @@ describe("create-agent skill", () => {
 		for (const boundary of ["instance_id", "request_id", "not_yet_verified", "confirmation_required", "Never inject confirmation keystrokes", "Never retry a possibly dispatched creation with a new ID"]) {
 			expect(content).toContain(boundary);
 		}
+		for (const option of ["profile", "model", "thinking", "initial_prompt", "fork", "fork_entry_id", "allow_context_model_change"]) {
+			expect(content).toContain(`\`${option}\``);
+		}
+		expect(content).toContain("not isolation");
 		expect(readFileSync(resolve(dir, "../../agent-hub-pane/README.md"), "utf8"))
 			.toContain("## Tab-scoped MCP (opt-in)");
 	});

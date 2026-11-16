@@ -1,87 +1,178 @@
-# Pi Subagents Extension
+# Pi Subagents
 
-Persistent local RPC workers, extracted from Agent Hub so process management and
-peer messaging can evolve independently.
+Persistent, parent-owned local RPC workers. Agent Hub is optional and retains
+peer messaging; Subagents owns child launch, RPC, shutdown and session references.
 
 ## Enable
 
-From this checkout, `make setup-package PACKAGE=pi-subagents` enables only this
-extension. `make setup` enables Agent Hub, Subagents, and Goal together. These
-commands change settings only when explicitly run; the split does not migrate
-existing settings. Installations filtered to `pi-agent-hub` must also enable
-`pi-subagents` to retain the worker tools.
+`make setup-package PACKAGE=pi-subagents` enables this extension;
+`make setup` enables Agent Hub, Subagents and Goal together. These are explicit
+settings-changing commands, not automatic migration. A Hub-only installation
+must also enable Subagents to retain worker tools. Repository changes do not
+alter live settings or model defaults.
 
 ## Tools
 
 | Tool | Purpose |
 | --- | --- |
-| `spawn_agent` | Start a persistent Pi RPC worker; accepts a plain task or structured brief, optional model/tool restrictions, system prompt, and context capsule. |
-| `rpc_send` | Send prompt, steer, follow_up, abort, get_state, get_messages, or compact commands. |
-| `list_spawned` | Inspect this session's workers and bounded recent output. |
-| `kill_agent` | Stop and remove a worker, gracefully or with an explicit forced kill. |
+| `spawn_agent` | Start a worker with an optional task/brief, named profile, exact model/thinking override, capsule, explicit fork, or owned-session resume. |
+| `rpc_send` | Prompt/control/query an owned child; wait for final settlement, read native entry cursors, or answer a pending parent request. |
+| `list_spawned` | Inspect current children; `profiles: true` lists specialists; `history: true` summarizes owned native sessions without raw transcripts. |
+| `kill_agent` | Stop one owned child and remove it only after process close is verified. History remains. |
 
-Tool names and argument schemas remain unchanged. A supplied task/brief starts
-work immediately; otherwise the worker stays idle until `rpc_send`. Session
-shutdown/reload stops owned children (abort → wait → SIGTERM → wait → SIGKILL).
-Unexpected exits without a completion signal produce a recovery follow-up;
-deliberate stops do not. Completion tracking is scoped to each spawned child,
-so reusing a worker name (or PID) cannot suppress the replacement's warning.
+Startup verifies the child's exact native session ID/path and selected model
+through a correlated `get_state` response. A supplied task is sent immediately
+and its acceptance is acknowledged. **Acceptance, queued, settlement and exit
+zero are not verified task completion.** Inspect actual results.
 
-## Messaging is optional
+Use `rpc_send` with `prompt` for an idle worker. Native `steer`/`follow_up` may
+remain queued until a run starts. Waiting uses `agent_settled`, not intermediate
+`agent_end`; timeout/abort/rejection/unavailable protocol return failures rather
+than claiming completion. The `since` and `entryLimit` fields support
+`get_entries`: pages include `nextCursor`, `hasMore`, and native `leafId`.
+Unknown cursors fail; oversized pages fail without advancing the cursor.
+RPC tool responses redact credential-shaped strings and transport headers.
 
-Subagents works without Agent Hub: use `rpc_send` and `list_spawned` for control
-and output. It does not register peers, initialize message transports, or expose
-`agent_send`, `agent_peek`, or `message_read`.
+## Configuration and routing
 
-With Agent Hub enabled in parent and child, workers register there as before.
-At spawn time, `lib/agent-identity.ts` reads the parent's session-matched ID and
-canonical namespace. It requires a `0700` registry directory and `0600` regular
-files, rejects symlinks, and bounds reads to 64 KiB plus one detection byte.
-Unsafe records are ignored, not repaired or deleted. Without a matching record,
-Subagents uses a session-local parent ID and preserves any valid inherited namespace.
+Pi's merged settings supply the extension-owned `subagents` block:
 
-The optional `pi-agent-hub:before-channel-shutdown` event coordinates child
-shutdown before Hub drains/closes messaging in either load order. Listeners
-synchronously register work with `waitUntil(promise)`; Hub awaits it. Shutdown is
-idempotent and removes the listener. No private extension modules or mutable
-registry state are shared.
+```json
+{
+  "subagents": {
+    "maxWorkers": 3,
+    "modelRoutes": {
+      "sequential": { "model": "your-provider/your-model", "thinking": "high" }
+    },
+    "parentRequests": true,
+    "notifyOnSettled": true
+  }
+}
+```
 
-Existing `PI_PANOPTICON_*` keys and child session paths are unchanged. Schedule
-scope defaults to `task`; `workspace` opts into schedule delivery, not independent
-worker ownership. Both scopes remain children stopped on parent session shutdown.
-Child credential stripping remains in `lib/child-env.ts`.
+The model above is a placeholder, not a shipped route. No provider/model is
+hard-coded. Precedence: explicit model/thinking → selected specialist → configured
+classification route → existing host default. An explicit model does not inherit
+another route/profile's thinking level. The tool reports the actual thinking
+level if the host clamps it. Unavailable exact models fail; no silent substitute.
+Topology in a brief is advisory, not an automatic multi-agent dispatcher.
 
-## RPC completion
+Cap precedence: `subagents.maxWorkers` → `PI_SUBAGENTS_MAX_WORKERS` → built-in
+**3** (integer 1–32). Invalid explicit settings fail. The cap counts live owned
+processes, including idle workers and startup admission; excess requests fail
+immediately, never queue. Protocol failure does not prove process death or free
+a slot. A factory's stricter per-session limit still applies.
 
-On Pi 1.0.1, RPC waits for final `agent_settled`, not an intermediate `agent_end`.
-Responses are correlated by request ID; rejected or handled prompts return
-without waiting for a nonexistent run. Listeners are installed before writing;
-deadlines bound every wait.
+## Named specialist profiles
 
-## Context capsule
+User profiles live in `~/.pi/agent/agents/*.md` (respecting Pi's agent-directory
+override). The nearest `.pi/agents` project scope applies only when the host
+trusts the current project. Trusted project profiles override user names.
 
-`spawn_agent` accepts an optional `capsule`: compressed spawning-session context
-(objective, state, decisions, constraints, files). It is appended to the child's
-system prompt as labelled background, secret-redacted, and capped at 4,000
-characters. It is context, not authority; it cannot grant permissions and may be
-stale. `brief.context` remains the task-scoped prose field.
+```markdown
+---
+name: reviewer
+description: Read-only code review
+tools: read, grep, find, ls
+---
+Review the supplied scope; report reproducible findings without editing files.
+```
 
-## Output bounds
+Optional `model` and `thinking` frontmatter follow the settings syntax. `tools`
+may be a comma-separated string or YAML array; omission preserves host defaults.
+Explicit empty/malformed lists, glob/overlay syntax, symlinks, oversized files,
+unsafe scopes and duplicate names fail visibly; a malformed project override
+never silently falls back to a broader user profile. Files are bounded to 64 KiB.
+Select with `spawn_agent { name: "review", profile: "reviewer", task: "..." }`.
+Caller overrides are explicit; this is not an OS sandbox or a permission grant.
 
-Recent output retains at most 100 events and 1 MiB of UTF-8 text across stdout,
-stderr, stdin errors, and process diagnostics. Individual stderr chunks are capped
-at 64 KiB with a truncation marker. Oversized history events leave an omission
-marker but are delivered intact to RPC listeners.
+## Fork/clone and resume
 
-Stdout is newline-framed UTF-8. Frames up to 8 MiB are decoded only after their
-newline, preserving characters split across chunks. A frame exceeding 8 MiB,
-including an unterminated line, terminates that child with SIGKILL and emits a
-bounded `process_error`; partial RPC frames are never forwarded. Persisted child
-session history is not deleted.
+`fork: true` copies the parent's active native branch. Optional `forkEntryId`
+selects an entry **through which** to copy (inclusive); it must be on the active
+branch. The parent is not navigated or rewritten. Native prompt/tool history,
+compaction checkpoints, labels and context edits are preserved. Private extension
+state/metadata is neutralized so a child does not inherit approvals or ownership.
+In-flight parent tool calls receive explicit synthetic *unobserved-result* errors,
+not invented success receipts. Child instructions append to this context.
+
+Full-history sharing is explicit, not the default. Forks pin the source model;
+a different model/provider requires `allowContextModelChange: true` after privacy
+review. **Lineage is not isolation:** the working tree/cwd is shared unless the
+caller explicitly supplies another cwd. There is no implicit worktree/container.
+Prompt-cache benefits depend on the provider/model; they are not guaranteed.
+Snapshots are bounded to 16 MiB and fail rather than truncate history.
+
+`spawn_agent { name: "review", resume: true }` reopens that owned worker name's
+latest exact native session, never a guessed latest file or arbitrary path.
+Resume is pinned to the recorded session; arbitrary session switches inside a
+child are not automatically adopted as new parent-owned sessions.
+An active or uncertain old process blocks resume; after parent restart, a still
+present recorded PID also blocks it (no PID-reuse takeover). A new child object
+gets fresh completion tracking even when name/PID repeats. Safe references are
+retained in the parent's native session, bound to its exact session ID, capped
+at 64 sessions; a fork cannot borrow its parent's child ownership.
+
+Custom `systemPrompt` text is not duplicated into persisted reference receipts;
+after parent restart it must be supplied again. Changed specialist definitions
+require explicitly selecting the profile again. Credential scrubbing, namespace
+anchoring and task/workspace schedule scope remain unchanged.
+
+## Worker-to-parent coordination
+
+Owned RPC children can use `subagent_ask_parent` (one blocking ask, timeout 1–300
+seconds, default 60) and `subagent_notify_parent` (one-way). Explicit tool
+allowlists still apply. `parentRequests: false` disables provisioning for new
+children and rejects child-side calls when disabled there. This is not peer or
+human relay: no Matrix credentials, Hub tab capability, or approval rights.
+
+The protocol uses native RPC input/response records for questions and native UI
+notifications for one-way notices/receipts, never stderr or raw stdout writes. Parent validation binds frames to the current, verified child
+incarnation; requests are bounded/redacted and replay-limited. Asks wake the parent
+through an explicitly untrusted custom follow-up; one-way notices do not trigger
+a model turn. `rpc_send` with `parent_requests` lists pending asks; `reply` requires
+`requestId` and `message` and answers only the matching native input ID, then
+verifies the child's correlated receipt. Replies are never injected as model
+prompts: a missing/reloaded input cannot fall through into a model turn.
+Handled/queued alone is not delivery. Replies remain
+coordination, never human approval. A notification may carry a completion signal,
+but the parent must still reconcile the actual work.
+
+Settlement emits `pi-subagents:settled` with child identity and an optional visible
+notice, without automatically starting a parent model turn. Unexpected **OS
+closes** without a completion signal raise the existing recovery follow-up;
+deliberate stops do not. Child-supplied fake process-exit records are not receipts.
+`list_spawned { history: true, sort: "cost" }` derives bounded metadata on demand
+from up to 64 native sessions; inherited prefix usage is excluded. No transcript
+copies, background history watcher or inferred costs. Unreadable/invalid/>2 MiB
+histories are marked unavailable, not zero-cost.
+
+## Lifecycle, privacy and output bounds
+
+Shutdown/reload stops owned children (abort → wait → SIGTERM → wait → SIGKILL),
+then Agent Hub drains messaging via `pi-agent-hub:before-channel-shutdown` in either
+extension load order. Uncertain termination retains the slot. `workspace` scope
+opts into schedule delivery, not independent ownership; both scopes stop with
+the parent. Standing interactive agents remain the Hub sidebar's responsibility.
+
+Optional Hub parent identity is read-only, session/PID matched and unambiguous;
+it requires a `0700` registry and `0600` regular files, rejects symlinks, and reads
+at most 64 KiB plus a detection byte. Unsafe state is ignored, never repaired or
+deleted. Without Hub, a session-local parent ID preserves valid inherited namespace.
+
+Capsules are labelled background, secret-redacted and capped at 4,000 characters;
+they never grant permissions. Recent output keeps at most 100 events / 1 MiB;
+stderr chunks are capped at 64 KiB. Complete UTF-8 RPC frames are bounded to 8 MiB;
+oversized/unterminated frames terminate the child without forwarding partial data.
+Child history is never deleted. These are local process/context controls, not an
+OS boundary against hostile same-UID processes.
 
 ## What this does NOT do
 
-The registered tools, package entrypoint, and documented routing environment are
-the public surface; `spawner/` modules are internal. Subagents does not own peer
-messaging, the `/agents` overlay, Team Workflows, scheduling, or approvals, and it
-does not guarantee worker completion.
+No peer transport ownership, independent standing-pane lifecycle, human relay,
+automatic topology/fork-on-decision orchestration, live settings migration,
+worktree/container isolation, or completion guarantee.
+
+The registered tools, package entrypoint, routing environment and documented
+[`lib/session-lineage.ts`](lib/session-lineage.ts) snapshot seam are public;
+`spawner/` and native reference receipts are implementation details.

@@ -45,6 +45,8 @@ const sleep = (ms: number) => new Promise<void>((res) => setTimeout(res, ms));
 
 interface ArgParams {
 	model?: string;
+	thinking?: string;
+	sessionFile?: string;
 	tools?: string[] | null;
 	sessionDir?: string;
 	name: string;
@@ -56,12 +58,12 @@ export function safeSessionSlug(name: string): string {
 	return slug || "agent";
 }
 
-function defaultSubagentSessionDir(name: string): string {
+export function defaultSubagentSessionDir(name: string): string {
 	return join(homedir(), ".pi", "agent", "sessions", "subagents", safeSessionSlug(name));
 }
 
 /** Model IDs are charset-validated: anything secret- or path-shaped is dropped. */
-const SAFE_MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/-]*$/;
+const SAFE_MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:+@/-]*$/;
 
 /**
  * Build the CLI arg list for spawning a pi agent (pure — no side effects).
@@ -71,10 +73,17 @@ const SAFE_MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/-]*$/;
  */
 export function buildArgList(p: ArgParams): string[] {
 	const args = ["--mode", "rpc"];
-	if (p.model && SAFE_MODEL_ID.test(p.model)) args.push("--models", p.model);
+	if (p.model && SAFE_MODEL_ID.test(p.model)) {
+		const slash = p.model.indexOf("/");
+		if (slash > 0) args.push("--provider", p.model.slice(0, slash), "--model", p.model.slice(slash + 1));
+		else args.push("--models", p.model); // Legacy helper callers; tool routes are exact.
+	}
+	if (p.thinking && /^(off|minimal|low|medium|high|xhigh|max)$/.test(p.thinking)) args.push("--thinking", p.thinking);
+	if (p.sessionFile) args.push("--session", p.sessionFile);
+	args.push("--name", safeSessionSlug(p.name));
 	const tools = Array.isArray(p.tools) ? p.tools : [];
 	if (tools.length > 0) {
-		const validToolName = /^[a-zA-Z0-9_-]+$/;
+		const validToolName = /^[a-zA-Z0-9_][a-zA-Z0-9_-]*$/;
 		const clean = tools.filter((t) => validToolName.test(t));
 		if (clean.length > 0) args.push("--tools", clean.join(","));
 	}
@@ -92,12 +101,21 @@ export interface SpawnedAgent {
 	cwd: string;
 	model?: string;
 	startedAt: number;
+	sessionId?: string;
+	starting?: boolean;
+	parentChannel?: boolean;
 	recentEvents: string[];
 	emitter: EventEmitter;
 	tempDir?: string;
 	done: boolean;
+	/** Process close observed; protocol failure alone is not proof of death. */
+	closed?: boolean;
 	/** Set before a deliberate stop so exit does not raise the missing-DONE notice. */
 	expectedExit?: boolean;
+}
+
+export function isChildActive(agent: SpawnedAgent): boolean {
+	return agent.closed === undefined ? !agent.done : !agent.closed;
 }
 
 const MAX_RECENT_EVENTS = 100;
@@ -107,7 +125,7 @@ const MAX_RPC_FRAME_BYTES = 8 * 1024 * 1024;
 const GRACEFUL_WAIT_MS = 2_000;
 
 /** Bound diagnostic history without truncating frames delivered to RPC listeners. */
-export function retainSpawnEvent(agent: SpawnedAgent, event: string): void {
+export function retainSpawnEvent(agent: Pick<SpawnedAgent, "recentEvents">, event: string): void {
 	const retained = Buffer.byteLength(event) > MAX_RECENT_BYTES ? "[output omitted: event exceeds 1 MiB history limit]" : event;
 	agent.recentEvents.push(retained);
 	let bytes = agent.recentEvents.reduce((total, line) => total + Buffer.byteLength(line), 0);
@@ -123,22 +141,22 @@ export async function gracefulKill(
 	agent: SpawnedAgent,
 	writeAbort: (a: SpawnedAgent) => void,
 ): Promise<void> {
-	writeAbort(agent);
+	if (!isChildActive(agent)) return;
 	const closed = new Promise<void>((res) => agent.proc.once("close", res));
+	writeAbort(agent);
 	await Promise.race([closed, sleep(GRACEFUL_WAIT_MS)]);
-	if (!agent.done) {
+	if (isChildActive(agent)) {
 		try {
 			agent.proc.kill("SIGTERM");
 		} catch {
 			/* already exited */
 		}
 		await Promise.race([closed, sleep(GRACEFUL_WAIT_MS)]);
-		if (!agent.done)
-			try {
-				agent.proc.kill("SIGKILL");
-			} catch {
-				/* already exited */
-			}
+		if (isChildActive(agent)) {
+			try { agent.proc.kill("SIGKILL"); } catch { /* already exited */ }
+			await Promise.race([closed, sleep(GRACEFUL_WAIT_MS)]);
+			if (isChildActive(agent)) throw new Error("Child termination is uncertain; owned slot retained");
+		}
 	}
 }
 
@@ -152,7 +170,10 @@ export async function gracefulKill(
  * suppressed helper a Matrix credential or autonomous tab-control capability.
  */
 function childEnv(env: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv {
-	return stripChildCredentials(env ?? process.env);
+	const child = stripChildCredentials(env ?? process.env);
+	// Only this owning RPC launcher intentionally provisions the reply channel.
+	if (env?.PI_SUBAGENTS_PARENT_CHANNEL === "1" && env.PI_PANOPTICON_PARENT_ID) child.PI_SUBAGENTS_PARENT_CHANNEL = "1";
+	return child;
 }
 
 interface SpawnOpts {
@@ -184,7 +205,14 @@ export function spawnChild(opts: SpawnOpts): SpawnedAgent {
 		emitter: new EventEmitter(),
 		tempDir,
 		done: !proc.pid,
+		closed: !proc.pid,
 	};
+
+	proc.stdin?.on("error", () => {
+		agent.done = true;
+		retainSpawnEvent(agent, "[stdin pipe unavailable]");
+		agent.emitter.emit("line", JSON.stringify({ type: "process_error", message: "stdin pipe unavailable" }));
+	});
 
 	let buf: Buffer = Buffer.alloc(0);
 	proc.stdout?.on("data", (chunk: Buffer) => {
@@ -230,6 +258,7 @@ export function spawnChild(opts: SpawnOpts): SpawnedAgent {
 
 	proc.on("close", (code: number | null) => {
 		agent.done = true;
+		agent.closed = true;
 		buf = Buffer.alloc(0);
 		retainSpawnEvent(agent, `[process exited with code ${code}]`);
 		agent.emitter.emit("line", JSON.stringify({ type: "process_exit", code }));

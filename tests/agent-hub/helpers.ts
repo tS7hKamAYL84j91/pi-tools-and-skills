@@ -41,7 +41,7 @@ export function makeRegistry(self: AgentRecord | undefined, peers: AgentRecord[]
 	};
 }
 
-export type ToolExecute = (toolCallId: string, params: Record<string, unknown>, signal: AbortSignal) => Promise<unknown>;
+export type ToolExecute = (toolCallId: string, params: Record<string, unknown>, signal: AbortSignal, onUpdate?: undefined, ctx?: unknown) => Promise<unknown>;
 export type CommandHandler = (args: string | undefined, ctx: { ui: { notify: (msg: string, level: string) => void } }) => Promise<void>;
 
 export interface MockExtensionApi {
@@ -50,6 +50,9 @@ export interface MockExtensionApi {
 	registeredCommands: Map<string, { handler: CommandHandler }>;
 	eventHandlers: Map<string, (() => Promise<void>)[]>;
 	sendUserMessage: MockedFunction<(msg: string, opts?: unknown) => void>;
+	sendMessage: MockedFunction<(msg: unknown, opts?: unknown) => void>;
+	appendEntry: MockedFunction<(type: string, data?: unknown) => void>;
+	getSettings: MockedFunction<() => Record<string, unknown>>;
 	on: (event: string, handler: () => Promise<void>) => void;
 	registerTool: (def: { name: string; execute?: ToolExecute; prepareArguments?: (args: unknown) => unknown }) => void;
 	registerCommand: (name: string, def: { handler: CommandHandler }) => void;
@@ -62,6 +65,9 @@ export function makeMockExtensionApi(): MockExtensionApi {
 		registeredCommands: new Map(),
 		eventHandlers: new Map(),
 		sendUserMessage: vi.fn(),
+		sendMessage: vi.fn(),
+		appendEntry: vi.fn(),
+		getSettings: vi.fn(() => ({})),
 		on(event, handler) {
 			const list = api.eventHandlers.get(event) ?? [];
 			list.push(handler);
@@ -94,6 +100,11 @@ export function makeMockContext() {
 
 function makeTheme() {
 	return { fg: (_color: string, text: string) => text, bold: (text: string) => text };
+}
+
+export function required<T>(value: T | null | undefined): T {
+	if (value === null || value === undefined) throw new Error("Missing required fixture value");
+	return value;
 }
 
 export function toolText(result: unknown): string {

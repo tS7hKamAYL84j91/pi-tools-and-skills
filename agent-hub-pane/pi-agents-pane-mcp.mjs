@@ -6,6 +6,7 @@ import { dirname, isAbsolute } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import * as z from "zod/v4";
+import { creationOptionsShape } from "./pi-agents-pane-bootstrap.mjs";
 
 const configSchema = z.strictObject({
 	port: z.number().int().min(1024).max(65535),
@@ -80,8 +81,8 @@ function createHubMcpServer(handlers, instance, requests) {
 		annotations: { readOnlyHint: true, openWorldHint: false },
 	}, (_args, extra) => invoke(async () => ({ ...await handlers.list(extra.signal), instance_id: instance })));
 	server.registerTool("hub_create_agent", {
-		description: "Autonomously create an independent interactive Pi using the sidebar's New operation and configured model. Reuse request_id only for identical retries within instance_id. Pane creation is not proof of agent registration; list again to observe it. Never retry an uncertain outcome with a new ID.",
-		inputSchema: z.strictObject({ ...request, name: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/).refine((s) => !s.includes("..")) }),
+		description: "Autonomously create an independent interactive Pi using the sidebar's New operation; optionally select a specialist profile/model, initial_prompt, or explicit fork of the lead's published active context (lineage/shared cwd, not isolation). Reuse request_id only for identical retries within instance_id. Pane creation is not proof of agent registration; list again to observe it. Never retry an uncertain outcome with a new ID.",
+		inputSchema: z.strictObject({ ...request, name: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/).refine((s) => !s.includes("..")), ...creationOptionsShape }),
 		annotations: { destructiveHint: true, idempotentHint: true, openWorldHint: false },
 	}, (args, extra) => mutation("create", args, extra.signal));
 	server.registerTool("hub_close_agent", {

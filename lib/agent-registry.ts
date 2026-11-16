@@ -94,6 +94,9 @@ export interface AgentRecord {
 	pendingMessages?: number;
 	sessionDir?: string;
 	sessionFile?: string;
+	/** Published active native branch cursor; snapshot metadata, never authority. */
+	sessionLeafId?: string | null;
+	sessionSnapshotAt?: number;
 	/** Self-reported terminal navigation hint, never authority; absent for headless children. */
 	zellij?: { sessionName: string; paneId: number };
 	/** Durable mailbox path for external agents (kind === 'external'). */

@@ -56,6 +56,7 @@ const OWNERSHIP_REFRESH_MS = 60_000;
 export default class Registry implements RegistryInterface {
 	readonly selfId: string;
 	private record: AgentRecord | undefined;
+	private sessionManager: ExtensionContext["sessionManager"] | undefined;
 	private externalPeers: AgentRecord[] = [];
 	private lastSyncedSessionName: string | undefined;
 	private declaredName: string | undefined;
@@ -78,6 +79,7 @@ export default class Registry implements RegistryInterface {
 	}
 
 	register(ctx: ExtensionContext): void {
+		this.sessionManager = ctx.sessionManager;
 		const cwd = process.cwd();
 
 		// Read all existing records to pick a unique name.
@@ -169,6 +171,7 @@ export default class Registry implements RegistryInterface {
 	}
 
 	unregister(): void {
+		this.sessionManager = undefined;
 		// Stop timers
 		if (this.heartbeatTimer) {
 			clearInterval(this.heartbeatTimer);
@@ -274,6 +277,11 @@ export default class Registry implements RegistryInterface {
 
 	flush(): void {
 		if (this.record) {
+			if (this.sessionManager) {
+				this.record.sessionFile = this.sessionManager.getSessionFile();
+				this.record.sessionLeafId = this.sessionManager.getLeafId?.();
+				this.record.sessionSnapshotAt = Date.now();
+			}
 			const pane = ownPaneIdentity({
 				inside: process.env.ZELLIJ,
 				sessionName: process.env.ZELLIJ_SESSION_NAME,

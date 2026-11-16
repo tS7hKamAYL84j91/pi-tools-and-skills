@@ -279,6 +279,13 @@ export function createNavigator(identity, run = runZellij) {
 		}
 	};
 	const create = async (name, scope, lead, rows, options = {}) => {
+		let bootstrapModule;
+		if (options.bootstrap && Object.keys(options.bootstrap).length) {
+			try {
+				bootstrapModule = await import("./pi-agents-pane-bootstrap.mjs");
+				bootstrapModule.creationOptionsSchema.parse(options.bootstrap);
+			} catch { return "Invalid bootstrap options"; }
+		}
 		if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(name) || name.includes(".."))
 			return "Invalid agent name";
 		if (
@@ -306,8 +313,14 @@ export function createNavigator(identity, run = runZellij) {
 		)
 			return "Tab pane limit reached";
 		const cwd = fresh.row.navigation.cwd;
+		let bootstrap;
+		try { bootstrap = bootstrapModule?.prepareStandingBootstrap(name, fresh.row, options.bootstrap); }
+		catch { return "Bootstrap refused; check profile, published session cursor and full-history consent"; }
 		try {
 			if (!current(options)) return "Action cancelled";
+			const latest = refresh(lead, rows, options);
+			if (!latest || validate(latest.row, latest.rows, context, Date.now(), options)) return "Create cancelled: state changed";
+			bootstrap?.verify(latest.row);
 			options.onDispatch?.();
 			const result = await run([
 				"--session",
@@ -337,12 +350,16 @@ export function createNavigator(identity, run = runZellij) {
 				"PI_PANOPTICON_PARENT_ID",
 				"-u",
 				"PI_CODING_AGENT_SESSION_DIR",
+				"-u",
+				"PI_SUBAGENTS_PARENT_CHANNEL",
 				"PI_MATRIX_DISABLED=1",
 				`PI_PANOPTICON_NAMESPACE=${scope}`,
 				`PI_PANOPTICON_SPAWN_NAME=${name}`,
+				...(bootstrap?.env ?? []),
 				"pi",
 				"--name",
 				name,
+				...(bootstrap?.args ?? []),
 			], { signal: options.signal });
 			const match = /^terminal_(\d+)\s*$/.exec(result);
 			if (!match) return "Agent launch uncertain; check panes";

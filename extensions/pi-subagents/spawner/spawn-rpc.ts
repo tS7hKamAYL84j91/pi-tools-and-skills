@@ -1,28 +1,15 @@
-/**
- * Spawn RPC — JSON command/response over a SpawnedAgent's stdin/stdout.
- *
- * - rpcWrite: fire-and-forget; the agent processes async.
- * - rpcCall:  request/response, optionally waiting for agent_settled.
- *
- * The protocol matches `pi --mode rpc`: caller writes a JSON command
- * (`{"type": "prompt"|"steer"|"abort"|"get_state"|...}`); the agent emits a
- * matching `{"type": "response", "command": "<type>", ...}` event on stdout.
- */
-
+/** Correlated, bounded RPC over one owned child's JSONL stream. */
 import { randomUUID } from "node:crypto";
-import { retainSpawnEvent, type SpawnedAgent } from "./spawn-service.js";
+import { isChildActive, retainSpawnEvent, type SpawnedAgent } from "./spawn-service.js";
 
-/** Write a JSON command to an agent's stdin. Returns false on failure. */
-export function rpcWrite(
-	agent: SpawnedAgent,
-	cmd: Record<string, unknown>,
-): boolean {
+export function rpcWrite(agent: SpawnedAgent, cmd: Record<string, unknown>): boolean {
 	if (agent.done || !agent.proc.stdin?.writable) return false;
 	try {
 		agent.proc.stdin.write(`${JSON.stringify(cmd)}\n`, (err) => {
 			if (err) {
 				agent.done = true;
 				retainSpawnEvent(agent, `[stdin write error: ${err.message}]`);
+				agent.emitter.emit("line", JSON.stringify({ type: "process_error", message: "stdin write failed" }));
 			}
 		});
 		return true;
@@ -33,59 +20,58 @@ export function rpcWrite(
 	}
 }
 
-/**
- * Send an RPC command and resolve when a matching "response" event arrives
- * (or final "agent_settled" when waitForAgent=true).
- */
+type RpcOutcome = "response" | "settled" | "timeout" | "cancelled" | "exited" | "protocol_unavailable" | "write_failed";
+interface RpcResult {
+	response: Record<string, unknown> | null;
+	events: string[];
+	outcome: RpcOutcome;
+	settled: boolean;
+}
+
+/** Listeners precede writes; acceptance is distinct from final settlement. */
 export function rpcCall(
 	agent: SpawnedAgent,
 	cmd: Record<string, unknown>,
-	opts: { waitForAgent?: boolean; timeoutMs?: number } = {},
-): Promise<{ response: Record<string, unknown> | null; events: string[] }> {
-	const { waitForAgent = false, timeoutMs = 30_000 } = opts;
+	opts: { waitForAgent?: boolean; timeoutMs?: number; signal?: AbortSignal } = {},
+): Promise<RpcResult> {
+	const { waitForAgent = false, timeoutMs = 30_000, signal } = opts;
 	return new Promise((resolve) => {
-		const eventsBefore = agent.recentEvents.length;
 		const request = { ...cmd, id: cmd.id ?? randomUUID() };
-		let settled = false;
+		const history = { recentEvents: [] as string[] };
+		let settled = false, finished = false;
 		let response: Record<string, unknown> | null = null;
-		let finished = false;
-
-		const finish = () => {
+		const finish = (outcome: RpcOutcome) => {
 			if (finished) return;
 			finished = true;
 			clearTimeout(timer);
 			agent.emitter.off("line", onLine);
-			resolve({ response, events: agent.recentEvents.slice(eventsBefore) });
+			signal?.removeEventListener("abort", onAbort);
+			resolve({ response, events: history.recentEvents, outcome, settled });
 		};
-
+		const onAbort = () => finish("cancelled");
 		const onLine = (line: string) => {
-			if (agent.done) {
-				finish();
-				return;
-			}
+			retainSpawnEvent(history, line);
+			if (agent.done) { finish(isChildActive(agent) ? "protocol_unavailable" : "exited"); return; }
 			try {
 				const evt = JSON.parse(line) as Record<string, unknown>;
 				if (evt.type === "response" && evt.command === cmd.type && evt.id === request.id) {
 					response = evt;
 					const data = evt.data as { disposition?: string } | undefined;
 					if (!waitForAgent || evt.success === false || data?.disposition === "handled" || settled) {
-						finish();
+						finish(settled ? "settled" : "response");
 						return;
 					}
 				}
 				if (waitForAgent && evt.type === "agent_settled") {
 					settled = true;
-					if (response) finish();
-					return;
+					if (response) finish("settled");
 				}
-			} catch {
-				/* not JSON */
-			}
+			} catch { /* Non-JSON diagnostics are not protocol receipts. */ }
 		};
-
-		const timer = setTimeout(finish, timeoutMs);
+		const timer = setTimeout(() => finish("timeout"), timeoutMs);
 		agent.emitter.on("line", onLine);
-		// Register before writing: handled commands can respond synchronously.
-		if (!rpcWrite(agent, request) || agent.done) finish();
+		signal?.addEventListener("abort", onAbort, { once: true });
+		if (signal?.aborted) finish("cancelled");
+		else if (!rpcWrite(agent, request) || agent.done) finish("write_failed");
 	});
 }

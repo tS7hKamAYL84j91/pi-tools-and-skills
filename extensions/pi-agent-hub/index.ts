@@ -104,6 +104,10 @@ function setupPanopticon(pi: ExtensionAPI): void {
 		reconciler.onAgentEnd();
 	});
 
+	// Navigation can move the active leaf without appending to the native file.
+	pi.on("session_tree", async () => { registry.flush(); });
+	pi.on("session_compact", async () => { registry.flush(); });
+
 	pi.on("model_select", async (event) => {
 		registry.updateModel(`${event.model.provider}/${event.model.id}`);
 	});

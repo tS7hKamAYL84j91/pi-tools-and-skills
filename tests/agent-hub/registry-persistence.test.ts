@@ -62,6 +62,22 @@ describe("file-backed registry", () => {
 		expect(JSON.parse(await readFile(path, "utf8")).zellij).toBeUndefined();
 	});
 
+	it("publishes the current native branch cursor without guessing the last disk entry", async () => {
+		let leaf = "current-leaf";
+		const context = makeMockContext();
+		context.sessionManager = { ...context.sessionManager, getLeafId: () => leaf } as typeof context.sessionManager;
+		registry.register(context as unknown as ExtensionContext);
+		const path = join(paths.registry, `${registry.selfId}.json`);
+		const first = JSON.parse(await readFile(path, "utf8"));
+		expect(first).toMatchObject({ sessionFile: "/tmp/s.jsonl", sessionLeafId: "current-leaf", sessionSnapshotAt: expect.any(Number) });
+		leaf = "earlier-active-branch";
+		vi.advanceTimersByTime(1);
+		registry.flush();
+		const next = JSON.parse(await readFile(path, "utf8"));
+		expect(next.sessionLeafId).toBe(leaf);
+		expect(next.sessionSnapshotAt).toBeGreaterThan(first.sessionSnapshotAt);
+	});
+
 	it("merges validated external peers with native disk records", () => {
 		registry.register(makeMockContext() as unknown as ExtensionContext);
 		const external = makeAgentRecord({ id: "ext-fixture", name: "outside", kind: "external", pid: 0 });

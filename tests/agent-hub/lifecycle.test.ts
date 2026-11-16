@@ -208,6 +208,12 @@ describe("agent events", () => {
 		expect(mockSetStatus).toHaveBeenCalledWith("waiting");
 	});
 
+	it("publishes branch navigation and compaction without adding a polling loop", async () => {
+		await fire(pi, "session_tree", {});
+		await fire(pi, "session_compact", {});
+		expect(mockFlush).toHaveBeenCalledTimes(2);
+	});
+
 	it("model_select updates model string", async () => {
 		await fire(pi, "model_select", { model: { provider: "openai", id: "gpt-5" } });
 		expect(mockUpdateModel).toHaveBeenCalledWith("openai/gpt-5");
