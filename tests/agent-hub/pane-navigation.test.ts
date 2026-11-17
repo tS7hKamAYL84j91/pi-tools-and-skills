@@ -152,6 +152,8 @@ it("creates a floating named agent in the verified lead tab without a model over
 			"PI_PANOPTICON_PARENT_ID",
 			"-u",
 			"PI_CODING_AGENT_SESSION_DIR",
+			"-u",
+			"PI_SUBAGENTS_PARENT_CHANNEL",
 			"PI_MATRIX_DISABLED=1",
 			"PI_PANOPTICON_NAMESPACE=lead",
 			"PI_PANOPTICON_SPAWN_NAME=worker-1",

@@ -34,8 +34,10 @@ describe("spawn argv and session-dir boundaries", () => {
 
 	it("passes valid model ids through argv unchanged", () => {
 		const argv = buildArgList({ name: "researcher", model: "ollama/glm-5.3:cloud", tools: [] });
-		expect(argv).toContain("--models");
-		expect(argv).toContain("ollama/glm-5.3:cloud");
+		expect(argv).toContain("--provider");
+		expect(argv).toContain("--model");
+		expect(argv).toContain("ollama");
+		expect(argv).toContain("glm-5.3:cloud");
 	});
 
 	it("drops secret-shaped or invalid tool names from argv", () => {
@@ -117,8 +119,10 @@ describe("spawn output redaction", () => {
 const STRIPPED_KEYS = [
 	"MATRIX_ACCESS_TOKEN",
 	"MATRIX_BOT_PASSWORD",
+	"MATRIX_BOT_TOKEN",
 	"MATRIX_RECOVERY_PASSPHRASE",
 	"HUB_SIDEBAR_TOKEN",
+	"PI_SUBAGENTS_PARENT_CHANNEL",
 ];
 
 function spawnOptionsOf(index = 0): { env: NodeJS.ProcessEnv } {
@@ -194,6 +198,13 @@ describe("child env credential boundary", () => {
 		expect(callerEnv.MATRIX_ACCESS_TOKEN).toBe(DUMMY_TOKEN);
 		expect(callerEnv.MATRIX_BOT_PASSWORD).toBe(DUMMY_PASSWORD);
 		expect(callerEnv.HUB_SIDEBAR_TOKEN).toBe("fixture-sidebar-capability");
+	});
+
+	it("provisions the reply channel only for an explicit owning RPC launcher", () => {
+		spawnChild({ name: "owned", cwd: "/unused", args: [], env: { PI_PANOPTICON_PARENT_ID: "fixture-parent", PI_SUBAGENTS_PARENT_CHANNEL: "1" } });
+		expect(spawnOptionsOf().env.PI_SUBAGENTS_PARENT_CHANNEL).toBe("1");
+		spawnChild({ name: "unowned", cwd: "/unused", args: [], env: { PI_SUBAGENTS_PARENT_CHANNEL: "1" } });
+		expect(spawnOptionsOf(1).env.PI_SUBAGENTS_PARENT_CHANNEL).toBeUndefined();
 	});
 
 	it("keeps stripping across repeated spawns (no hidden state between calls)", () => {

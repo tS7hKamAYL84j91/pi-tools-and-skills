@@ -16,8 +16,10 @@ const DUMMY_RECOVERY = "fixture-dummy-recovery-1357";
 const STRIPPED_KEYS = [
 	"MATRIX_ACCESS_TOKEN",
 	"MATRIX_BOT_PASSWORD",
+	"MATRIX_BOT_TOKEN",
 	"MATRIX_RECOVERY_PASSPHRASE",
 	"HUB_SIDEBAR_TOKEN",
+	"PI_SUBAGENTS_PARENT_CHANNEL",
 ] as const;
 
 describe("stripChildCredentials", () => {

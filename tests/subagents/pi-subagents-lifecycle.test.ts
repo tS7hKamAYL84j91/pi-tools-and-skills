@@ -1,4 +1,9 @@
 import type { ChildProcess } from "node:child_process";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { readWorkerSession } from "../../extensions/pi-subagents/lib/session-lineage.js";
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { findCurrentAgentIdentity } from "../../lib/agent-identity.js";
@@ -10,11 +15,12 @@ vi.mock("../../lib/agent-identity.js", () => ({ findCurrentAgentIdentity: vi.fn(
 vi.mock("../../extensions/pi-subagents/spawner/spawn-service.js", async (importOriginal) => ({
 	...await importOriginal<typeof import("../../extensions/pi-subagents/spawner/spawn-service.js")>(),
 	spawnChild: vi.fn(),
-	gracefulKill: vi.fn(async () => {}),
+	gracefulKill: vi.fn(async (agent: SpawnedAgent) => { agent.done = true; agent.closed = true; }),
 }));
 
 let api: ReturnType<typeof makeMockExtensionApi>;
 let agent: SpawnedAgent;
+let root: string;
 const write = vi.fn();
 
 async function fire(event: string, sessionFile = "/tmp/session.jsonl"): Promise<void> {
@@ -28,7 +34,11 @@ async function fire(event: string, sessionFile = "/tmp/session.jsonl"): Promise<
 async function execute(name: string, params: Record<string, unknown>) {
 	const tool = api.registeredTools.get(name);
 	if (!tool) throw new Error(`${name} not registered`);
-	return tool.execute("call", params, new AbortController().signal);
+	const input = name === "spawn_agent" && !params.resume ? { sessionDir: join(root, "sessions", String(params.name)), ...params } : params;
+	return tool.execute("call", input, new AbortController().signal, undefined, {
+		cwd: root, isProjectTrusted: () => false, sessionManager: SessionManager.inMemory(root),
+		model: { provider: "fixture", id: "model" }, modelRegistry: { getAvailable: () => [{ provider: "fixture", id: "model" }] },
+	});
 }
 
 async function spawn(name = "worker") {
@@ -37,11 +47,22 @@ async function spawn(name = "worker") {
 
 beforeEach(() => {
 	vi.clearAllMocks();
+	root = mkdtempSync(join(tmpdir(), "subagents-lifecycle-"));
 	vi.mocked(findCurrentAgentIdentity).mockReturnValue(null);
-	write.mockReturnValue(true);
+	write.mockImplementation((line: string) => {
+		const request = JSON.parse(line) as { type: string; id: string };
+		const options = vi.mocked(spawnChild).mock.calls.at(-1)?.[0];
+		const current = vi.mocked(spawnChild).mock.results.at(-1)?.value as SpawnedAgent;
+		const path = options?.args[(options?.args.indexOf("--session") ?? -1) + 1];
+		const header = path ? readWorkerSession(path).header : undefined;
+		current.emitter.emit("line", JSON.stringify({ type: "response", command: request.type, id: request.id, success: true,
+			data: request.type === "get_state" ? { sessionFile: path, sessionId: header?.id, model: { provider: "fixture", id: "model" } } : { disposition: "started" },
+		}));
+		return true;
+	});
 	agent = {
 		name: "worker", pid: 1234, cwd: "/tmp", startedAt: Date.now() - 125_000,
-		recentEvents: [], emitter: new EventEmitter(), done: false,
+		recentEvents: [], emitter: new EventEmitter(), done: false, closed: false,
 		proc: { stdin: { writable: true, write }, exitCode: 0 } as unknown as ChildProcess,
 	};
 	vi.mocked(spawnChild).mockReturnValue(agent);
@@ -49,7 +70,7 @@ beforeEach(() => {
 	subagents(asExtensionApi(api));
 });
 
-afterEach(() => { vi.unstubAllEnvs(); });
+afterEach(() => { vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }); });
 
 describe("standalone Subagents", () => {
 	it("registers only the four worker tools without messaging or registry setup", () => {
@@ -71,8 +92,8 @@ describe("standalone Subagents", () => {
 
 	it("starts a supplied task immediately without a separate RPC call", async () => {
 		await execute("spawn_agent", { name: "worker", task: "Inspect the branch" });
-		expect(write).toHaveBeenCalledOnce();
-		expect(JSON.parse(write.mock.calls[0]?.[0] as string)).toEqual({ type: "prompt", message: "Inspect the branch" });
+		expect(write).toHaveBeenCalledTimes(2);
+		expect(JSON.parse(write.mock.calls[1]?.[0] as string)).toMatchObject({ type: "prompt", message: "Inspect the branch" });
 	});
 
 	it("preserves inherited namespace when Agent Hub is absent", async () => {
@@ -109,6 +130,7 @@ describe("standalone Subagents", () => {
 
 	it("sends the missing-completion follow-up without requiring peer messaging", async () => {
 		await spawn();
+		agent.done = true; agent.closed = true;
 		agent.emitter.emit("line", JSON.stringify({ type: "process_exit" }));
 		expect(api.sendUserMessage).toHaveBeenCalledWith(
 			expect.stringContaining('Agent "worker" (pid 1234) exited (code 0) after 2m without sending a completion signal'),
@@ -122,18 +144,18 @@ describe("standalone Subagents", () => {
 			type: "tool_execution_start", toolName: "agent_send",
 			args: { message: `${status} T-001 — previous worker finished` },
 		}));
-		agent.done = true;
+		agent.done = true; agent.closed = true;
 		agent.emitter.emit("line", JSON.stringify({ type: "process_exit" }));
 		expect(api.sendUserMessage).not.toHaveBeenCalled();
 
 		// A replacement is a new process object, even if the OS reuses its PID.
 		const replacement: SpawnedAgent = {
-			...agent, recentEvents: [], emitter: new EventEmitter(), done: false,
+			...agent, recentEvents: [], emitter: new EventEmitter(), done: false, closed: false,
 		};
 		vi.mocked(spawnChild).mockReturnValueOnce(replacement);
 		expect(toolText(await spawn())).toContain('Spawned "worker"');
 		expect(spawnChild).toHaveBeenCalledTimes(2);
-		replacement.done = true;
+		replacement.done = true; replacement.closed = true;
 		replacement.emitter.emit("line", JSON.stringify({ type: "process_exit" }));
 		expect(api.sendUserMessage).toHaveBeenCalledExactlyOnceWith(
 			expect.stringContaining('Agent "worker" (pid 1234) exited'),

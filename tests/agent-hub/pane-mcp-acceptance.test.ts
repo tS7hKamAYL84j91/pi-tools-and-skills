@@ -15,12 +15,17 @@ from pathlib import Path
 root=Path(sys.argv[2]);registry=root/'agents';registry.mkdir()
 s=socket.socket();s.bind(('127.0.0.1',0));port=s.getsockname()[1];s.close()
 token='d'*64
+agent_home=root/'pi';profiles=agent_home/'agents';profiles.mkdir(parents=True)
+(profiles/'reviewer.md').write_text('---\nname: reviewer\ndescription: fixture reviewer\ntools: read, grep\nmodel: fixture/model\n---\nReview fixture only.')
 config=root/'mcp.json';config.write_text(json.dumps(dict(port=port,bearerToken=token,maxPanes=6)));config.chmod(0o600)
 base=dict(pid=os.getpid(),startedAt=int(time.time()*1000),heartbeat=int(time.time()*1000),status='waiting',model='fixture/model')
 for name,pane,tab,cwd in [('lead',2,1,'/work'),('helper',3,1,'/helper'),('foreign',4,2,'/foreign')]:
  row=dict(base,id=name,name=name,cwd=cwd,zellij=dict(sessionName='fixture',paneId=pane))
  if name!='lead':row['namespace']='lead'
  else:row['declared_name']='lead'
+ if name!='foreign':
+  code="""import {SessionManager} from '@earendil-works/pi-coding-agent';import {chmodSync} from 'node:fs';const p=SessionManager.create(process.argv[1],process.argv[2]);const first=p.appendMessage({role:'user',content:'fixture root',timestamp:1});const active=p.appendMessage({role:'user',content:'fixture active',timestamp:2});p.branch(first);p.appendMessage({role:'user',content:'abandoned disk branch',timestamp:3});p.branch(active);chmodSync(p.getSessionFile(),384);process.stdout.write(JSON.stringify({sessionFile:p.getSessionFile(),sessionLeafId:active,sessionSnapshotAt:Date.now()}));"""
+  row.update(json.loads(subprocess.check_output([sys.argv[3],'--input-type=module','-e',code,cwd,str(root/('source-'+name))],text=True)))
  (registry/(name+'.json')).write_text(json.dumps(row))
 stub=root/'zellij'
 stub.write_text('''#!'''+sys.executable+'''
@@ -45,7 +50,17 @@ elif action=='new-pane':
  pane=7+len(list(root.glob('created-*.json')))
  tab=int(args[args.index('--tab-id')+1]);name=args[args.index('--name')+1];cwd=args[args.index('--cwd')+1]
  (root/('created-'+str(pane)+'.json')).write_text(json.dumps(dict(id=pane,tab_id=tab,is_plugin=False,is_floating=True,pane_cwd=cwd)))
- row=dict(id=name,name=name,pid=os.getppid(),startedAt=int(time.time()*1000),heartbeat=int(time.time()*1000),status='waiting',cwd=cwd,namespace='lead',zellij=dict(sessionName='fixture',paneId=pane))
+ pi_args=args[args.index('pi')+1:];model='fixture/model';artifacts={}
+ if '--model' in pi_args:model=pi_args[pi_args.index('--provider')+1]+'/'+pi_args[pi_args.index('--model')+1]
+ row=dict(id=name,name=name,pid=os.getppid(),startedAt=int(time.time()*1000),heartbeat=int(time.time()*1000),status='waiting',model=model,cwd=cwd,namespace='lead',zellij=dict(sessionName='fixture',paneId=pane))
+ if '--append-system-prompt' in pi_args:artifacts['system']=Path(pi_args[pi_args.index('--append-system-prompt')+1]).read_text()
+ for arg in pi_args:
+  if arg.startswith('@'):artifacts['initial']=Path(arg[1:]).read_text()
+ if '--session' in pi_args:
+  row['sessionFile']=pi_args[pi_args.index('--session')+1]
+  native=[json.loads(line) for line in Path(row['sessionFile']).read_text().splitlines()]
+  artifacts['sessionId']=native[0]['id'];artifacts['context']=[r['message']['content'] for r in native[1:] if r.get('type')=='message' and r['message'].get('role')=='user']
+ (root/('bootstrap-'+name+'.json')).write_text(json.dumps(artifacts))
  (root/'agents'/(name+'.json')).write_text(json.dumps(row))
  if (root/'uncertain').exists():time.sleep(.3)
  print('bad receipt' if (root/'uncertain').exists() else 'terminal_'+str(pane))
@@ -56,7 +71,7 @@ else:raise SystemExit(2)
 ''');stub.chmod(0o755)
 master,slave=pty.openpty();before=termios.tcgetattr(slave)
 fcntl.ioctl(slave,termios.TIOCSWINSZ,struct.pack('HHHH',24,100,0,0))
-env=dict(os.environ,HUB_SIDEBAR_TOKEN='fixture-sidebar-capability',PI_AGENTS_PANE_STARTUP_DELAY='0',ZELLIJ='0',ZELLIJ_SESSION_NAME='fixture',ZELLIJ_PANE_ID='99',PATH=str(root)+os.pathsep+os.environ['PATH'])
+env=dict(os.environ,PI_CODING_AGENT_DIR=str(agent_home),HUB_SIDEBAR_TOKEN='fixture-sidebar-capability',PI_AGENTS_PANE_STARTUP_DELAY='0',ZELLIJ='0',ZELLIJ_SESSION_NAME='fixture',ZELLIJ_PANE_ID='99',PATH=str(root)+os.pathsep+os.environ['PATH'])
 p=subprocess.Popen([sys.argv[1],'--scope','lead','--registry',str(registry),'--interval','0.25','--no-color','--mcp-config',str(config)],stdin=slave,stdout=slave,stderr=slave,env=env)
 data=b''
 def until(text,timeout=5):
@@ -104,6 +119,20 @@ try:
  quota=rpc('hub_create_agent',args('quota',name='overflow'))['structuredContent']
  assert quota['status']=='refused' and len(calls('new-pane'))==1,quota
  for pane in [50,51]:(root/('created-quota-'+str(pane)+'.json')).unlink()
+ # MCP and keyboard consume the same profile/prompt/fork bootstrap path.
+ advanced=rpc('hub_create_agent',args('specialist',name='specialist',profile='reviewer',initial_prompt='Inspect fixture A.',fork=True))['structuredContent']
+ assert advanced['status']=='pane_created',advanced
+ artifact=json.loads((root/'bootstrap-specialist.json').read_text())
+ assert 'Review fixture only.' in artifact['system'] and artifact['initial']=='Inspect fixture A.' and artifact['context']==['fixture root','fixture active'],artifact
+ registered=next(a for a in rpc('hub_list_agents',{})['structuredContent']['agents'] if a['name']=='specialist')
+ assert registered['model']=='fixture/model' and registered['session_id']==artifact['sessionId'],registered
+ (root/'focused').touch();data=b'';os.write(master,b'n');until(b'Name: ')
+ os.write(master,b'keyboard-specialist');until(b'Name: keyboard-specialist');os.write(master,b'\r');until(b'Default model? Y/n keyboard-specialist')
+ os.write(master,b'e');until(b'Options JSON: ');os.write(master,json.dumps(dict(profile='reviewer',initial_prompt='Inspect fixture B.',fork=True)).encode());until(b'Inspect fixture B.');os.write(master,b'\r');until(b'Bootstrap? Y/n keyboard-specialist')
+ os.write(master,b'y');until(b'Requested: keyboard-specialist')
+ keyboard=json.loads((root/'bootstrap-keyboard-specialist.json').read_text())
+ assert 'Review fixture only.' in keyboard['system'] and keyboard['initial']=='Inspect fixture B.' and keyboard['context']==artifact['context'],keyboard
+ assert len(calls('new-pane'))==3
  # A keyboard cancellation interrupts an MCP preflight, never queues a new form.
  (root/'slow').touch();before_queries=len(calls('list-panes'))
  with ThreadPoolExecutor() as pool:
@@ -114,7 +143,7 @@ try:
   os.write(master,b'n')
   assert pending.result()['isError']
  (root/'slow').unlink()
- assert len(calls('new-pane'))==1
+ assert len(calls('new-pane'))==3
  # MCP requests a close; only separate physical keyboard actions may execute it.
  close=rpc('hub_close_agent',args('close',agent_id='helper'))['structuredContent']
  assert close['status']=='confirmation_required' and not calls('close-pane'),close
@@ -132,23 +161,23 @@ try:
  (root/'moved').touch()
  moved=rpc('hub_create_agent',args('moved',name='other'))['structuredContent']
  assert moved['status']=='refused' and moved['reason']=='navigation unavailable',moved
- assert len(calls('new-pane'))==1
+ assert len(calls('new-pane'))==3
  (root/'moved').unlink()
  (root/'uncertain').touch()
  # A keyboard launch is already dispatched: n cannot undo it or permit another.
  data=b'';os.write(master,b'n');until(b'Name: ')
  os.write(master,b'unknown');until(b'Name: unknown');os.write(master,b'\r');until(b'Default model? Y/n unknown')
  os.write(master,b'y');deadline=time.monotonic()+2
- while len(calls('new-pane'))<2 and time.monotonic()<deadline:time.sleep(.005)
- assert len(calls('new-pane'))==2
+ while len(calls('new-pane'))<4 and time.monotonic()<deadline:time.sleep(.005)
+ assert len(calls('new-pane'))==4
  os.write(master,b'n');until(b'Action sent; verifying receipt');until(b'Agent launch uncertain; check panes')
  assert rpc('hub_list_agents',{})['structuredContent']['mutations_inhibited']
  assert rpc('hub_create_agent',args('inhibited',name='blocked'))['isError']
- assert len(calls('new-pane'))==2
+ assert len(calls('new-pane'))==4
  # The keyboard uses the same inhibited mutation slot, not another launcher.
  data=b'';os.write(master,b'n');until(b'Name: ');os.write(master,b'keyboard');until(b'Name: keyboard');os.write(master,b'\r')
  until(b'Default model? Y/n keyboard');data=b'';os.write(master,b'y');until(b'Uncertain mutation; inspect panes before recovery')
- assert len(calls('new-pane'))==2
+ assert len(calls('new-pane'))==4
  os.write(master,b'q');assert p.wait(timeout=2)==0
  assert termios.tcgetattr(slave)==before
  try:
@@ -159,7 +188,7 @@ try:
 finally:
  if p.poll() is None:p.kill();p.wait()
  os.close(master);os.close(slave)
-`, resolve("agent-hub-pane/pi-agents-pane"), dir], { encoding: "utf8", timeout: 25000, env: paneChildEnv() });
+`, resolve("agent-hub-pane/pi-agents-pane"), dir, process.execPath], { encoding: "utf8", timeout: 25000, env: paneChildEnv() });
 		expect(result.error ?? result.status, result.stderr || result.stdout).toBe(0);
 		expect(result.stdout).toContain("uncertainty inhibits both; terminal restored");
 	} finally { rmSync(dir, { recursive: true, force: true }); }

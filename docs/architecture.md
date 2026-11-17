@@ -9,7 +9,7 @@ records decisions. Superseded diagrams and completed reviews remain in Git histo
 | Owner | Authority | Boundary |
 | --- | --- | --- |
 | [Agent Hub](../extensions/pi-agent-hub/README.md) | Peer registry, health and Maildir messaging | Messaging is coordination, not authorization |
-| [Subagents](../extensions/pi-subagents/README.md) | Local RPC workers and child lifecycle | Optional read-only Hub identity; no messaging ownership |
+| [Subagents](../extensions/pi-subagents/README.md) | Local RPC workers, admission/routes, profiles and owned native-session references | Optional read-only Hub identity; bounded parent-only reply pipe, no peer/human transport ownership |
 | [Hub sidebar](../agent-hub-pane/README.md) | Independent Zellij agent panes; shared keyboard/MCP operations | Optional loopback MCP capability pinned to one startup tab; autonomous New, human-confirmed Close, no fleet supervision |
 | [Team Workflows](../extensions/pi-team-workflows/README.md) | `TeamStateManager`, session run events and private result artifacts | Direct bounded protocols; no parallel lifecycle registry |
 | [Goal](../extensions/pi-goal/README.md) | Session-bound `goal.json`, driver token/generation/revision | `GOAL.md` is a projection; source files and native sessions remain intact |
@@ -52,7 +52,15 @@ flowchart TD
 - Cross-extension state access uses documented APIs, tools or session events,
   not parsing another extension's private state files.
 - Spawned helpers and team-member children receive a sanitized environment
-  (`lib/child-env.ts`) that strips Matrix credentials by default.
+  (`lib/child-env.ts`) that strips Matrix credentials and ambient sidebar/parent
+  capabilities by default. Only the owning Subagents launcher intentionally
+  provisions its parent reply channel; standing and team launches do not inherit it.
+- `lib/agent-profiles.ts` is the simple shared specialist-file contract.
+  `pi-subagents/lib/session-lineage.ts` is the public native-snapshot seam for
+  workers and standing bootstrap. Explicit forks retain model-visible context,
+  not private extension approvals/ownership; they do not isolate the working tree.
+  Sidebar forks require published native leaf/freshness metadata and revalidation;
+  ordinary projection/rendering still performs no transcript reads.
 
 ## Persistence and confinement
 
@@ -86,6 +94,13 @@ repository-relative output path.
 - **Automations:** slot admission and approval share durable identity. Reserved,
   admitted and uncertain deliveries block automatic duplicates. A void host
   send is not proof of provider delivery; explicit approval remains required.
+- **Subagents:** configured exact routes fail rather than substitute; settings →
+  environment → built-in three controls admission of live/pending owned processes,
+  not just active model turns. No queue. Startup/session/model and parent replies
+  require native receipts; protocol errors are not OS-close proof. Native parent
+  references bind history/resume to the exact owning session, never a copied
+  ancestor's ownership. Uncertain old PIDs block resume, not trigger takeover.
+  Notifications, settlement and queued prompts never prove completed work.
 - **Team Workflows:** one run/status/stop authority; terminal stops do not rewrite history.
   Results and cancellation retain their bounded, private claim-check semantics.
 - **Boost:** restore on settlement rather than interrupting live work. Settings

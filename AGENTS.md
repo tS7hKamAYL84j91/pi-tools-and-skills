@@ -22,6 +22,10 @@ Models, Boost, Matrix, File Watch, Automations scheduling, and Gravitas's Kanban
 view. Agent Hub owns peer messaging; Subagents owns local RPC children. The Hub
 sidebar owns independent standing-pane operations shared by keyboard and optional
 MCP; tab capabilities and live enablement require explicit operator provisioning.
+Standing New may select a specialist profile, explicit model/initial prompt, or
+explicit native-session fork; lineage is not working-tree or process isolation.
+Owned RPC children may use the bounded optional parent ask/notify channel; it
+never grants approvals or Matrix/human-relay rights.
 Retire only when retained behavior is verified. Do not change live configuration as part of
 a code change without approval.
 

@@ -9,7 +9,7 @@ import {
 	PANOPTICON_SPAWN_NAME_ENV,
 	PANOPTICON_VISIBILITY_ENV,
 } from "../../../lib/agent-registry.js";
-import { writeFileAtomic } from "../../../lib/file-persistence.js";
+import { writeNewPrivateFileSync } from "../../../lib/private-local-mode.js";
 import { redactSecrets } from "../../../lib/secret-redaction.js";
 import { PANOPTICON_SCOPE_ENV, type AgentScope } from "./scope.js";
 
@@ -56,7 +56,7 @@ export function prepareSystemPromptTempDir(
 	const tempDir = mkdtempSync(join(tmpdir(), "pi-spawn-"));
 	chmodSync(tempDir, 0o700);
 	const promptPath = join(tempDir, "system-prompt.md");
-	writeFileAtomic(promptPath, systemPrompt, { mode: 0o600 });
+	writeNewPrivateFileSync(promptPath, systemPrompt);
 	return { tempDir, args: ["--append-system-prompt", promptPath] };
 }
 
@@ -91,6 +91,7 @@ export function buildSpawnEnv(
 	spawnName: string,
 	scope: AgentScope | undefined,
 	namespace?: string,
+	parentChannel = false,
 ): NodeJS.ProcessEnv {
 	return {
 		...process.env,
@@ -98,6 +99,7 @@ export function buildSpawnEnv(
 		[PANOPTICON_VISIBILITY_ENV]: "scoped",
 		[PANOPTICON_SPAWN_NAME_ENV]: spawnName,
 		[PANOPTICON_SCOPE_ENV]: scope ?? "task",
+		PI_SUBAGENTS_PARENT_CHANNEL: parentChannel ? "1" : "0",
 		...(namespace ? { [PANOPTICON_NAMESPACE_ENV]: namespace } : {}),
 	};
 }

@@ -239,8 +239,10 @@ describe("buildArgList", () => {
 			name: "test-agent",
 			model: "anthropic/claude-sonnet",
 		});
-		expect(args).toContain("--models");
-		expect(args).toContain("anthropic/claude-sonnet");
+		expect(args).toContain("--provider");
+		expect(args).toContain("--model");
+		expect(args).toContain("anthropic");
+		expect(args).toContain("claude-sonnet");
 	});
 
 	it("includes tools flag when provided", () => {

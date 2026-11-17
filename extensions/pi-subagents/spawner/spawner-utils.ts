@@ -2,7 +2,16 @@
  * Helper utilities for agent spawner.
  */
 
+import { redactSecrets } from "../../../lib/secret-redaction.js";
 import type { ResultEnvelope, SpawnAgentParams } from "./spawner-types.js";
+
+/** Child JSON is untrusted; transport headers/credential fields never enter tool context. */
+export function redactToolData(value: Record<string, unknown>): Record<string, unknown> {
+	return JSON.parse(JSON.stringify(value, (key, field: unknown) => {
+		if (/^(?:headers|authorization|api[_-]?key|.*(?:token|password|credential|secret))$/i.test(key) && typeof field !== "number") return "[REDACTED]";
+		return typeof field === "string" ? redactSecrets(field) : field;
+	})) as Record<string, unknown>;
+}
 
 export function createResultEnvelope(args: {
 	tool: string;
@@ -14,8 +23,8 @@ export function createResultEnvelope(args: {
 }): ResultEnvelope {
 	return {
 		tool: args.tool,
-		params: args.params,
-		result: args.result,
+		params: redactToolData(args.params),
+		result: redactToolData(args.result),
 		durationMs: Date.now() - args.startedAt,
 		success: args.success,
 		...(args.error ? { error: args.error } : {}),

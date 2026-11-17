@@ -11,6 +11,7 @@ import {
 	mkdtempSync,
 	mkdirSync,
 	readFileSync,
+	readdirSync,
 	rmSync,
 	writeFileSync,
 } from "node:fs";
@@ -198,6 +199,7 @@ save();setInterval(save,1000);
 		const screen = action("dump-screen", "--pane-id", `terminal_${view.id}`);
 		// The footer can render before either independent fixture has registered.
 		return screen.includes("l:lead q:quit") &&
+			(!testMcp || screen.includes("Sidebar MCP enabled")) &&
 			screen.includes("W alpha │ waiting") && screen.includes("W beta │ waiting");
 	}, "interactive view and registered fixture rows ready");
 	const before = action("dump-screen", "--pane-id", `terminal_${view.id}`);
@@ -498,19 +500,37 @@ finally:
 		cleanup: "passed",
 	};
 } catch (error) {
-	if (load) {
-		const rows = panes();
-		const view = rows.find((p) => p.title === "hub-view");
-		process.stderr.write(`${JSON.stringify({ queries: readFileSync(join(dir, "pane-queries.jsonl"), "utf8").split("\n").slice(-14), fixtureScreen: view ? action("dump-screen", "--pane-id", `terminal_${view.id}`).slice(0, 4096) : null, panes: rows.map((p) => ({ id: p.id, title: p.title, focused: p.is_focused, floating: p.is_floating })) })}\n`);
-	}
+	const rows = panes();
+	const view = rows.find((p) => p.title === "hub-view");
+	process.stderr.write(`${JSON.stringify({ queries: load ? readFileSync(join(dir, "pane-queries.jsonl"), "utf8").split("\n").slice(-14) : [], fixtureScreen: view ? action("dump-screen", "--pane-id", `terminal_${view.id}`).slice(0, 4096) : null, panes: rows.map((p) => ({ id: p.id, title: p.title, focused: p.is_focused, floating: p.is_floating })) })}\n`);
 	throw error;
 } finally {
 	await mcpClient?.close().catch(() => undefined);
 	// Unique generated session only; no kill-all, no existing-session operations.
 	try {
+		// Termination and exact absence cannot depend on readable fixture metadata.
 		run(["kill-session", session]);
-		const gone = spawnSync(realZellij, ["--session", session, "action", "list-panes", "--json"], { env, timeout: 5000, stdio: "ignore" });
-		assert(gone.status !== null && gone.status !== 0, "scratch session still accessible after cleanup");
+		await until(() => {
+			const listing = run(["list-sessions", "--short", "--no-formatting"]);
+			return !/USAGE:|Usage:/.test(listing) && !listing.split("\n").some((name) => name.trim() === session);
+		}, "scratch session absent after cleanup");
+		const fixturePids = readdirSync(registry).filter((file) => file.endsWith(".json"))
+			.map((file) => JSON.parse(readFileSync(join(registry, file), "utf8")).pid)
+			.filter((pid) => Number.isSafeInteger(pid) && pid > 0);
+		// Some Zellij versions exit zero with help/error output for an unknown
+		// list-panes target. Neither that code nor absence from a list alone is
+		// process cleanup: require the exact session gone AND every fixture stopped.
+		await until(() => {
+			const listing = run(["list-sessions", "--short", "--no-formatting"]);
+			if (/USAGE:|Usage:/.test(listing) || listing.split("\n").some((name) => name.trim() === session)) return false;
+			return fixturePids.every((pid) => {
+				try { process.kill(pid, 0); }
+				catch (error) { return error.code === "ESRCH"; }
+				if (process.platform !== "linux") return false;
+				try { return /\)\s+Z\s/.test(readFileSync(`/proc/${pid}/stat`, "utf8")); }
+				catch (error) { return error.code === "ENOENT"; }
+			});
+		}, "scratch session and fixture processes stopped after cleanup");
 	} finally {
 		try {
 			await terminal?.close();

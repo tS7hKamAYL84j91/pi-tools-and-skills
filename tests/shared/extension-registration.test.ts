@@ -316,8 +316,10 @@ describe("extension registration smoke tests", () => {
 			"agent_start",
 			"input",
 			"model_select",
+			"session_compact",
 			"session_shutdown",
 			"session_start",
+			"session_tree",
 			"tool_call",
 			// Turn boundary used to avoid re-queuing an unconsumed message reminder.
 			"turn_end",

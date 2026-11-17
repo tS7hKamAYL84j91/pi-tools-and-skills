@@ -2,34 +2,22 @@
  * spawner-tools — Tool registrations for the spawner extension.
  */
 
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { join } from "node:path";
+import { discoverAgentProfiles } from "../../../lib/agent-profiles.js";
 import { Type } from "typebox";
-import { mkdirSync } from "node:fs";
 import { ok, fail, type ToolResult } from "../../../lib/tool-result.js";
-import {
-	buildArgList,
-	spawnChild,
-	gracefulKill,
-} from "./spawn-service.js";
+import { gracefulKill, isChildActive } from "./spawn-service.js";
 import { rpcWrite, rpcCall } from "./spawn-rpc.js";
 import { recentOutputFromEvents } from "./spawn-events.js";
-import {
-	TaskBriefSchema,
-	renderBriefAsPrompt,
-	type TaskBrief,
-} from "../../../lib/task-brief.js";
+import { TaskBriefSchema } from "../../../lib/task-brief.js";
 import {
 	createResultEnvelope,
 	prepareSpawnAgentArguments,
+	redactToolData,
 } from "./spawner-utils.js";
-import {
-	buildSpawnEnv,
-	buildSystemPrompt,
-	cleanupTempDir,
-	parentNamespaceAnchor,
-	prepareSystemPromptTempDir,
-} from "./spawner-launch.js";
-import { isValidAgentName } from "../../../lib/agent-registry.js";
+import { executeSpawnAgent } from "./spawn-worker.js";
+import { workerSessionSummary } from "../lib/session-lineage.js";
 import type { SpawnerContext } from "./spawner-types.js";
 
 // ── spawn_agent ─────────────────────────────────────────────
@@ -40,13 +28,13 @@ export function registerSpawnAgentTool(pi: ExtensionAPI, ctx: SpawnerContext): v
 		label: "Spawn Agent",
 		description:
 			"Spawn a new pi agent in RPC mode. Accepts either a plain 'task' string or a structured 'brief' " +
-			"with classification, goal, success criteria, and scope. When 'brief' is provided, the model is " +
-			"auto-routed by classification and topology mismatches are flagged.",
+			"with classification, goal, success criteria, and scope. Configured classification routes select a model; " +
+			"explicit model/profile overrides win. Enforces a configurable live-child cap. Supports named profiles, owned-worker resume, and explicit full-context fork.",
 		promptSnippet: "Spawn a persistent RPC agent with IPC. Prefer 'brief' over 'task' for structured dispatch.",
 		promptGuidelines: [
-			"Prefer 'brief' over 'task' — it enforces structure and auto-routes model/topology.",
+			"Prefer 'brief' over 'task' for structured scope; model routing applies only when configured. Topology is advisory, not an automatic dispatcher.",
 			"brief.classification: sequential (code, debug), parallelisable (research, scan), high-entropy-search, tool-heavy.",
-			"Sequential tasks: single agent always. Parallelisable: centralised-mas with WIP=3.",
+			"spawn_agent enforces the configured worker cap; excess launches fail immediately, never queue. Fork shares history and cwd, not an isolated working tree.",
 			"spawn_agent starts a supplied task/brief immediately; use rpc_send for idle workers or subsequent tasks.",
 			"When Agent Hub is also loaded, use agent_send for peer messaging and agent_peek for activity logs.",
 			"Without Agent Hub, use rpc_send and list_spawned to communicate and inspect output.",
@@ -67,8 +55,14 @@ export function registerSpawnAgentTool(pi: ExtensionAPI, ctx: SpawnerContext): v
 				Type.String({ description: "Working directory (default: current cwd)" }),
 			),
 			model: Type.Optional(
-				Type.String({ description: 'Model override. If brief is provided, model is auto-routed from classification unless this is set.' }),
+				Type.String({ description: 'Exact provider/modelId override. Otherwise uses the profile, configured classification route, or existing host default.' }),
 			),
+			thinking: Type.Optional(Type.Union([Type.Literal("off"), Type.Literal("minimal"), Type.Literal("low"), Type.Literal("medium"), Type.Literal("high"), Type.Literal("xhigh"), Type.Literal("max")])),
+			profile: Type.Optional(Type.String({ description: "Named specialist Markdown profile; project profiles require host project trust." })),
+			resume: Type.Optional(Type.Boolean({ description: "Resume this owned worker name's exact persisted session; it must not be running." })),
+			fork: Type.Optional(Type.Boolean({ description: "Explicitly share the parent's active native conversation with a new child; lineage, not isolation." })),
+			forkEntryId: Type.Optional(Type.String({ description: "Optional active-branch entry to fork through (inclusive); defaults to the current leaf." })),
+			allowContextModelChange: Type.Optional(Type.Boolean({ description: "Explicit consent to send full inherited/resumed history to a different model/provider." })),
 			tools: Type.Optional(
 				Type.Array(Type.String(), { description: 'Restrict tools (e.g. ["read", "bash"]). Default: all. Null is normalized to omitted before validation.' }),
 			),
@@ -96,110 +90,8 @@ export function registerSpawnAgentTool(pi: ExtensionAPI, ctx: SpawnerContext): v
 		}),
 		prepareArguments: prepareSpawnAgentArguments,
 
-		async execute(_toolCallId, params, _signal): Promise<ToolResult> {
-			const startedAt = Date.now();
-			// Spawn names become registry labels, env values and (via slug) a
-			// session-dir path segment: reject unsafe names up front.
-			if (!isValidAgentName(params.name)) {
-				return fail(
-					`Invalid agent name "${params.name}". Use letters, numbers, dots, underscores, and hyphens (no '/' or '#').`,
-					{
-						error: "invalid_name",
-						envelope: createResultEnvelope({ tool: "spawn_agent", params, result: { code: "invalid_name" }, startedAt, success: false, error: "invalid_name" }),
-					},
-				);
-			}
-			if (params.task && params.brief) {
-				return fail(
-					"Cannot specify both 'task' and 'brief'. Use 'brief' for structured dispatch, 'task' for plain text.",
-					{
-						error: "mutually_exclusive",
-						envelope: createResultEnvelope({ tool: "spawn_agent", params, result: { code: "mutually_exclusive" }, startedAt, success: false, error: "mutually_exclusive" }),
-					},
-				);
-			}
-
-			const existing = ctx.agents.get(params.name);
-			if (existing && !existing.done) {
-				return ok(
-					`Agent "${params.name}" already running (pid ${existing.pid}). Use rpc_send to send it tasks.`,
-					{
-						error: "already_running",
-						pid: existing.pid,
-						envelope: createResultEnvelope({ tool: "spawn_agent", params, result: { pid: existing.pid, status: "already_running" }, startedAt, success: true }),
-					},
-				);
-			}
-			ctx.agents.delete(params.name);
-
-			const brief = params.brief as TaskBrief | undefined;
-			const taskPrompt = brief ? renderBriefAsPrompt(brief) : params.task;
-
-			const agentCwd = params.cwd ?? process.cwd();
-			const args = buildArgList(params);
-			const { tempDir, args: systemPromptArgs } = prepareSystemPromptTempDir(
-				buildSystemPrompt(params.systemPrompt, params.capsule),
-			);
-			args.push(...systemPromptArgs);
-
-			if (params.sessionDir) mkdirSync(params.sessionDir, { recursive: true, mode: 0o700 });
-
-			const agentScope = params.scope ?? "task";
-			const parent = ctx.getParentIdentity();
-			const agent = spawnChild({
-				name: params.name,
-				cwd: agentCwd,
-				args,
-				model: params.model,
-				tempDir,
-				env: buildSpawnEnv(
-					parent.id,
-					params.name,
-					agentScope,
-					parentNamespaceAnchor(parent),
-				),
-			});
-			if (!agent.pid) {
-				cleanupTempDir(tempDir);
-				return fail(`Failed to spawn agent "${params.name}".`, {
-					error: "spawn_failed",
-					code: "internal",
-					retryable: true,
-					action: "Check agent configuration and try again",
-					schemaVersion: 1,
-					envelope: createResultEnvelope({ tool: "spawn_agent", params, result: { code: "spawn_failed" }, startedAt, success: false, error: "spawn_failed" }),
-				});
-			}
-
-			if (taskPrompt) rpcWrite(agent, { type: "prompt", message: taskPrompt });
-			ctx.agents.set(params.name, agent);
-
-			// Wire missing-DONE detection on exit
-			agent.emitter.on("line", (line: string) => {
-				try {
-					const evt = JSON.parse(line) as Record<string, unknown>;
-					if (evt.type === "process_exit" || evt.type === "process_error") {
-						ctx.onAgentExit(agent);
-					}
-				} catch { /* not JSON */ }
-			});
-
-			return ok(
-				`Spawned "${params.name}" in RPC mode (pid ${agent.pid})\n` +
-				`  cwd: ${agentCwd}\n` +
-				`  model: ${params.model ?? "(default)"}\n` +
-				(taskPrompt
-					? `  task: ${taskPrompt.slice(0, 100)}${taskPrompt.length > 100 ? "…" : ""}\n`
-					: `  (idle — use rpc_send to give it a task)\n`) +
-				`\nUse rpc_send for direct RPC commands and list_spawned for output.\n` +
-				`When Agent Hub is also loaded in the child, it registers for peer messaging.`,
-				{
-					name: params.name,
-					pid: agent.pid,
-					cwd: agentCwd,
-					envelope: createResultEnvelope({ tool: "spawn_agent", params, result: { name: params.name, pid: agent.pid, cwd: agentCwd }, startedAt, success: true }),
-				},
-			);
+		async execute(_toolCallId, params, signal, _onUpdate, host): Promise<ToolResult> {
+			return executeSpawnAgent(pi, ctx, params, signal, host);
 		},
 	});
 }
@@ -213,28 +105,33 @@ export function registerRpcSendTool(pi: ExtensionAPI, ctx: SpawnerContext): void
 		description:
 			"Send an RPC command to a spawned agent and return the response. Supports: " +
 			"prompt (new task), steer (mid-task redirect), follow_up (after current task), " +
-			"abort, get_state, get_messages, compact. " +
+			"abort, get_state, get_messages, get_entries (durable since cursor), get_session_stats, get_tree, get_last_assistant_text, compact. " +
 			"For get_state/abort/compact, returns the response immediately. " +
-			"For prompt/steer/follow_up, set wait=true to wait for the agent to finish.",
+			"For prompt/steer/follow_up, set wait=true to wait for the agent to finish. parent_requests lists this child's pending asks; reply requires requestId and verifies a correlated child receipt.",
 		promptSnippet: "Send an RPC command to a spawned agent and get the response",
 		parameters: Type.Object({
 			name: Type.String({ description: "Agent name (as given to spawn_agent)" }),
 			command: Type.String({
-				description: 'RPC command type: "prompt", "steer", "follow_up", "abort", "get_state", "get_messages", "compact"',
+				description: 'RPC command: prompt, steer, follow_up, abort, get_state, get_messages, get_entries, get_session_stats, get_tree, get_last_assistant_text, compact, parent_requests, or reply.',
 			}),
 			message: Type.Optional(
-				Type.String({ description: "Message text (required for prompt, steer, follow_up)" }),
+				Type.String({ description: "Message text (required for prompt, steer, follow_up, reply)" }),
 			),
+			requestId: Type.Optional(Type.String({ description: "reply only: pending ask ID from this child incarnation." })),
 			wait: Type.Optional(
-				Type.Boolean({ description: "Wait for agent to finish processing (default: false for queries, true for prompt)", default: false }),
+				Type.Boolean({ description: "Wait for final agent_settled (default: true for prompt/steer/follow_up, false for queries). Acceptance is not completion." }),
 			),
 			timeout: Type.Optional(
-				Type.Number({ description: "Max seconds to wait for response (default: 30)", default: 30 }),
+				Type.Number({ description: "Max seconds to wait for response (default: 30)", minimum: 1, maximum: 300, default: 30 }),
 			),
+			since: Type.Optional(Type.String({ description: "get_entries only: native durable entry ID cursor; unknown IDs fail." })),
+			entryLimit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100, description: "get_entries page size (default 20); nextCursor advances only through returned entries." })),
 		}),
 
-		async execute(_toolCallId, params, _signal): Promise<ToolResult> {
+		async execute(_toolCallId, params, signal): Promise<ToolResult> {
 			const startedAt = Date.now();
+			if (!["prompt", "steer", "follow_up", "abort", "get_state", "get_messages", "get_entries", "get_session_stats", "get_tree", "get_last_assistant_text", "compact", "reply", "parent_requests"].includes(params.command)) return fail("Unsupported worker RPC command", { code: "validation" });
+			if (params.since !== undefined && params.command !== "get_entries") return fail("since is supported only for get_entries", { code: "validation" });
 			const agent = ctx.agents.get(params.name);
 			if (!agent) {
 				return fail(
@@ -245,25 +142,47 @@ export function registerRpcSendTool(pi: ExtensionAPI, ctx: SpawnerContext): void
 					},
 				);
 			}
+			if (params.command === "parent_requests") {
+				const requests = ctx.parentRequests.pending(agent);
+				return ok(JSON.stringify(requests), { requests });
+			}
+			if (params.command === "reply") return ctx.parentRequests.reply(agent, params.requestId, params.message, signal);
 			if (agent.done) {
 				return fail(
-					`Agent "${params.name}" has exited.\n\nLast output:\n${recentOutputFromEvents(agent.recentEvents, 10)}`,
+					`Agent "${params.name}" ${isChildActive(agent) ? "protocol unavailable; process close is unverified and its slot is retained" : "has exited"}.\n\nLast output:\n${recentOutputFromEvents(agent.recentEvents, 10)}`,
 					{
-						error: "exited",
+						error: isChildActive(agent) ? "protocol_unavailable" : "exited",
 						exitCode: agent.proc.exitCode,
-						envelope: createResultEnvelope({ tool: "rpc_send", params, result: { code: "exited", exitCode: agent.proc.exitCode ?? null }, startedAt, success: false, error: "exited" }),
+						envelope: createResultEnvelope({ tool: "rpc_send", params, result: { code: isChildActive(agent) ? "protocol_unavailable" : "exited", exitCode: agent.proc.exitCode ?? null }, startedAt, success: false, error: "exited" }),
 					},
 				);
 			}
 
 			const cmd: Record<string, unknown> = { type: params.command };
 			if (params.message) cmd.message = params.message;
+			if (params.since !== undefined) cmd.since = params.since;
 
 			const isAsync = ["prompt", "steer", "follow_up"].includes(params.command);
 			const waitForAgent = params.wait ?? isAsync;
 			const timeoutMs = (params.timeout ?? 30) * 1000;
 
-			const { response, events } = await rpcCall(agent, cmd, { waitForAgent, timeoutMs });
+			const received = await rpcCall(agent, cmd, { waitForAgent, timeoutMs, signal });
+			const { events, outcome, settled } = received;
+			const response = received.response ? redactToolData(received.response) : null;
+			if (["timeout", "cancelled", "write_failed", "exited", "protocol_unavailable"].includes(outcome)) {
+				return fail(`Worker RPC ${outcome}; no final completion receipt. Inspect before retrying a prompt.`, { code: outcome, accepted: response?.success === true, settled });
+			}
+			if (response?.success === false) return fail("Worker rejected the RPC command", { code: "rpc_rejected", response });
+			if (params.command === "get_entries" && response) {
+				const data = response.data as { entries?: unknown[]; leafId?: unknown } | undefined;
+				if (!Array.isArray(data?.entries)) return fail("Invalid native entry response", { code: "protocol" });
+				const entries = data.entries.slice(0, params.entryLimit ?? 20);
+				const last = entries.at(-1) as { id?: unknown } | undefined;
+				const page = { entries, leafId: data.leafId, nextCursor: last?.id ?? params.since ?? null, hasMore: data.entries.length > entries.length };
+				const text = JSON.stringify(page);
+				if (Buffer.byteLength(text) > 32 * 1024) return fail("Entry page exceeds 32 KiB; reduce entryLimit or inspect the owned native session. Cursor was not advanced.", { code: "response_too_large", cursor: params.since ?? null });
+				return ok(text, page);
+			}
 
 			if (!response && events.length === 0) {
 				return fail(`Failed to communicate with agent "${params.name}".`, {
@@ -305,6 +224,8 @@ export function registerRpcSendTool(pi: ExtensionAPI, ctx: SpawnerContext): void
 				name: params.name,
 				command: params.command,
 				response,
+				settled,
+				outcome,
 				eventCount: events.length,
 				envelope: createResultEnvelope({
 					tool: "rpc_send",
@@ -333,9 +254,32 @@ export function registerListSpawnedTool(pi: ExtensionAPI, ctx: SpawnerContext): 
 			lines: Type.Optional(
 				Type.Number({ description: "Number of recent event lines to show (default 20)", default: 20 }),
 			),
+			profiles: Type.Optional(Type.Boolean({ description: "List available named specialist profiles (no prompt bodies); project scope requires host project trust." })),
+			history: Type.Optional(Type.Boolean({ description: "On-demand summaries of up to 64 owned persisted sessions; no raw transcripts." })),
+			sort: Type.Optional(Type.Union([Type.Literal("recent"), Type.Literal("cost")], { description: "History ordering (default recent; cost is descending worker-only recorded cost)." })),
+			limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 64, description: "History row limit (default 20)." })),
+
 		}),
 
-		async execute(_toolCallId, params, _signal): Promise<ToolResult> {
+		async execute(_toolCallId, params, _signal, _onUpdate, host): Promise<ToolResult> {
+			if (params.profiles) {
+				try {
+					const profiles = discoverAgentProfiles({ cwd: host.cwd, userDir: join(getAgentDir(), "agents"), allowProject: host.isProjectTrusted() })
+						.map(({ name, description, source, tools, model, thinking }) => ({ name, description, source, tools, model, thinking }));
+					return ok(JSON.stringify(profiles), { profiles });
+				} catch { return fail("Specialist profile discovery failed; check enabled-scope profile files", { code: "invalid_profile" }); }
+			}
+			if (params.history) {
+				const rows = [...ctx.records.values()].reverse().filter((record) => !params.name || record.name === params.name).map((record) => {
+					const active = ctx.agents.get(record.name);
+					const row = { name: record.name, sessionId: record.sessionId, model: record.model, status: active?.sessionId === record.sessionId && isChildActive(active) ? (active.done ? "protocol_unavailable" : "running") : "exited" };
+					try { return { ...row, ...workerSessionSummary(record), available: true }; }
+					catch { return { ...row, available: false, cost: null }; }
+				});
+				if (params.sort === "cost") rows.sort((a, b) => (b.cost ?? -1) - (a.cost ?? -1));
+				const selected = rows.slice(0, params.limit ?? 20);
+				return ok(JSON.stringify(selected), { sessions: selected, total: rows.length });
+			}
 			if (ctx.agents.size === 0) {
 				return ok("No agents spawned in this session.", { count: 0 });
 			}
@@ -351,18 +295,18 @@ export function registerListSpawnedTool(pi: ExtensionAPI, ctx: SpawnerContext): 
 				const uptime = Math.round((Date.now() - agent.startedAt) / 1000);
 				return ok(
 					`Agent "${agent.name}" (pid ${agent.pid})\n` +
-					`  status: ${agent.done ? `exited (code ${agent.proc.exitCode})` : "running"}\n` +
+					`  status: ${!isChildActive(agent) ? `exited (code ${agent.proc.exitCode})` : agent.done ? "protocol unavailable (close unverified)" : "running"}\n` +
 					`  uptime: ${uptime}s\n` +
 					`  cwd: ${agent.cwd}\n` +
 					`  model: ${agent.model ?? "(default)"}\n` +
 					`  events: ${agent.recentEvents.length}\n\n` +
 					`Recent output:\n${recentOutputFromEvents(agent.recentEvents, params.lines ?? 20)}`,
-					{ name: agent.name, pid: agent.pid, done: agent.done },
+					{ name: agent.name, pid: agent.pid, done: agent.done, processClosed: !isChildActive(agent) },
 				);
 			}
 
 			const rows = [...ctx.agents.values()].map((a) => {
-				const status = a.done ? `✗ exited(${a.proc.exitCode})` : "● running";
+				const status = !isChildActive(a) ? `✗ exited(${a.proc.exitCode})` : a.done ? "! protocol unavailable (close unverified)" : "● running";
 				const uptime = Math.round((Date.now() - a.startedAt) / 1000);
 				return `  ${status} ${a.name.padEnd(20)} pid=${a.pid}  up=${uptime}s  events=${a.recentEvents.length}`;
 			});
@@ -399,7 +343,7 @@ export function registerKillAgentTool(pi: ExtensionAPI, ctx: SpawnerContext): vo
 					{ error: "not_found" },
 				);
 			}
-			if (agent.done) {
+			if (!isChildActive(agent)) {
 				ctx.agents.delete(params.name);
 				return ok(
 					`Agent "${params.name}" already exited (code ${agent.proc.exitCode}). Removed from list.`,
@@ -411,14 +355,20 @@ export function registerKillAgentTool(pi: ExtensionAPI, ctx: SpawnerContext): vo
 
 			if (params.force) {
 				agent.expectedExit = true;
-				try { agent.proc.kill("SIGKILL"); } catch { /* already exited */ }
-				ctx.agents.delete(params.name);
+				try {
+					agent.proc.kill("SIGKILL");
+					await gracefulKill(agent, () => {});
+				} catch { return fail("Child termination is uncertain; owned slot retained", { code: "uncertain" }); }
+				if (isChildActive(agent)) return fail("Child termination is uncertain; owned slot retained", { code: "uncertain" });
+				if (ctx.agents.get(params.name) === agent) ctx.agents.delete(params.name);
 				return ok(`Force-killed "${params.name}" (pid ${pid}).`, { name: params.name, pid, method: "SIGKILL" });
 			}
 
 			agent.expectedExit = true;
-			await gracefulKill(agent, (a) => rpcWrite(a, { type: "abort" }));
-			ctx.agents.delete(params.name);
+			try { await gracefulKill(agent, (a) => rpcWrite(a, { type: "abort" })); }
+			catch { return fail("Child termination is uncertain; owned slot retained", { code: "uncertain" }); }
+			if (isChildActive(agent)) return fail("Child termination is uncertain; owned slot retained", { code: "uncertain" });
+			if (ctx.agents.get(params.name) === agent) ctx.agents.delete(params.name);
 			return ok(
 				`Stopped "${params.name}" (pid ${pid}). Exit code: ${agent.proc.exitCode ?? "killed"}.`,
 				{ name: params.name, pid, exitCode: agent.proc.exitCode },
