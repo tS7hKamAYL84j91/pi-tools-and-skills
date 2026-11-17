@@ -253,15 +253,42 @@ show_startup_tips false
 			await action("focus-pane-id", `plugin_${view.id}`);
 			await terminal.getByScreenText("Hub: lead").click();
 		}
-		await terminal.type("n");
-		await terminal.waitForText("Name:");
-		await terminal.type("born");
-		await terminal.press("Enter");
-		await terminal.waitForText("Default model? Y/n born", { timeout: 12000 });
+		async function armNew() {
+			await terminal.type("n");
+			await terminal.waitForText("Name:");
+			await terminal.type("born");
+			await terminal.press("Enter");
+			await terminal.waitForText("Default model? Y/n born", { timeout: 12000 });
+			assert(
+				!existsSync(join(registry, "born.json")),
+				"created before confirmation",
+			);
+		}
+		const paneIds = async () =>
+			(await list()).map((p) => `${p.is_plugin}:${p.id}`).sort();
+		const beforeNew = await paneIds();
+		const receipts = () =>
+			JSON.parse(readFileSync(join(scopeDir, "snapshot.json"), "utf8"))
+				.controls.receipts;
+		await armNew();
+		const armed = receipts().find((r) => r.phase === "awaiting_confirmation");
+		assert(armed, "missing native New confirmation receipt");
+		await terminal.press("Escape");
+		// The shared terminal message also covers expiry; verify this request
+		// reached its terminal receipt while the confirmation was still valid.
+		await terminal.waitForText("Confirmation cancelled or expired", {
+			timeout: 5000,
+		});
+		assert.equal(receipts().find((r) => r.id === armed.id)?.phase, "failed");
+		assert(Date.now() < armed.expiresAtMs, "arm expired before cancel was verified");
+		assert.deepEqual(await paneIds(), beforeNew, "cancel changed pane inventory");
+		assert(!existsSync(join(dir, "child-observed.json")), "cancel launched pi");
 		assert(
 			!existsSync(join(registry, "born.json")),
-			"created before confirmation",
+			"cancel registered an agent",
 		);
+
+		await armNew();
 		await terminal.type("y");
 		await until(
 			() => existsSync(join(registry, "born.json")),
@@ -451,6 +478,7 @@ show_startup_tips false
 		result = {
 			nativeRust: true,
 			wasmUi: true,
+			newCancelledBeforeLaunch: true,
 			newConfirmed: true,
 			liveRegistrationVerified: true,
 			environmentScrubbed: true,

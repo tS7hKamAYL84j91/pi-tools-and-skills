@@ -14,7 +14,7 @@ and CLI inspection remain available; no live configuration has been replaced.
 | Enter / mouse focus, tiled and hidden floating panes | Explicit permissioned client-local SDK path; `tests/focus.rs`, `test-actions-zellij.mjs --focus` |
 | New with name entry and separate default-model confirmation | Serial native owner; `tests/action_view.rs`, `tests/executor.rs`, `test-actions-zellij.mjs` |
 | Close with native pane preview, separate confirmation and expiry | Identity changes revoke approval; pane absence **and** unregister required for success. Same tests |
-| Async cancellation, no queued confirmations, uncertain mutation inhibition | `tests/action_view.rs`, `tests/executor.rs`, `--focus` cancellation during native metadata wait |
+| Async cancellation, no queued confirmations, uncertain mutation inhibition | `tests/action_view.rs`, `tests/executor.rs`; `test-actions-zellij.mjs` verifies an armed New cancellation before launch, and `--focus` adds cancellation during native metadata wait |
 | Quit (q / Ctrl-C), no permission request | SDK `close_self`; `test-actions-zellij.mjs --deny` verifies local quit with native actions disabled |
 | Read-only default, bounded scoped reads, shared multi-client collector, idle cost | `tests/frames.rs`, `tests/inbox.rs`, `test-zellij.mjs --scale`, `--scale --crash` |
 
