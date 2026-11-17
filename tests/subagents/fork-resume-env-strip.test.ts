@@ -16,6 +16,7 @@ import { PassThrough } from "node:stream";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { spawnChild } from "../../extensions/pi-subagents/spawner/spawn-service.js";
 import { buildSpawnEnv } from "../../extensions/pi-subagents/spawner/spawner-launch.js";
+import { isMatrixSuppressed } from "../../extensions/pi-matrix/config.js";
 import { CHILD_CREDENTIAL_ENV_KEYS } from "../../lib/child-env.js";
 
 const mock = vi.hoisted(() => ({ spawn: vi.fn() }));
@@ -38,13 +39,20 @@ function spawnOptionsOf(index = 0): { env: NodeJS.ProcessEnv } {
 	return call[2] as { env: NodeJS.ProcessEnv };
 }
 
-/** Plant dummy credential-shaped values in process.env; restore after. */
-function withDummyCredentials(run: () => void): void {
+/** Plant dummy credential-shaped values in process.env and normalise the
+ * suppression state, restoring after. PI_MATRIX_DISABLED is deleted so the
+ * pin measures the PARENT_ID branch of isMatrixSuppressed on any host (a
+ * Matrix-suppressed shell like this sidekick's would otherwise satisfy the
+ * assertion through the host's own flag — the same host-dependence the
+ * pane-child-env pin documents). */
+function withControlledEnv(run: () => void): void {
 	const saved = new Map<string, string | undefined>();
 	for (const key of CHILD_CREDENTIAL_ENV_KEYS) {
 		saved.set(key, process.env[key]);
 		process.env[key] = `fixture-dummy-${key.toLowerCase()}-value`;
 	}
+	saved.set("PI_MATRIX_DISABLED", process.env.PI_MATRIX_DISABLED);
+	delete process.env.PI_MATRIX_DISABLED;
 	try {
 		run();
 	} finally {
@@ -53,6 +61,9 @@ function withDummyCredentials(run: () => void): void {
 			if (original === undefined) delete process.env[key];
 			else process.env[key] = original;
 		}
+		const original = saved.get("PI_MATRIX_DISABLED");
+		if (original === undefined) delete process.env.PI_MATRIX_DISABLED;
+		else process.env.PI_MATRIX_DISABLED = original;
 	}
 }
 
@@ -63,7 +74,7 @@ describe("the fork/resume env through the real spawn boundary", () => {
 	});
 
 	it("keeps the namespace identity keys and withholds every Matrix credential key", () => {
-		withDummyCredentials(() => {
+		withControlledEnv(() => {
 			// Exactly what executeSpawnAgent builds for fork and resume alike
 			// (spawn-worker.ts: buildSpawnEnv(parent.id, params.name, record.scope,
 			// parentNamespaceAnchor(parent), config.parentRequests !== false)).
@@ -90,13 +101,19 @@ describe("the fork/resume env through the real spawn boundary", () => {
 				expect(stripped[key]).toBeUndefined();
 			}
 			expect(stripped.PI_SUBAGENTS_PARENT_CHANNEL).toBe("1");
+			// Suppression-eligible by pi-matrix's own gate: the forked worker's
+			// env carries no PI_MATRIX_DISABLED — the suppression comes from the
+			// surviving PARENT_ID, so the human room stays the lead's even for
+			// the child that inherited the full parent conversation.
+			expect(stripped.PI_MATRIX_DISABLED).toBeUndefined();
+			expect(isMatrixSuppressed(stripped)).toBe(true);
 			// The caller's env object is not mutated either.
 			expect(env.MATRIX_ACCESS_TOKEN).toBe("fixture-dummy-matrix_access_token-value");
 		});
 	});
 
 	it("a resumed worker's env shape strips identically (same shared boundary)", () => {
-		withDummyCredentials(() => {
+		withControlledEnv(() => {
 			const env = buildSpawnEnv("hub-parent", "worker", "task", "lead", true);
 			spawnChild({ name: "worker", cwd: "/unused", args: [], env });
 			const stripped = spawnOptionsOf().env;
