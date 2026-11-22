@@ -115,14 +115,14 @@ describe("Agent Hub inbox wakeups", () => {
 		expect(api.sendUserMessage).toHaveBeenCalledOnce();
 	});
 
-	it("does not queue duplicate reminders, and rearms after message_read drains mail", () => {
+	it("does not queue duplicate reminders, and rearms after message_read drains mail", async () => {
 		const { core, api, setPending } = fixture();
 		core.startWatcher();
 		core.pokeNow();
 		core.pokeNow();
 		vi.advanceTimersByTime(20_000);
 		expect(api.sendUserMessage).toHaveBeenCalledOnce();
-		core.drainAllChannels();
+		await core.drainAllChannels();
 		setPending(1);
 		vi.advanceTimersByTime(7000);
 		expect(api.sendUserMessage).toHaveBeenCalledTimes(2);
@@ -141,11 +141,11 @@ describe("Agent Hub inbox wakeups", () => {
 		expect(api.sendUserMessage).toHaveBeenLastCalledWith("2 new messages. Use message_read to see them.", { deliverAs: "followUp" });
 	});
 
-	it("does not wake for mail drained before the debounce finishes", () => {
+	it("does not wake for mail drained before the debounce finishes", async () => {
 		const { core, api } = fixture();
 		core.startWatcher();
 		core.schedulePoke();
-		core.drainAllChannels();
+		await core.drainAllChannels();
 		vi.advanceTimersByTime(7000);
 		expect(api.sendUserMessage).not.toHaveBeenCalled();
 	});

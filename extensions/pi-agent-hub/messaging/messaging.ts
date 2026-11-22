@@ -55,6 +55,7 @@ function formatChannelMessage(m: ChannelMessage): string {
 		typeof m.type === "string" && m.type !== "message" ? m.type : undefined,
 		m.inReplyTo ? `reply-to=${m.inReplyTo}` : undefined,
 		m.correlationId ? `correlation=${m.correlationId}` : undefined,
+		m.acknowledgementUnconfirmed ? "mark-as-read unconfirmed; check source inbox" : undefined,
 	].filter((tag): tag is string => tag !== undefined);
 	const meta = tags.length > 0 ? ` [${tags.join("; ")}]` : "";
 	const firstLine = `[${time}] [${m.channel}:${m.from}]${meta} ${m.text}`;
@@ -74,6 +75,7 @@ function messageDetails(messages: ChannelMessage[]): Record<string, unknown> {
 			type: m.type ?? "message",
 			...(m.inReplyTo ? { inReplyTo: m.inReplyTo } : {}),
 			...(m.correlationId ? { correlationId: m.correlationId } : {}),
+			...(m.acknowledgementUnconfirmed ? { acknowledgementUnconfirmed: true } : {}),
 			text: m.text,
 			ts: m.ts,
 			attachments: m.attachments ?? [],
@@ -93,7 +95,7 @@ interface MessagingModule {
 	/** Poke immediately if messages are pending (bypass debounce). */
 	pokePending(): void;
 	/** Drain all channels directly — for shutdown (no poke, just process). */
-	drainAll(): void;
+	drainAll(): Promise<void>;
 	/** Remove cleanup hooks and watchers. */
 	dispose(): void;
 }
@@ -127,7 +129,7 @@ export function createMessaging(config: MessagingConfig) {
 			],
 			parameters: Type.Object({}),
 			async execute() {
-				const messages = core.drainAllChannels();
+				const messages = await core.drainAllChannels();
 				core.updatePendingCount();
 				if (messages.length === 0) {
 					return ok("No unread messages.", { count: 0, messages: [] });
@@ -337,8 +339,8 @@ export function createMessaging(config: MessagingConfig) {
 				core.noteTurnBoundary();
 				core.pokeNow(false);
 			},
-			drainAll() {
-				const messages = core.drainAllChannels(true);
+			async drainAll() {
+				const messages = await core.drainAllChannels(true);
 				if (messages.length > 0) {
 					const lines = messages.map(formatChannelMessage);
 					try {

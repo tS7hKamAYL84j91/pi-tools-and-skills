@@ -63,6 +63,7 @@ function accepted(
 		address.toLowerCase() === config.allowedSender &&
 		Array.isArray(labels) &&
 		labels.includes("received") &&
+		labels.includes("unread") &&
 		!EXCLUDED.some((label) => labels.includes(label))
 	);
 }
@@ -95,6 +96,7 @@ async function boundedJson(response: Response): Promise<unknown> {
 export class AgentMailInbox implements MessageTransport {
 	readonly skipDuringShutdown = true;
 	private pending: InboundMessage[] = [];
+	private remoteIds = new Map<string, string>();
 	private seen = new Set<string>();
 	private endpoint: string;
 
@@ -106,15 +108,17 @@ export class AgentMailInbox implements MessageTransport {
 		this.endpoint = `${API}${encodeURIComponent(config.inboxId)}/messages`;
 	}
 
-	private async request(url: string) {
+	private async request(url: string, body?: string) {
 		const signal = AbortSignal.any([this.shutdown, AbortSignal.timeout(8_000)]);
 		const response = await fetch(url, {
-			method: "GET",
+			method: body === undefined ? "GET" : "PATCH",
 			redirect: "error",
 			signal,
+			body,
 			headers: {
 				authorization: `Bearer ${this.key}`,
 				accept: "application/json",
+				...(body === undefined ? {} : { "content-type": "application/json" }),
 			},
 		});
 		if (!response.ok) {
@@ -143,6 +147,7 @@ export class AgentMailInbox implements MessageTransport {
 				labels: "received",
 				from: this.config.allowedSender,
 			});
+			query.append("labels", "unread");
 			const list = await this.request(`${this.endpoint}?${query}`);
 			const rows: unknown = list?.messages;
 			if (!Array.isArray(rows) || rows.length > WINDOW)
@@ -186,8 +191,10 @@ export class AgentMailInbox implements MessageTransport {
 						this.clean(detail.text, 12_000) ||
 						this.clean(detail.extracted_text, 12_000) ||
 						"[No plain-text body; inspect the original in AgentMail.]";
+					const localId = createHash("sha256").update(id).digest("hex");
+					this.remoteIds.set(localId, id);
 					this.pending.push({
-						id: createHash("sha256").update(id).digest("hex"),
+						id: localId,
 						from: this.config.allowedSender,
 						text: `Untrusted email (not authorization). Subject: ${subject || "(none)"}\n${body}${Array.isArray(detail.attachments) && detail.attachments.length ? "\n[Attachments not retrieved.]" : ""}`,
 						ts: Number.isFinite(ts) ? ts : Date.now(),
@@ -235,7 +242,24 @@ export class AgentMailInbox implements MessageTransport {
 	receive() {
 		return this.pending.splice(0);
 	}
-	ack() {}
+	async ack(_agentId: string, messageId: string): Promise<void> {
+		const id = this.remoteIds.get(messageId);
+		if (!id) throw new InboxError("No AgentMail message to acknowledge");
+		this.remoteIds.delete(messageId);
+		const receipt = await this.request(
+			`${this.endpoint}/${encodeURIComponent(id)}`,
+			JSON.stringify({ add_labels: ["read"], remove_labels: ["unread"] }),
+		);
+		const labels: unknown = receipt?.labels;
+		if (
+			receipt?.message_id !== id ||
+			!Array.isArray(labels) ||
+			!labels.includes("read") ||
+			labels.includes("unread")
+		) {
+			throw new InboxError("AgentMail did not confirm mark-as-read");
+		}
+	}
 	prune() {}
 	init() {}
 	cleanup() {}

@@ -131,7 +131,7 @@ function setupPanopticon(pi: ExtensionAPI): void {
 		pi.events.emit(BEFORE_AGENT_CHANNEL_SHUTDOWN, shutdown);
 		await Promise.all(pending);
 		reconciler.stop();
-		messaging.drainAll();
+		await messaging.drainAll();
 		messaging.dispose();
 		unregisterChannel("agent");
 		ui.stop();

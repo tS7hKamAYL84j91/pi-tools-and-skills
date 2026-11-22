@@ -142,7 +142,7 @@ describe("message notification delivery", () => {
 		expect(sendUserMessage.mock.calls[0]?.[1]).toEqual({ deliverAs: "followUp" });
 	});
 
-	it("never announces mail the previous turn already drained (issue 57)", () => {
+	it("never announces mail the previous turn already drained (issue 57)", async () => {
 		setContext(false);
 		transport.push({ id: "$1", from: "matrix:jim", text: "hi", ts: Date.now() });
 		core.schedulePoke();
@@ -150,7 +150,7 @@ describe("message notification delivery", () => {
 		expect(pokeCount()).toBe(0);
 
 		// The running turn reads and acknowledges the same mail.
-		expect(core.drainAllChannels()).toHaveLength(1);
+		expect(await core.drainAllChannels()).toHaveLength(1);
 		core.noteTurnBoundary();
 		core.schedulePoke();
 		vi.advanceTimersByTime(120_000);
@@ -160,7 +160,7 @@ describe("message notification delivery", () => {
 		expect(transport.pendingCount("")).toBe(0);
 	});
 
-	it("an announcement is not consumption: mail stays pending until message_read", () => {
+	it("an announcement is not consumption: mail stays pending until message_read", async () => {
 		setContext(true);
 		transport.push({ id: "$1", from: "matrix:jim", text: "hi", ts: Date.now() });
 		core.schedulePoke();
@@ -168,7 +168,7 @@ describe("message notification delivery", () => {
 
 		expect(pokeCount()).toBe(1);
 		expect(transport.pendingCount("")).toBe(1);
-		expect(core.drainAllChannels()).toHaveLength(1);
+		expect(await core.drainAllChannels()).toHaveLength(1);
 		expect(transport.pendingCount("")).toBe(0);
 	});
 
@@ -198,11 +198,11 @@ describe("message notification delivery", () => {
 		expect(pokeCount()).toBe(2);
 	});
 
-	it("pokes immediately again once the outstanding messages are read", () => {
+	it("pokes immediately again once the outstanding messages are read", async () => {
 		setContext(true);
 		transport.push({ id: "$1", from: "matrix:jim", text: "hi", ts: Date.now() });
 		core.pokeNow();
-		expect(core.drainAllChannels()).toHaveLength(1);
+		expect(await core.drainAllChannels()).toHaveLength(1);
 
 		transport.push({ id: "$2", from: "matrix:jim", text: "again", ts: Date.now() });
 		core.schedulePoke();
@@ -258,10 +258,10 @@ describe("message notification delivery", () => {
 		expect(sendUserMessage.mock.calls[1]?.[0]).toContain("2 new messages");
 	});
 
-	it("an empty read resets reminder state and leaves no stale poke", () => {
+	it("an empty read resets reminder state and leaves no stale poke", async () => {
 		setContext(true);
 		// Nothing pending: an empty message_read must not arm any reminder.
-		expect(core.drainAllChannels()).toHaveLength(0);
+		expect(await core.drainAllChannels()).toHaveLength(0);
 		for (let i = 0; i < 6; i += 1) {
 			vi.advanceTimersByTime(31_000);
 			core.schedulePoke();

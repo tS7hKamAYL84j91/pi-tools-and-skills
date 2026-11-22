@@ -14,6 +14,7 @@ import type { MessagingConfig } from "./messaging-config.js";
 
 export interface ChannelMessage extends InboundMessage {
 	channel: string;
+	acknowledgementUnconfirmed?: true;
 }
 
 /** Debounce before announcing newly arrived messages. */
@@ -184,7 +185,7 @@ export class MessagingCore {
 		}
 	}
 
-	drainAllChannels(shutdown = false): ChannelMessage[] {
+	async drainAllChannels(shutdown = false): Promise<ChannelMessage[]> {
 		this.resetPokeState();
 		// The outstanding notification has been consumed; drop any retry timer so
 		// the next arrival triggers a fresh debounced poke instead of inheriting
@@ -196,13 +197,21 @@ export class MessagingCore {
 		for (const [name, transport] of getChannels()) {
 			if (shutdown && transport.skipDuringShutdown) continue;
 			const pending = transport.receive(record.id);
+			const confirmations: Promise<void>[] = [];
 			for (const msg of pending) {
 				const text = typeof msg.text === "string" ? msg.text : "";
-				const normalizedMsg = { ...msg, text };
-				all.push({ ...normalizedMsg, channel: name });
+				const message: ChannelMessage = { ...msg, text, channel: name };
+				all.push(message);
 				if (name === "agent") this.config.onMessage?.(text);
-				transport.ack(record.id, msg.id);
+				const unconfirmed = () => { message.acknowledgementUnconfirmed = true; };
+				try {
+					const acknowledgement = transport.ack(record.id, msg.id);
+					if (acknowledgement) confirmations.push(acknowledgement.catch(unconfirmed));
+				} catch {
+					unconfirmed();
+				}
 			}
+			if (confirmations.length > 0) await Promise.all(confirmations);
 			if (pending.length > 0) transport.prune(record.id);
 		}
 		return all;

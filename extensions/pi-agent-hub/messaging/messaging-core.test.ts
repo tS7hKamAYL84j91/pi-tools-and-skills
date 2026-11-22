@@ -31,7 +31,7 @@ describe("MessagingCore", () => {
 		expect(listener).not.toHaveBeenCalled();
 	});
 
-	it("normalizes missing message text before completion-signal parsing", () => {
+	it("normalizes missing message text before completion-signal parsing", async () => {
 		const channelName = "agent";
 		const seen: string[] = [];
 		registerChannel(channelName, stubTransport({ id: "1", from: "peer", ts: 1 }));
@@ -49,7 +49,7 @@ describe("MessagingCore", () => {
 				},
 			});
 
-			expect(core.drainAllChannels()).toEqual([
+			expect(await core.drainAllChannels()).toEqual([
 				expect.objectContaining({ channel: channelName, text: "" }),
 			]);
 			expect(seen).toEqual([""]);

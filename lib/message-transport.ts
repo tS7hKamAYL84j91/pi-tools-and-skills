@@ -128,8 +128,8 @@ export interface MessageTransport {
 	/** Return all pending inbound messages for `agentId`, oldest first. */
 	receive(agentId: string, mailboxPath?: string): InboundMessage[];
 
-	/** Mark a received message as processed. */
-	ack(agentId: string, messageId: string, mailboxPath?: string): void;
+	/** Mark a received message as processed. Remote transports may await a receipt. */
+	ack(agentId: string, messageId: string, mailboxPath?: string): void | Promise<void>;
 
 	/** Remove old acknowledged messages (housekeeping). */
 	prune(agentId: string, mailboxPath?: string): void;

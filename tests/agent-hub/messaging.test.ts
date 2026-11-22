@@ -372,11 +372,11 @@ describe("inbox draining", () => {
 		expect(text).toContain("mxc://matrix.org/photo");
 	});
 
-	it("drainAll dumps messages directly for shutdown", () => {
+	it("drainAll dumps messages directly for shutdown", async () => {
 		sendTransport.receive.mockReturnValue([
 			{ id: "003.json", from: "charlie", text: "bye", ts: 3 },
 		]);
-		messagingModule.drainAll();
+		await messagingModule.drainAll();
 		expect(api.sendUserMessage).toHaveBeenCalledWith(
 			expect.stringContaining("bye"),
 			expect.anything(),

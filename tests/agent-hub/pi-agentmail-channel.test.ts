@@ -23,7 +23,7 @@ const key = "fixture-do-not-log";
 const row = {
 	inbox_id: inboxId,
 	from: `Example User <${allowedSender}>`,
-	labels: ["received"],
+	labels: ["received", "unread"],
 	timestamp: "2026-01-01T00:00:00Z",
 };
 const first = {
@@ -84,13 +84,11 @@ beforeEach(() => {
 	vi.stubEnv("AGENTMAIL_API_KEY", key);
 	vi.stubEnv("PI_PANOPTICON_SPAWN_NAME", undefined);
 	vi.stubEnv("PI_PANOPTICON_PARENT_ID", undefined);
-	readSettings
-		.mockReset()
-		.mockReturnValue({
-			inboxId,
-			allowedSender,
-			apiKeyEnv: "AGENTMAIL_API_KEY",
-		});
+	readSettings.mockReset().mockReturnValue({
+		inboxId,
+		allowedSender,
+		apiKeyEnv: "AGENTMAIL_API_KEY",
+	});
 });
 afterEach(() => {
 	fixture?.stop();
@@ -103,21 +101,31 @@ afterEach(() => {
 
 describe("AgentMail channel through Agent Hub", () => {
 	it("pokes with a count, then message_read returns two filtered messages exactly once per session", async () => {
+		const marked = new Set<string>();
 		const fetch = vi.fn(async (url: string, init: RequestInit) => {
 			expect(init).toMatchObject({
-				method: "GET",
 				redirect: "error",
 				headers: { authorization: `Bearer ${key}` },
 			});
 			const target = new URL(url);
 			expect(target.origin).toBe("https://api.agentmail.to");
 			if (target.search) {
+				expect(init.method).toBe("GET");
 				expect(target.searchParams.get("from")).toBe(allowedSender);
-				expect(target.searchParams.get("labels")).toBe("received");
+				expect(target.searchParams.getAll("labels")).toEqual([
+					"received",
+					"unread",
+				]);
 				return Response.json({
 					messages: [
-						second,
-						first,
+						...[second, first].filter(
+							({ message_id }) => !marked.has(message_id),
+						),
+						{
+							...first,
+							message_id: "already-read",
+							labels: ["received", "read"],
+						},
 						{
 							...first,
 							message_id: "reject-spoof",
@@ -126,7 +134,7 @@ describe("AgentMail channel through Agent Hub", () => {
 						{
 							...first,
 							message_id: "reject-spam",
-							labels: ["received", "unauthenticated"],
+							labels: ["received", "unread", "unauthenticated"],
 						},
 						{
 							...first,
@@ -136,12 +144,26 @@ describe("AgentMail channel through Agent Hub", () => {
 					],
 				});
 			}
-			if (target.pathname.endsWith(`/${encodeURIComponent(first.message_id)}`))
-				return Response.json(first);
-			expect(
-				target.pathname.endsWith(`/${encodeURIComponent(second.message_id)}`),
-			).toBe(true);
-			return Response.json(second);
+			const detail = required(
+				[first, second].find(({ message_id }) =>
+					target.pathname.endsWith(`/${encodeURIComponent(message_id)}`),
+				),
+			);
+			if (init.method === "PATCH") {
+				expect(new Headers(init.headers).get("content-type")).toBe(
+					"application/json",
+				);
+				expect(init.body).toBe(
+					JSON.stringify({ add_labels: ["read"], remove_labels: ["unread"] }),
+				);
+				marked.add(detail.message_id);
+				return Response.json({
+					message_id: detail.message_id,
+					labels: ["received", "read"],
+				});
+			}
+			expect(init.method).toBe("GET");
+			return Response.json(detail);
 		});
 		vi.stubGlobal("fetch", fetch);
 		const app = setup();
@@ -154,9 +176,12 @@ describe("AgentMail channel through Agent Hub", () => {
 			{ deliverAs: "followUp" },
 		);
 		expect(getChannel("agentmail").pendingCount("self")).toBe(2);
-		app.hub.drainAll();
+		await app.hub.drainAll();
 		expect(app.api.sendUserMessage).toHaveBeenCalledTimes(1);
+		expect(marked.size).toBe(0);
 		const result = await app.exec("message_read");
+		expect(marked).toEqual(new Set([first.message_id, second.message_id]));
+		expect(toolText(result)).not.toContain("mark-as-read unconfirmed");
 		expect(result).toMatchObject({
 			details: { count: 2, channels: ["agentmail"] },
 		});
@@ -177,8 +202,60 @@ describe("AgentMail channel through Agent Hub", () => {
 			),
 		).toContain("receive-only");
 		await vi.advanceTimersByTimeAsync(60_000);
-		expect(fetch).toHaveBeenCalledTimes(4);
+		expect(fetch).toHaveBeenCalledTimes(6);
 		expect(app.api.sendUserMessage).toHaveBeenCalledTimes(1);
+		app.start();
+		await vi.advanceTimersByTimeAsync(2100);
+		expect(fetch).toHaveBeenCalledTimes(7);
+		expect(toolText(await app.exec("message_read"))).toBe(
+			"No unread messages.",
+		);
+	});
+
+	it.each([
+		["forbidden", () => new Response(key, { status: 403 })],
+		[
+			"wrong message",
+			() => Response.json({ message_id: second.message_id, labels: ["read"] }),
+		],
+		[
+			"still unread",
+			() =>
+				Response.json({
+					message_id: first.message_id,
+					labels: ["read", "unread"],
+				}),
+		],
+	])("returns the email but reports unconfirmed mark-as-read: %s", async (_case, response) => {
+		let finish: ((result: Response) => void) | undefined;
+		const fetch = vi
+			.fn()
+			.mockResolvedValueOnce(Response.json({ messages: [first] }))
+			.mockResolvedValueOnce(Response.json(first))
+			.mockImplementationOnce(
+				() =>
+					new Promise((resolve) => {
+						finish = resolve;
+					}),
+			);
+		vi.stubGlobal("fetch", fetch);
+		const app = setup();
+		fixture = app;
+		app.start();
+		await vi.advanceTimersByTimeAsync(2100);
+		const settled = vi.fn();
+		const result = app.exec("message_read").then(settled);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(settled).not.toHaveBeenCalled();
+		required(finish)(response());
+		await result;
+		const output: unknown = settled.mock.calls[0]?.[0];
+		expect(output).toMatchObject({
+			details: { count: 1, messages: [{ acknowledgementUnconfirmed: true }] },
+		});
+		expect(toolText(output)).toContain("mark-as-read unconfirmed");
+		expect(toolText(output)).toContain("First [external-messages] [redacted]");
+		expect(toolText(output)).not.toContain(key);
 	});
 
 	it("does not connect without scoped settings and injection, or in helpers", async () => {
