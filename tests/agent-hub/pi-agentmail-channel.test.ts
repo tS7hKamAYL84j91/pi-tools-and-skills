@@ -219,6 +219,15 @@ describe("AgentMail channel through Agent Hub", () => {
 			() => Response.json({ message_id: second.message_id, labels: ["read"] }),
 		],
 		[
+			"wrong inbox",
+			() =>
+				Response.json({
+					inbox_id: "foreign@agentmail.to",
+					message_id: first.message_id,
+					labels: ["read"],
+				}),
+		],
+		[
 			"still unread",
 			() =>
 				Response.json({
@@ -256,6 +265,54 @@ describe("AgentMail channel through Agent Hub", () => {
 		expect(toolText(output)).toContain("mark-as-read unconfirmed");
 		expect(toolText(output)).toContain("First [external-messages] [redacted]");
 		expect(toolText(output)).not.toContain(key);
+	});
+
+	it("reaches valid mail after five oversized details without increasing the fetch limit", async () => {
+		const oversized = Array.from({ length: 5 }, (_, i) => `oversized-${i}`);
+		const attempts: string[] = [];
+		const fetch = vi.fn(async (url: string, init: RequestInit) => {
+			const target = new URL(url);
+			if (target.search) {
+				return Response.json({
+					messages: [
+						second,
+						...oversized
+							.map((message_id) => ({ ...row, message_id }))
+							.reverse(),
+					],
+				});
+			}
+			const id = decodeURIComponent(target.pathname.split("/").at(-1) ?? "");
+			if (init.method === "PATCH") {
+				expect(id).toBe(second.message_id);
+				return Response.json({
+					inbox_id: inboxId,
+					message_id: id,
+					labels: ["read"],
+				});
+			}
+			attempts.push(id);
+			return id === second.message_id
+				? Response.json(second)
+				: new Response("x".repeat(513 * 1024));
+		});
+		vi.stubGlobal("fetch", fetch);
+		const app = setup();
+		fixture = app;
+		app.start();
+		await vi.advanceTimersByTimeAsync(2100);
+		expect(attempts).toEqual(oversized);
+		expect(app.api.sendUserMessage).not.toHaveBeenCalled();
+		attempts.length = 0;
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(attempts).toEqual([second.message_id, ...oversized.slice(0, 4)]);
+		expect(app.api.sendUserMessage).toHaveBeenCalledExactlyOnceWith(
+			"1 new message. Use message_read to see it.",
+			{ deliverAs: "followUp" },
+		);
+		const output = await app.exec("message_read");
+		expect(toolText(output)).toContain(second.text);
+		expect(toolText(output)).not.toContain("mark-as-read unconfirmed");
 	});
 
 	it("does not connect without scoped settings and injection, or in helpers", async () => {

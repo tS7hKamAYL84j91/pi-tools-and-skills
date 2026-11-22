@@ -29,9 +29,11 @@ It is inactive without project settings and in worker or noninteractive sessions
 
 In the provisioned session, `/agentmail` reports inbox status. A startup check
 and subsequent checks about every minute scan the 20 most recent unread
-search results, with up to five message-body fetches per check. It rechecks the
-exact sender and excludes spam, blocked, unauthenticated, and trashed mail. The
-sender filter is not proof of authorization.
+search results, with up to five message-body fetches per check. Each check
+resumes after the last attempted message in the window so unreadable mail
+cannot continually block later mail. It rechecks the exact sender and excludes
+spam, blocked, unauthenticated, and trashed mail. The sender filter is not proof
+of authorization.
 
 `message_read` marks the returned emails as read in AgentMail (adds `read`,
 removes `unread`). Polling, notices, and shutdown do not mark mail as read.

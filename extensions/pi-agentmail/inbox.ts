@@ -98,6 +98,7 @@ export class AgentMailInbox implements MessageTransport {
 	private pending: InboundMessage[] = [];
 	private remoteIds = new Map<string, string>();
 	private seen = new Set<string>();
+	private lastAttemptedId?: string;
 	private endpoint: string;
 
 	constructor(
@@ -152,16 +153,27 @@ export class AgentMailInbox implements MessageTransport {
 			const rows: unknown = list?.messages;
 			if (!Array.isArray(rows) || rows.length > WINDOW)
 				throw new InboxError("Unexpected AgentMail message list");
+			const oldestFirst = rows.map(object).reverse();
+			// Resume after the last attempt, even if it failed, so unreadable mail
+			// cannot consume every fetch slot on every poll.
+			const start =
+				this.lastAttemptedId === undefined
+					? 0
+					: oldestFirst.findIndex(
+							(row) => row?.message_id === this.lastAttemptedId,
+						) + 1;
 			let fetched = 0;
 			let problem: string | undefined;
-			for (const item of rows.slice().reverse()) {
+			for (const row of [
+				...oldestFirst.slice(start),
+				...oldestFirst.slice(0, start),
+			]) {
 				if (
 					this.shutdown.aborted ||
 					fetched >= MAX_PENDING ||
 					this.pending.length >= MAX_PENDING
 				)
 					break;
-				const row = object(item);
 				const id = row?.message_id;
 				if (
 					!accepted(row, this.config) ||
@@ -173,6 +185,7 @@ export class AgentMailInbox implements MessageTransport {
 				)
 					continue;
 				fetched++;
+				this.lastAttemptedId = id;
 				try {
 					const detail = await this.request(
 						`${this.endpoint}/${encodeURIComponent(id)}`,
@@ -251,8 +264,11 @@ export class AgentMailInbox implements MessageTransport {
 			JSON.stringify({ add_labels: ["read"], remove_labels: ["unread"] }),
 		);
 		const labels: unknown = receipt?.labels;
+		// AgentMail documents message_id and labels, but not inbox_id, on PATCH.
 		if (
 			receipt?.message_id !== id ||
+			(receipt.inbox_id !== undefined &&
+				receipt.inbox_id !== this.config.inboxId) ||
 			!Array.isArray(labels) ||
 			!labels.includes("read") ||
 			labels.includes("unread")
