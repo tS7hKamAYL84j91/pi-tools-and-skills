@@ -17,6 +17,7 @@ records decisions. Superseded diagrams and completed reviews remain in Git histo
 | [Kanban](../extensions/pi-kanban/README.md) | Append-only typed `board.events.jsonl` | Task Markdown is derived; live views and JSON export are read-only |
 | [Boost](../extensions/pi-boost/README.md) | In-session lease and model restoration | Failed restoration blocks further dispatch; no fusion engine |
 | [Matrix](../extensions/pi-matrix/README.md) | Human-facing transport and attachment cache | Trusted-sender filtering and bounded media handling; input remains untrusted |
+| [AgentMail](../extensions/pi-agentmail/README.md) | Receive-only email ingress for a provisioned root | Reuses Hub notification and `message_read`; mail remains untrusted, with no automatic relay |
 | [File Watch](../extensions/pi-file-watch/README.md) | Explicit watcher configuration and runtime subscriptions | Validated path/symlink policy; no implicit workspace sweep |
 | [Overview](../extensions/pi-overview/README.md) | Point-in-time `/overview` snapshot (git, session, model, decision count) | Read-only; no background watcher, state writes or child processes |
 | [Ollama Models](../extensions/pi-ollama-models/README.md) | Only the Ollama entry in Pi's model registry | Operator-selected executable; caller command/path overrides are inert |

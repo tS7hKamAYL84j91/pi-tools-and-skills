@@ -38,6 +38,7 @@ Each package README documents its commands, settings, install scope, and limits.
 | [Automations](extensions/pi-automations/README.md)       | Pi-hosted scheduling and workspace context     |
 | [Kanban](extensions/pi-kanban/README.md)                 | Optional human task overview                   |
 | [Matrix](extensions/pi-matrix/README.md)                 | Human-facing Matrix transport                  |
+| [AgentMail](extensions/pi-agentmail/README.md)           | Receive-only email via Agent Hub               |
 | [File Watch](extensions/pi-file-watch/README.md)         | Explicit, bounded file notifications           |
 | [Overview](extensions/pi-overview/README.md)             | Read-only project overview (`/overview`)       |
 | [Ollama Models](extensions/pi-ollama-models/README.md)   | Local Ollama model discovery                   |

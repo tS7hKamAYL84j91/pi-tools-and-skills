@@ -338,7 +338,7 @@ export function createMessaging(config: MessagingConfig) {
 				core.pokeNow(false);
 			},
 			drainAll() {
-				const messages = core.drainAllChannels();
+				const messages = core.drainAllChannels(true);
 				if (messages.length > 0) {
 					const lines = messages.map(formatChannelMessage);
 					try {

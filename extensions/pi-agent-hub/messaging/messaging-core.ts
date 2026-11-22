@@ -184,7 +184,7 @@ export class MessagingCore {
 		}
 	}
 
-	drainAllChannels(): ChannelMessage[] {
+	drainAllChannels(shutdown = false): ChannelMessage[] {
 		this.resetPokeState();
 		// The outstanding notification has been consumed; drop any retry timer so
 		// the next arrival triggers a fresh debounced poke instead of inheriting
@@ -194,6 +194,7 @@ export class MessagingCore {
 		if (!record) return [];
 		const all: ChannelMessage[] = [];
 		for (const [name, transport] of getChannels()) {
+			if (shutdown && transport.skipDuringShutdown) continue;
 			const pending = transport.receive(record.id);
 			for (const msg of pending) {
 				const text = typeof msg.text === "string" ? msg.text : "";

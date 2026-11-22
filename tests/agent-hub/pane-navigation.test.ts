@@ -147,6 +147,8 @@ it("creates a floating named agent in the verified lead tab without a model over
 			"-u",
 			"MATRIX_RECOVERY_PASSPHRASE",
 			"-u",
+			"AGENTMAIL_API_KEY",
+			"-u",
 			"HUB_SIDEBAR_TOKEN",
 			"-u",
 			"PI_PANOPTICON_PARENT_ID",

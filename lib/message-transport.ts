@@ -113,6 +113,9 @@ export interface InboundMessage {
 // ── The interface ───────────────────────────────────────────────
 
 export interface MessageTransport {
+	/** Keep inbound content exclusive to message_read, even during shutdown. */
+	readonly skipDuringShutdown?: boolean;
+
 	/** Send a message to a peer agent. */
 	send(
 		peer: AgentRecord,

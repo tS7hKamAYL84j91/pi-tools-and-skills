@@ -345,6 +345,8 @@ export function createNavigator(identity, run = runZellij) {
 				"-u",
 				"MATRIX_RECOVERY_PASSPHRASE",
 				"-u",
+				"AGENTMAIL_API_KEY",
+				"-u",
 				"HUB_SIDEBAR_TOKEN",
 				"-u",
 				"PI_PANOPTICON_PARENT_ID",

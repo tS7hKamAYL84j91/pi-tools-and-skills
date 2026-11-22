@@ -1,0 +1,17 @@
+{
+	"name": "@solo-visual/pi-agentmail",
+	"version": "1.2.0",
+	"description": "Read-only AgentMail transport for Pi Agent Hub",
+	"license": "MIT",
+	"pi": {
+		"extensions": [
+			"./index.ts"
+		]
+	},
+	"peerDependencies": {
+		"@earendil-works/pi-coding-agent": "*"
+	},
+	"engines": {
+		"node": ">=22.19"
+	}
+}

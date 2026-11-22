@@ -94,6 +94,7 @@ jobs:
           - extensions/pi-file-watch
           - extensions/pi-goal
           - extensions/pi-kanban
+          - extensions/pi-agentmail
           - extensions/pi-matrix
           - extensions/pi-ollama-models
           - extensions/pi-agent-hub

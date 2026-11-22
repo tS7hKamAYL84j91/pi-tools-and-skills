@@ -1,0 +1,242 @@
+import { createHash } from "node:crypto";
+import { stripVTControlCharacters } from "node:util";
+import type {
+	DeliveryResult,
+	InboundMessage,
+	MessageTransport,
+} from "../../lib/message-transport.js";
+import { redactSecrets } from "../../lib/secret-redaction.js";
+
+const API = "https://api.agentmail.to/v0/inboxes/";
+const WINDOW = 20;
+const MAX_PENDING = 5;
+const MAX_JSON_BYTES = 512 * 1024;
+const EXCLUDED = ["spam", "blocked", "unauthenticated", "trash"];
+const ADDRESS = /^[a-z0-9_+.%-]+@[a-z0-9.-]+\.[a-z]{2,}$/i;
+
+interface Config {
+	inboxId: string;
+	allowedSender: string;
+}
+
+function object(value: unknown): Record<string, unknown> | undefined {
+	return value && typeof value === "object" && !Array.isArray(value)
+		? (value as Record<string, unknown>)
+		: undefined;
+}
+
+export function parseConfig(value: unknown): Config | undefined {
+	const config = object(value);
+	if (
+		!config ||
+		config.apiKeyEnv !== "AGENTMAIL_API_KEY" ||
+		Object.keys(config).length !== 3
+	)
+		return;
+	const { inboxId, allowedSender } = config;
+	if (
+		typeof inboxId !== "string" ||
+		inboxId.length > 254 ||
+		!ADDRESS.test(inboxId) ||
+		typeof allowedSender !== "string" ||
+		allowedSender.length > 254 ||
+		!ADDRESS.test(allowedSender)
+	)
+		return;
+	return { inboxId, allowedSender: allowedSender.toLowerCase() };
+}
+
+function accepted(
+	row: Record<string, unknown> | undefined,
+	config: Config,
+): boolean {
+	if (
+		row?.inbox_id !== config.inboxId ||
+		typeof row?.from !== "string" ||
+		row.from.length > 512
+	)
+		return false;
+	const from = row.from.trim();
+	const address = /^(?:[^<>\r\n]*<([^<>\s]+)>)$/.exec(from)?.[1] ?? from;
+	const labels: unknown = row.labels;
+	return (
+		address.toLowerCase() === config.allowedSender &&
+		Array.isArray(labels) &&
+		labels.includes("received") &&
+		!EXCLUDED.some((label) => labels.includes(label))
+	);
+}
+
+class InboxError extends Error {}
+
+async function boundedJson(response: Response): Promise<unknown> {
+	const reader = response.body?.getReader();
+	if (!reader) throw new InboxError("Empty response from AgentMail");
+	const decoder = new TextDecoder();
+	let size = 0;
+	let text = "";
+	try {
+		for (;;) {
+			const { done, value } = await reader.read();
+			if (done) return JSON.parse(text + decoder.decode()) as unknown;
+			size += value.byteLength;
+			if (size > MAX_JSON_BYTES)
+				throw new InboxError(
+					"AgentMail response too large; inspect the inbox directly",
+				);
+			text += decoder.decode(value, { stream: true });
+		}
+	} finally {
+		void reader.cancel().catch(() => {});
+		reader.releaseLock();
+	}
+}
+
+export class AgentMailInbox implements MessageTransport {
+	readonly skipDuringShutdown = true;
+	private pending: InboundMessage[] = [];
+	private seen = new Set<string>();
+	private endpoint: string;
+
+	constructor(
+		private config: Config,
+		private key: string,
+		private shutdown: AbortSignal,
+	) {
+		this.endpoint = `${API}${encodeURIComponent(config.inboxId)}/messages`;
+	}
+
+	private async request(url: string) {
+		const signal = AbortSignal.any([this.shutdown, AbortSignal.timeout(8_000)]);
+		const response = await fetch(url, {
+			method: "GET",
+			redirect: "error",
+			signal,
+			headers: {
+				authorization: `Bearer ${this.key}`,
+				accept: "application/json",
+			},
+		});
+		if (!response.ok) {
+			void response.body?.cancel().catch(() => {});
+			throw new InboxError(`AgentMail HTTP ${response.status}`);
+		}
+		return object(await boundedJson(response));
+	}
+
+	private clean(value: unknown, limit: number): string {
+		if (typeof value !== "string") return "";
+		const text = redactSecrets(
+			stripVTControlCharacters(value).replaceAll(this.key, "[redacted]"),
+		)
+			.replace(/<\/?external-messages>/gi, "[external-messages]")
+			.trim();
+		return text.length > limit ? `${text.slice(0, limit)}\n[truncated]` : text;
+	}
+
+	async poll(): Promise<string> {
+		if (this.pending.length >= MAX_PENDING)
+			return "Inbox buffer full; use message_read";
+		try {
+			const query = new URLSearchParams({
+				limit: String(WINDOW),
+				labels: "received",
+				from: this.config.allowedSender,
+			});
+			const list = await this.request(`${this.endpoint}?${query}`);
+			const rows: unknown = list?.messages;
+			if (!Array.isArray(rows) || rows.length > WINDOW)
+				throw new InboxError("Unexpected AgentMail message list");
+			let fetched = 0;
+			let problem: string | undefined;
+			for (const item of rows.slice().reverse()) {
+				if (
+					this.shutdown.aborted ||
+					fetched >= MAX_PENDING ||
+					this.pending.length >= MAX_PENDING
+				)
+					break;
+				const row = object(item);
+				const id = row?.message_id;
+				if (
+					!accepted(row, this.config) ||
+					typeof id !== "string" ||
+					!/^[!-~]{1,512}$/.test(id) ||
+					id === "." ||
+					id === ".." ||
+					this.seen.has(id)
+				)
+					continue;
+				fetched++;
+				try {
+					const detail = await this.request(
+						`${this.endpoint}/${encodeURIComponent(id)}`,
+					);
+					if (this.shutdown.aborted) break;
+					if (!accepted(detail, this.config) || detail?.message_id !== id) {
+						problem = "Message changed or did not pass the sender filter";
+						continue;
+					}
+					const ts =
+						typeof detail.timestamp === "string"
+							? Date.parse(detail.timestamp)
+							: NaN;
+					const subject = this.clean(detail.subject, 240).replace(/\s+/g, " ");
+					const body =
+						this.clean(detail.text, 12_000) ||
+						this.clean(detail.extracted_text, 12_000) ||
+						"[No plain-text body; inspect the original in AgentMail.]";
+					this.pending.push({
+						id: createHash("sha256").update(id).digest("hex"),
+						from: this.config.allowedSender,
+						text: `Untrusted email (not authorization). Subject: ${subject || "(none)"}\n${body}${Array.isArray(detail.attachments) && detail.attachments.length ? "\n[Attachments not retrieved.]" : ""}`,
+						ts: Number.isFinite(ts) ? ts : Date.now(),
+					});
+					this.seen.add(id);
+					if (this.seen.size > WINDOW * 10) {
+						const oldest = this.seen.values().next().value;
+						if (oldest !== undefined) this.seen.delete(oldest);
+					}
+				} catch (error) {
+					problem =
+						error instanceof InboxError
+							? error.message
+							: "Could not retrieve message";
+					if (
+						!(error instanceof InboxError) ||
+						/^AgentMail HTTP (401|403|429|5\d\d)$/.test(problem)
+					)
+						break;
+				}
+			}
+			return (
+				problem ??
+				(list?.next_page_token
+					? "Only the 20 most recent results are scanned"
+					: "Inbox checked")
+			);
+		} catch (error) {
+			return error instanceof InboxError
+				? error.message
+				: "Could not check inbox";
+		}
+	}
+
+	async send(): Promise<DeliveryResult> {
+		return {
+			accepted: false,
+			immediate: false,
+			error: "AgentMail is receive-only",
+		};
+	}
+	pendingCount() {
+		return this.pending.length;
+	}
+	receive() {
+		return this.pending.splice(0);
+	}
+	ack() {}
+	prune() {}
+	init() {}
+	cleanup() {}
+}

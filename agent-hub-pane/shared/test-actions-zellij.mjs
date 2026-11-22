@@ -49,6 +49,7 @@ for (const key of [
 	"MATRIX_BOT_TOKEN",
 	"MATRIX_BOT_PASSWORD",
 	"MATRIX_RECOVERY_PASSPHRASE",
+	"AGENTMAIL_API_KEY",
 	"PI_PANOPTICON_PARENT_ID",
 	"PI_CODING_AGENT_SESSION_DIR",
 ])
@@ -137,7 +138,7 @@ finally:
 		`#!/usr/bin/python3
 import json,os,sys
 from pathlib import Path
-root=Path(${JSON.stringify(dir)});keys=['MATRIX_ACCESS_TOKEN','MATRIX_BOT_TOKEN','MATRIX_BOT_PASSWORD','MATRIX_RECOVERY_PASSPHRASE','PI_PANOPTICON_PARENT_ID','PI_CODING_AGENT_SESSION_DIR']
+root=Path(${JSON.stringify(dir)});keys=['MATRIX_ACCESS_TOKEN','MATRIX_BOT_TOKEN','MATRIX_BOT_PASSWORD','MATRIX_RECOVERY_PASSPHRASE','AGENTMAIL_API_KEY','PI_PANOPTICON_PARENT_ID','PI_CODING_AGENT_SESSION_DIR']
 name=os.environ.get('PI_PANOPTICON_SPAWN_NAME','')
 (root/'child-observed.json').write_text(json.dumps(dict(name=name,namespace=os.environ.get('PI_PANOPTICON_NAMESPACE'),disabled=os.environ.get('PI_MATRIX_DISABLED'),forbiddenPresent=[key for key in keys if key in os.environ],modelOverride='--model' in sys.argv)))
 os.execv('/usr/bin/python3',['python3',str(root/'agent.py'),name])

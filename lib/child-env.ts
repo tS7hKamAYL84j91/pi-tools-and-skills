@@ -1,5 +1,6 @@
 /**
- * Credential boundary for spawned child processes.
+ * Credential boundary for spawned child processes. AgentMail is also
+ * lead-only; ordinary helpers don't inherit AGENTMAIL_API_KEY.
  *
  * Matrix credentials a child is never handed by default: supporting agents
  * and team-member one-shots are Matrix-suppressed (PI_PANOPTICON_PARENT_ID,
@@ -23,6 +24,7 @@ export const CHILD_CREDENTIAL_ENV_KEYS = [
 	"MATRIX_BOT_PASSWORD",
 	"MATRIX_BOT_TOKEN",
 	"MATRIX_RECOVERY_PASSPHRASE",
+	"AGENTMAIL_API_KEY",
 	"HUB_SIDEBAR_TOKEN",
 	"PI_SUBAGENTS_PARENT_CHANNEL",
 ] as const;

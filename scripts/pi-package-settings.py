@@ -26,6 +26,7 @@ USER_INSTALLABLE_PACKAGES = {
 }
 
 PROJECT_ONLY_PACKAGES = {
+    "pi-agentmail",
     "pi-automations",
     "pi-file-watch",
     "pi-kanban",
@@ -35,6 +36,7 @@ OWNED_EXTENSION_DIRS = [
     "pi-subagents",
     "pi-team-workflows",
     "pi-agent-hub",
+    "pi-agentmail",
     "pi-panopticon",  # Legacy direct registration; cleanup only.
     "pi-teams",
     "council",
