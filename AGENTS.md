@@ -18,10 +18,11 @@ Do not load or manage Kanban from project agents. Gravitas owns the optional
 human-facing oversight view. Do not duplicate project state or transcripts.
 
 Retained extensions include Agent Hub, Subagents, Team Workflows, Goal, Ollama
-Models, Boost, Matrix, File Watch, Automations scheduling, and Gravitas's Kanban
-view. Agent Hub owns peer messaging; Subagents owns local RPC children. The Hub
-sidebar owns independent standing-pane operations shared by keyboard and optional
-MCP; tab capabilities and live enablement require explicit operator provisioning.
+Models, Boost, Matrix, AgentMail, File Watch, Automations scheduling, and
+Gravitas's Kanban view. Agent Hub owns peer messaging; Matrix and AgentMail
+register separate, provisioned human channels. Subagents owns local RPC children.
+The Hub sidebar owns independent standing-pane operations shared by keyboard and
+optional MCP; tab capabilities and live enablement require explicit operator provisioning.
 Standing New may select a specialist profile, explicit model/initial prompt, or
 explicit native-session fork; lineage is not working-tree or process isolation.
 Owned RPC children may use the bounded optional parent ask/notify channel; it

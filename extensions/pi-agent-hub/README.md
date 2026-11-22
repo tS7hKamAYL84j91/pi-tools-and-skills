@@ -21,7 +21,7 @@ rename does not edit live settings.
 
 | Tool | Purpose |
 | --- | --- |
-| `message_read` / `message_send` | Read and send messages across registered channels such as Matrix or agent transport. |
+| `message_read` / `message_send` | Read and send messages across registered channels such as Matrix, AgentMail, and the agent transport. Sending depends on channel configuration. |
 | `agent_send` / `agent_broadcast` | Send direct or broadcast messages to registered peer agents. |
 | `agent_peek` / `agent_status` | Inspect peer activity and health; `agent_status` includes privacy-preserving aggregate counts for actionable states and pending messages. |
 | `get_name` / `set_name` | Read or set this session's display/registry name. |
@@ -73,7 +73,7 @@ Capability file paths under `extensions/pi-agent-hub/{ui,registry,messaging}/` a
 
 ## Module and Cross-Extension Dependencies
 
-- Owns local peer registration and the agent messaging channel; Matrix registers its own channel independently.
+- Owns local peer registration and the agent messaging channel. [Matrix](../pi-matrix/README.md) and [AgentMail](../pi-agentmail/README.md) register separate channels independently.
 - Subagents optionally reads this session's minimal routing identity through `lib/agent-identity.ts`; Agent Hub owns no child processes or RPC worker tools.
 - Before draining/closing peer messaging, Hub emits `pi-agent-hub:before-channel-shutdown` and awaits work synchronously registered via `waitUntil(promise)` (`lib/agent-shutdown.ts`). Subagents uses this optional barrier to finish child shutdown first in either extension load order; Hub also works without any listener.
 - Team workflows are owned by the independently installable `pi-team-workflows` extension; Agent Hub exposes no Team Workflows registration surface.
