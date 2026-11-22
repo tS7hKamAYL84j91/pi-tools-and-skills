@@ -1,6 +1,6 @@
 # pi-agentmail
 
-Receive-only email for a designated Pi session. AgentMail registers a separate
+Two-way email for a designated Pi session. AgentMail registers a separate
 `agentmail` channel with Agent Hub. The existing count-only chat notification
 prompts Gravitas to call `message_read`; the email itself never starts a turn.
 
@@ -14,7 +14,8 @@ add this top-level block:
   "agentmail": {
     "inboxId": "jim-2605@agentmail.to",
     "allowedSender": "jimandsalbrown@gmail.com",
-    "apiKeyEnv": "AGENTMAIL_API_KEY"
+    "apiKeyEnv": "AGENTMAIL_API_KEY",
+    "allowSend": true
   }
 }
 ```
@@ -23,8 +24,9 @@ Have CoAS `make setup` and the launcher provide `AGENTMAIL_API_KEY` to the
 Gravitas root process using the existing provider-key mechanism. The settings
 reference only the variable name. Do not store the value in JSON, pass it as a
 command argument, or export it fleet-wide. Prefer an inbox-scoped key with
-permission to list/get messages and update their labels. Sending permission is
-not needed. The extension does not invoke the keyring or read `.env`.
+permission to list/get messages and update their labels, plus send/reply
+permission when `allowSend` is enabled. Omit `allowSend` to keep the channel
+inbound-only. The extension does not invoke the keyring or read `.env`.
 It is inactive without project settings and in worker or noninteractive sessions.
 
 In the provisioned session, `/agentmail` reports inbox status. A startup check
@@ -40,10 +42,19 @@ removes `unread`). Polling, notices, and shutdown do not mark mail as read.
 If AgentMail does not confirm the change, the tool still returns the email and
 reports the status as unconfirmed; check the source inbox.
 
+## Send and reply
+
+With `allowSend: true`, use `message_send` with `channel: "agentmail"` and a
+plain-text `message`. As with Matrix, the next successful send replies in the
+latest retrieved thread; with no pending reply, it starts a new email. The
+recipient is always `allowedSender`, never a `Reply-To` or address chosen by
+the model. A receipt means AgentMail accepted the submission, not that Gmail
+delivered it. Verify unconfirmed submissions in AgentMail before retrying.
+
 ## What this does NOT do
 
-The extension does not send email, relay it to the fleet, or treat it as
-instructions. Plain text is bounded; HTML and attachments are not rendered
+The extension does not reply automatically, send to arbitrary recipients,
+relay mail to the fleet, or treat it as instructions. HTML and attachments are not rendered
 or fetched separately. Paste specs as plain text if forwarding drops the
 plain-text MIME part.
 

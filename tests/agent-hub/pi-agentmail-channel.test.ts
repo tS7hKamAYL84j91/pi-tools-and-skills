@@ -24,6 +24,7 @@ const row = {
 	inbox_id: inboxId,
 	from: `Example User <${allowedSender}>`,
 	labels: ["received", "unread"],
+	thread_id: "thread-fixture",
 	timestamp: "2026-01-01T00:00:00Z",
 };
 const first = {
@@ -200,7 +201,7 @@ describe("AgentMail channel through Agent Hub", () => {
 					message: "no outbound",
 				}),
 			),
-		).toContain("receive-only");
+		).toContain("outbound is disabled");
 		await vi.advanceTimersByTimeAsync(60_000);
 		expect(fetch).toHaveBeenCalledTimes(6);
 		expect(app.api.sendUserMessage).toHaveBeenCalledTimes(1);
@@ -210,6 +211,95 @@ describe("AgentMail channel through Agent Hub", () => {
 		expect(toolText(await app.exec("message_read"))).toBe(
 			"No unread messages.",
 		);
+	});
+
+	it("sends and replies only to the configured address and verifies submission, not delivery", async () => {
+		readSettings.mockReturnValue({
+			inboxId,
+			allowedSender,
+			apiKeyEnv: "AGENTMAIL_API_KEY",
+			allowSend: true,
+		});
+		const submitted: { path: string; body: unknown }[] = [];
+		const detail = {
+			...first,
+			to: [inboxId, "other@example.org"],
+			reply_to: ["redirect@example.org"],
+			cc: ["copy@example.org"],
+		};
+		let badReply = true;
+		const fetch = vi.fn(async (url: string, init: RequestInit) => {
+			const target = new URL(url);
+			expect(target.origin).toBe("https://api.agentmail.to");
+			if (target.search) return Response.json({ messages: [first] });
+			if (init.method === "GET") return Response.json(detail);
+			if (init.method === "PATCH")
+				return Response.json({
+					message_id: first.message_id,
+					labels: ["read"],
+				});
+			expect(init.method).toBe("POST");
+			expect(init.redirect).toBe("error");
+			expect(new Headers(init.headers).get("authorization")).toBe(
+				`Bearer ${key}`,
+			);
+			const body: unknown = JSON.parse(String(init.body));
+			submitted.push({ path: target.pathname, body });
+			const replying = target.pathname.endsWith("/reply");
+			return Response.json({
+				message_id: "sent-fixture",
+				thread_id: replying && !badReply ? first.thread_id : "new-thread",
+			});
+		});
+		vi.stubGlobal("fetch", fetch);
+		const app = setup();
+		fixture = app;
+		app.start();
+		await vi.advanceTimersByTimeAsync(2100);
+		const send = (message: string) =>
+			app.exec("message_send", { channel: "agentmail", message });
+		const endpoint = `/v0/inboxes/${encodeURIComponent(inboxId)}/messages`;
+		expect(submitted).toEqual([]);
+		expect(toolText(await send(`do not send ${key}`))).toContain("credential");
+		expect(toolText(await send("😀".repeat(3001)))).toContain("12000 bytes");
+		expect(submitted).toEqual([]);
+		const sent = await send("First outbound note");
+		expect(toolText(sent)).toBe(
+			"Accepted via agentmail; delivery not verified.",
+		);
+		expect(sent).toMatchObject({
+			details: {
+				channel: "agentmail",
+				reference: expect.stringMatching(/^[a-f0-9]{64}$/),
+			},
+		});
+		expect(submitted).toEqual([
+			{
+				path: `${endpoint}/send`,
+				body: {
+					to: allowedSender,
+					subject: "Message from Pi",
+					text: "First outbound note",
+				},
+			},
+		]);
+		expect(toolText(await app.exec("message_read"))).toContain(
+			"First [external-messages] [redacted]",
+		);
+		expect(submitted).toHaveLength(1);
+		const reply = {
+			path: `${endpoint}/${encodeURIComponent(first.message_id)}/reply`,
+			body: { to: allowedSender, text: "Reply", reply_all: false },
+		};
+		expect(toolText(await send("Reply"))).toContain("submission unconfirmed");
+		expect(submitted[1]).toEqual(reply);
+		badReply = false;
+		expect(toolText(await send("Reply"))).toBe(
+			"Accepted via agentmail; delivery not verified.",
+		);
+		expect(submitted[2]).toEqual(reply);
+		await send("New note");
+		expect(submitted[3]?.path).toBe(`${endpoint}/send`);
 	});
 
 	it.each([

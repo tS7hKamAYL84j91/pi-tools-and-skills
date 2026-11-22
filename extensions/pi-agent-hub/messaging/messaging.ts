@@ -148,7 +148,7 @@ export function createMessaging(config: MessagingConfig) {
 			name: "message_send",
 			label: "Send Message",
 			description:
-				"Send a message via a named channel (e.g. 'matrix'). " +
+				"Send a message via a named channel (e.g. 'matrix' or 'agentmail'). " +
 				"For agent-to-agent messages, use agent_send instead.",
 			promptSnippet: "Send a message via a named channel",
 			parameters: Type.Object({
@@ -164,7 +164,7 @@ export function createMessaging(config: MessagingConfig) {
 				const stub = { id: "", name: "", pid: 0, cwd: "", model: "", startedAt: 0, heartbeat: 0, status: "running" as const };
 				const d = await transport.send(stub, getSelfName(registry), params.message);
 				if (!d.accepted) return fail(`Send failed: ${d.error}`);
-				return ok(`Sent via ${params.channel}.`, { channel: params.channel, reference: d.reference });
+				return ok(d.immediate ? `Sent via ${params.channel}.` : `Accepted via ${params.channel}; delivery not verified.`, { channel: params.channel, reference: d.reference });
 			},
 		});
 

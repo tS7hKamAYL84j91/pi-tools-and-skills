@@ -1,7 +1,7 @@
 {
 	"name": "@solo-visual/pi-agentmail",
 	"version": "1.2.0",
-	"description": "Inbound AgentMail transport with read acknowledgement for Pi Agent Hub",
+	"description": "AgentMail transport for Pi Agent Hub with opt-in outbound",
 	"license": "MIT",
 	"pi": {
 		"extensions": [

@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { stripVTControlCharacters } from "node:util";
+import type { AgentRecord } from "../../lib/agent-registry.js";
 import type {
 	DeliveryResult,
 	InboundMessage,
@@ -11,12 +12,28 @@ const API = "https://api.agentmail.to/v0/inboxes/";
 const WINDOW = 20;
 const MAX_PENDING = 5;
 const MAX_JSON_BYTES = 512 * 1024;
+const MAX_OUTBOUND_BYTES = 12_000;
 const EXCLUDED = ["spam", "blocked", "unauthenticated", "trash"];
 const ADDRESS = /^[a-z0-9_+.%-]+@[a-z0-9.-]+\.[a-z]{2,}$/i;
 
 interface Config {
 	inboxId: string;
 	allowedSender: string;
+	allowSend: boolean;
+}
+
+interface RemoteMessage {
+	id: string;
+	threadId?: string;
+}
+
+function validId(value: unknown): value is string {
+	return (
+		typeof value === "string" &&
+		/^[!-~]{1,512}$/.test(value) &&
+		value !== "." &&
+		value !== ".."
+	);
 }
 
 function object(value: unknown): Record<string, unknown> | undefined {
@@ -30,7 +47,11 @@ export function parseConfig(value: unknown): Config | undefined {
 	if (
 		!config ||
 		config.apiKeyEnv !== "AGENTMAIL_API_KEY" ||
-		Object.keys(config).length !== 3
+		Object.keys(config).some(
+			(key) =>
+				!["apiKeyEnv", "inboxId", "allowedSender", "allowSend"].includes(key),
+		) ||
+		(config.allowSend !== undefined && typeof config.allowSend !== "boolean")
 	)
 		return;
 	const { inboxId, allowedSender } = config;
@@ -43,7 +64,11 @@ export function parseConfig(value: unknown): Config | undefined {
 		!ADDRESS.test(allowedSender)
 	)
 		return;
-	return { inboxId, allowedSender: allowedSender.toLowerCase() };
+	return {
+		inboxId,
+		allowedSender: allowedSender.toLowerCase(),
+		allowSend: config.allowSend === true,
+	};
 }
 
 function accepted(
@@ -96,7 +121,9 @@ async function boundedJson(response: Response): Promise<unknown> {
 export class AgentMailInbox implements MessageTransport {
 	readonly skipDuringShutdown = true;
 	private pending: InboundMessage[] = [];
-	private remoteIds = new Map<string, string>();
+	private remoteMessages = new Map<string, RemoteMessage>();
+	private replyTo?: RemoteMessage;
+	private sending = false;
 	private seen = new Set<string>();
 	private lastAttemptedId?: string;
 	private endpoint: string;
@@ -109,17 +136,20 @@ export class AgentMailInbox implements MessageTransport {
 		this.endpoint = `${API}${encodeURIComponent(config.inboxId)}/messages`;
 	}
 
-	private async request(url: string, body?: string) {
+	private async request(
+		url: string,
+		mutation?: { method: "PATCH" | "POST"; body: object },
+	) {
 		const signal = AbortSignal.any([this.shutdown, AbortSignal.timeout(8_000)]);
 		const response = await fetch(url, {
-			method: body === undefined ? "GET" : "PATCH",
+			method: mutation?.method ?? "GET",
 			redirect: "error",
 			signal,
-			body,
+			body: mutation && JSON.stringify(mutation.body),
 			headers: {
 				authorization: `Bearer ${this.key}`,
 				accept: "application/json",
-				...(body === undefined ? {} : { "content-type": "application/json" }),
+				...(mutation ? { "content-type": "application/json" } : {}),
 			},
 		});
 		if (!response.ok) {
@@ -175,14 +205,7 @@ export class AgentMailInbox implements MessageTransport {
 				)
 					break;
 				const id = row?.message_id;
-				if (
-					!accepted(row, this.config) ||
-					typeof id !== "string" ||
-					!/^[!-~]{1,512}$/.test(id) ||
-					id === "." ||
-					id === ".." ||
-					this.seen.has(id)
-				)
+				if (!accepted(row, this.config) || !validId(id) || this.seen.has(id))
 					continue;
 				fetched++;
 				this.lastAttemptedId = id;
@@ -205,7 +228,10 @@ export class AgentMailInbox implements MessageTransport {
 						this.clean(detail.extracted_text, 12_000) ||
 						"[No plain-text body; inspect the original in AgentMail.]";
 					const localId = createHash("sha256").update(id).digest("hex");
-					this.remoteIds.set(localId, id);
+					this.remoteMessages.set(localId, {
+						id,
+						threadId: validId(detail.thread_id) ? detail.thread_id : undefined,
+					});
 					this.pending.push({
 						id: localId,
 						from: this.config.allowedSender,
@@ -242,26 +268,99 @@ export class AgentMailInbox implements MessageTransport {
 		}
 	}
 
-	async send(): Promise<DeliveryResult> {
-		return {
+	async send(
+		_peer: AgentRecord,
+		_from: string,
+		message: string,
+	): Promise<DeliveryResult> {
+		const fail = (error: string): DeliveryResult => ({
 			accepted: false,
 			immediate: false,
-			error: "AgentMail is receive-only",
-		};
+			error,
+		});
+		if (!this.config.allowSend) return fail("AgentMail outbound is disabled");
+		if (this.shutdown.aborted || this.sending)
+			return fail("AgentMail is unavailable for sending right now");
+		const text = message.trim();
+		if (!text || Buffer.byteLength(text) > MAX_OUTBOUND_BYTES)
+			return fail("AgentMail requires 1–12000 bytes of plain text");
+		const noControls = stripVTControlCharacters(text);
+		if (
+			text.includes(this.key) ||
+			noControls.includes(this.key) ||
+			redactSecrets(noControls) !== noControls
+		) {
+			return fail("AgentMail refused a message containing a credential");
+		}
+		const replyTo = this.replyTo;
+		if (replyTo && !replyTo.threadId)
+			return fail("AgentMail cannot verify the thread for this reply");
+		const to = this.config.allowedSender;
+		this.sending = true;
+		try {
+			const receipt = await this.request(
+				replyTo
+					? `${this.endpoint}/${encodeURIComponent(replyTo.id)}/reply`
+					: `${this.endpoint}/send`,
+				{
+					method: "POST",
+					body: replyTo
+						? { to, text, reply_all: false }
+						: { to, text, subject: "Message from Pi" },
+				},
+			);
+			if (
+				!validId(receipt?.message_id) ||
+				!validId(receipt?.thread_id) ||
+				(receipt.inbox_id !== undefined &&
+					receipt.inbox_id !== this.config.inboxId) ||
+				(replyTo &&
+					(receipt.thread_id !== replyTo.threadId ||
+						receipt.message_id === replyTo.id))
+			) {
+				return fail(
+					"AgentMail submission unconfirmed; check the source inbox before retrying",
+				);
+			}
+			if (this.replyTo === replyTo) this.replyTo = undefined;
+			return {
+				accepted: true,
+				immediate: false,
+				reference: createHash("sha256")
+					.update(receipt.message_id)
+					.digest("hex"),
+			};
+		} catch (error) {
+			const detail = error instanceof InboxError ? ` (${error.message})` : "";
+			return fail(
+				`AgentMail submission unconfirmed${detail}; check the source inbox before retrying`,
+			);
+		} finally {
+			this.sending = false;
+		}
 	}
 	pendingCount() {
 		return this.pending.length;
 	}
 	receive() {
-		return this.pending.splice(0);
+		const messages = this.pending.splice(0);
+		if (this.config.allowSend && messages.length > 0) {
+			const newest = messages.reduce((a, b) => (a.ts > b.ts ? a : b));
+			this.replyTo = this.remoteMessages.get(newest.id);
+		}
+		return messages;
 	}
 	async ack(_agentId: string, messageId: string): Promise<void> {
-		const id = this.remoteIds.get(messageId);
-		if (!id) throw new InboxError("No AgentMail message to acknowledge");
-		this.remoteIds.delete(messageId);
+		const remote = this.remoteMessages.get(messageId);
+		if (!remote) throw new InboxError("No AgentMail message to acknowledge");
+		this.remoteMessages.delete(messageId);
+		const { id } = remote;
 		const receipt = await this.request(
 			`${this.endpoint}/${encodeURIComponent(id)}`,
-			JSON.stringify({ add_labels: ["read"], remove_labels: ["unread"] }),
+			{
+				method: "PATCH",
+				body: { add_labels: ["read"], remove_labels: ["unread"] },
+			},
 		);
 		const labels: unknown = receipt?.labels;
 		// AgentMail documents message_id and labels, but not inbox_id, on PATCH.
