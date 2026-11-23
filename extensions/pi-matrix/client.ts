@@ -141,20 +141,16 @@ export class MatrixBridgeClient {
 		if (event.membership !== "invite") return;
 		const roomId = event.roomId;
 		const sender = event.sender;
+		const bound = configuredRooms(this.config).length > 0;
 
 		// One Matrix account can back several room-bound agents, and this client's
 		// leave/join are ACCOUNT-GLOBAL. A foreign invite belongs to another
 		// agent's conversation: ignore it entirely — never join it, and never
 		// leave/decline it, which would withdraw the invite or kick the owning
 		// agent out of the room it is accepting.
-		if (configuredRooms(this.config).length > 0 && !isConfiguredRoom(this.config, roomId)) {
-			return;
-		}
+		if (bound && !isConfiguredRoom(this.config, roomId)) return;
 
-		if (configuredRooms(this.config).length > 0) {
-			// Own room only; still require a trusted inviter. Ignoring (rather than
-			// leaving) an untrusted invite cannot disturb shared account state.
-			if (!isTrustedMatrixSender(this.config, sender)) return;
+		if (isTrustedMatrixSender(this.config, sender)) {
 			this.notifyFn?.(`joining invite from ${sender ?? "unknown sender"} (room ${roomId})`, "info");
 			try {
 				await this.adapter.joinRoom(roomId);
@@ -163,18 +159,9 @@ export class MatrixBridgeClient {
 			}
 			return;
 		}
-
-		// Unbound bootstrap (one client for the account, e.g. Lumen): accept a
-		// trusted DM/room invite, decline an untrusted one.
-		if (isTrustedMatrixSender(this.config, sender)) {
-			this.notifyFn?.(`joining invite from ${sender ?? "unknown sender"} (room ${roomId})`, "info");
-			try {
-				await this.adapter.joinRoom(roomId);
-			} catch {
-				/* non-fatal */
-			}
-			return;
-		}
+		// Only the unbound bootstrap client declines untrusted invites. Bound
+		// clients must not disturb the shared account's membership.
+		if (bound) return;
 		try {
 			await this.adapter.leaveRoom(roomId);
 		} catch {
