@@ -11,12 +11,12 @@ No registry publish, no NPM token, no trusted-publisher setup.
 - [ ] `npm run build:fleet-mcp`
 - [ ] `make secret-scan`
 
-## 2. Individual install (git)
+## 2. Verify install paths
 
-- [ ] Umbrella: `pi install <absolute path>` or `pi install git:github.com/tS7hKamAYL84j91/pi-tools-and-skills`.
-- [ ] Single extension: `make setup-package PACKAGE=<name>`, or `pi install <extensions/pi-name>`.
-- [ ] The chosen package loads and its tools/commands register.
-- [ ] No live configuration, model defaults, schedules or residency changed.
+- [x] Offline local-path installs: lockfile Pi installs the umbrella and standalone Goal, then RPC confirms representative command registrations in isolated settings (`tests/shared/package-imports.test.ts`).
+- [ ] Remote umbrella: verify `pi install git:github.com/tS7hKamAYL84j91/pi-tools-and-skills` and confirm command registration in isolated settings.
+
+Leave live configuration, model defaults, schedules and residency unchanged.
 
 ## 3. Cut a release
 

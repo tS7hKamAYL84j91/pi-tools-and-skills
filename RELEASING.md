@@ -7,15 +7,16 @@ One distribution path: **Git**. Nothing is published to a registry.
 - Umbrella: install the whole checkout — all extensions, skills and prompts.
 - Individual: install one `extensions/pi-<name>` package without the umbrella.
 
-Each extension keeps its own `package.json` and `pi.extensions` entry, so a single
-extension can be installed by path or `git:` ref. Shared `lib/` code stays in the
-checkout; there is no vendor-at-pack staging and no per-package registry copy.
+A `git:` ref installs the umbrella, not a subdirectory. To install from a local
+path, clone the full repository at the desired ref and run `npm ci` at its root.
+Individual extensions still use shared `lib/` code from the checkout.
 
 ```sh
+# umbrella (choose one)
 pi install /absolute/path/to/pi-tools-and-skills
 pi install git:github.com/tS7hKamAYL84j91/pi-tools-and-skills
 
-# one extension only
+# one extension only (choose one)
 make setup-package PACKAGE=pi-goal
 pi install /absolute/path/to/pi-tools-and-skills/extensions/pi-goal
 ```
@@ -31,6 +32,10 @@ together before tagging.
 2. Update `CHANGELOG.md` with the release date and any migration notes.
 3. Bump `version` in the root and all `extensions/*/package.json`.
 4. Optional: run the manual Matrix homeserver smoke test if Matrix changed.
+
+`npm test` uses the lockfile Pi to install the local umbrella and standalone
+`pi-goal`, then checks representative command registrations in isolated offline
+sessions. This does not verify a remote `git:` install.
 
 ## Tag the release
 
