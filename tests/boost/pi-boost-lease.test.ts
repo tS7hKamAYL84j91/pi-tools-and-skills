@@ -1,8 +1,9 @@
 /** KISS boost lease tests: exercise the production extension via fake API/context. */
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createBoostExtension } from "../../extensions/pi-boost/index.js";
 import {
 	BOOST_LEASE_TTL_MS,
@@ -66,7 +67,15 @@ function createProblemContext() {
 function createFakePi() {
 	const handlers = new Map<string, Handler>();
 	let command: CommandHandler | undefined;
-	const setModel = vi.fn(async () => true);
+	type ThinkingLevel = ReturnType<ExtensionAPI["getThinkingLevel"]>;
+	let thinking: ThinkingLevel = "medium";
+	// The host applies the model's thinking default on every model switch.
+	const setModel = vi.fn(async (_model: unknown) => {
+		thinking = "low";
+		return true;
+	});
+	const getThinkingLevel = vi.fn(() => thinking);
+	const setThinkingLevel = vi.fn((level: ThinkingLevel) => { thinking = level; });
 	const sendUserMessage = vi.fn();
 	const pi = {
 		on: (event: string, handler: Handler) => {
@@ -76,11 +85,15 @@ function createFakePi() {
 			command = cmd.handler;
 		},
 		setModel,
+		getThinkingLevel,
+		setThinkingLevel,
 		sendUserMessage,
 	};
 	return {
 		pi: pi as unknown as Parameters<ReturnType<typeof createBoostExtension>>[0],
 		setModel,
+		getThinkingLevel,
+		setThinkingLevel,
 		sendUserMessage,
 		settled: () => {
 			const handler = handlers.get("agent_settled");
@@ -99,10 +112,27 @@ function createFakePi() {
 	};
 }
 
-beforeAll(() => {
-	// Isolate settings reads/writes from the real home directory.
-	process.env.HOME = mkdtempSync(join(tmpdir(), "pi-boost-test-"));
+let home: string;
+beforeEach(() => {
+	home = mkdtempSync(join(tmpdir(), "pi-boost-test-"));
+	vi.stubEnv("HOME", home);
 });
+afterEach(() => {
+	vi.unstubAllEnvs();
+	rmSync(home, { recursive: true, force: true });
+});
+
+function configureThinking(thinkingLevel: unknown) {
+	const dir = join(homedir(), ".pi", "agent");
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(join(dir, "settings.json"), JSON.stringify({ boost: { thinkingLevel } }));
+}
+
+function deferred<T>() {
+	let resolve!: (value: T) => void;
+	const promise = new Promise<T>((done) => { resolve = done; });
+	return { promise, resolve };
+}
 
 async function lastStatus(ctx: unknown): Promise<string> {
 	const calls = (ctx as { ui: { setStatus: NotifyMock } }).ui.setStatus.mock
@@ -566,6 +596,162 @@ describe("boost in-session model lease", () => {
 		await command()("run", ctx);
 		expect(setModel).toHaveBeenLastCalledWith(BASELINE);
 		expect(await lastStatus(ctx)).toContain("3 left");
+	});
+});
+
+describe("opt-in boost thinking", () => {
+	it.each([undefined, "highest"])("leaves Pi's model thinking defaults alone for %s", async (level) => {
+		configureThinking(level);
+		const fake = createFakePi();
+		const ctx = createFakeContext();
+		createBoostExtension()(fake.pi);
+		await fake.command()("run", ctx);
+		await fake.settled()({}, ctx);
+		expect(fake.sendUserMessage).toHaveBeenCalledOnce();
+		expect(fake.getThinkingLevel).not.toHaveBeenCalled();
+		expect(fake.setThinkingLevel).not.toHaveBeenCalled();
+	});
+
+	it("surfaces a thrown model switch to Pi when no thinking override is configured", async () => {
+		const fake = createFakePi();
+		createBoostExtension()(fake.pi);
+		fake.setModel.mockRejectedValueOnce(new Error("switch failed"));
+		await expect(fake.command()("run", createFakeContext())).rejects.toThrow("switch failed");
+		expect(fake.getThinkingLevel).not.toHaveBeenCalled();
+		expect(fake.setThinkingLevel).not.toHaveBeenCalled();
+		expect(fake.sendUserMessage).not.toHaveBeenCalled();
+	});
+
+	it.each([["settled", "medium"], ["shutdown", "off"], ["dispatch failure", "xhigh"]] as const)("restores the exact pre-switch level on %s", async (exit, prior) => {
+		configureThinking("high");
+		const fake = createFakePi();
+		fake.setThinkingLevel(prior);
+		const ctx = createFakeContext();
+		createBoostExtension()(fake.pi);
+		const atDispatch = vi.fn(() => fake.getThinkingLevel());
+		fake.sendUserMessage.mockImplementation(() => {
+			atDispatch();
+			if (exit === "dispatch failure") throw new Error("send failed");
+		});
+		await fake.command()("run", ctx);
+		expect(atDispatch).toHaveReturnedWith("high");
+		if (exit === "dispatch failure") expect(await lastStatus(ctx)).toContain("3 left");
+		else {
+			expect(fake.getThinkingLevel()).toBe("high");
+			await fake[exit]()({}, ctx);
+		}
+		expect(fake.setModel.mock.calls).toEqual([[BOOST_MODEL], [BASELINE]]);
+		expect(fake.getThinkingLevel()).toBe(prior);
+	});
+
+	it.each(["settled", "shutdown"] as const)("handles %s while the boost model switch is pending", async (event) => {
+		configureThinking("high");
+		const fake = createFakePi();
+		const ctx = createFakeContext();
+		const switching = deferred<void>();
+		const finishSwitch = deferred<boolean>();
+		fake.setModel.mockImplementationOnce(() => {
+			switching.resolve();
+			return finishSwitch.promise;
+		});
+		createBoostExtension()(fake.pi);
+		const command = fake.command()("run", ctx);
+		await switching.promise;
+		const lifecycle = fake[event]()({}, ctx);
+		if (event === "settled") await lifecycle;
+		expect(fake.setModel.mock.calls).toEqual([[BOOST_MODEL]]);
+		finishSwitch.resolve(true);
+		await Promise.all([command, lifecycle]);
+
+		if (event === "settled") {
+			expect(fake.sendUserMessage).toHaveBeenCalledOnce();
+			expect(fake.getThinkingLevel()).toBe("high");
+			await fake.settled()({}, ctx);
+		} else {
+			expect(fake.sendUserMessage).not.toHaveBeenCalled();
+		}
+		expect(fake.setModel.mock.calls).toEqual([[BOOST_MODEL], [BASELINE]]);
+		expect(fake.getThinkingLevel()).toBe("medium");
+	});
+
+	it("does not switch models a second time when shutdown overlaps restoration", async () => {
+		configureThinking("high");
+		const fake = createFakePi();
+		const ctx = createFakeContext();
+		createBoostExtension()(fake.pi);
+		await fake.command()("run", ctx);
+		const finishRestore = deferred<boolean>();
+		fake.setModel.mockReturnValueOnce(finishRestore.promise);
+		const settled = fake.settled()({}, ctx);
+		const shutdown = fake.shutdown()({}, ctx);
+		finishRestore.resolve(true);
+		await Promise.all([settled, shutdown]);
+		expect(fake.setModel.mock.calls).toEqual([[BOOST_MODEL], [BASELINE]]);
+		expect(fake.getThinkingLevel()).toBe("medium");
+	});
+
+	it.each(["model", "thinking"] as const)("retains the snapshot for reset after %s restoration fails", async (failure) => {
+		configureThinking("high");
+		const fake = createFakePi();
+		const ctx = createFakeContext();
+		createBoostExtension()(fake.pi);
+		await fake.command()("run", ctx);
+		if (failure === "model") fake.setModel.mockResolvedValueOnce(false);
+		else fake.setThinkingLevel.mockImplementationOnce(() => {});
+		await fake.settled()({}, ctx);
+		expect(await lastStatus(ctx)).toContain("blocked");
+		await fake.command()("run again", ctx);
+		expect(fake.sendUserMessage).toHaveBeenCalledOnce();
+		configureThinking(undefined);
+		await fake.command()("reset", ctx);
+		expect(fake.setModel).toHaveBeenLastCalledWith(BASELINE);
+		expect(fake.getThinkingLevel()).toBe("medium");
+		expect(await lastStatus(ctx)).toContain("off · 3 left");
+	});
+
+	it("does not dispatch or spend a yield if Pi clamps the configured level", async () => {
+		configureThinking("high");
+		const fake = createFakePi();
+		const ctx = createFakeContext();
+		createBoostExtension()(fake.pi);
+		fake.setThinkingLevel.mockImplementationOnce(() => {});
+		await fake.command()("run", ctx);
+		expect(lastNotify(ctx)).toContain("does not support thinking level high");
+		expect(fake.sendUserMessage).not.toHaveBeenCalled();
+		expect(fake.setModel).toHaveBeenLastCalledWith(BASELINE);
+		expect(fake.getThinkingLevel()).toBe("medium");
+		expect(await lastStatus(ctx)).toContain("off · 3 left");
+	});
+
+	it("honors off and refuses to start without a baseline model to restore", async () => {
+		configureThinking("off");
+		const fake = createFakePi();
+		createBoostExtension()(fake.pi);
+		const noBaseline = createFakeContext({ model: undefined });
+		await fake.command()("run", noBaseline);
+		expect(lastNotify(noBaseline)).toContain("select a baseline model");
+		expect(fake.setModel).not.toHaveBeenCalled();
+		expect(fake.sendUserMessage).not.toHaveBeenCalled();
+
+		const ctx = createFakeContext();
+		await fake.command()("run", ctx);
+		expect(fake.getThinkingLevel()).toBe("off");
+		await fake.settled()({}, ctx);
+		expect(fake.getThinkingLevel()).toBe("medium");
+	});
+
+	it("leaves the exact baseline untouched when boost auth is rejected", async () => {
+		configureThinking("high");
+		const fake = createFakePi();
+		const ctx = createFakeContext();
+		createBoostExtension()(fake.pi);
+		fake.setModel.mockResolvedValueOnce(false);
+		await fake.command()("run", ctx);
+		await fake.settled()({}, ctx);
+		expect(fake.setModel.mock.calls).toEqual([[BOOST_MODEL]]);
+		expect(fake.setThinkingLevel).not.toHaveBeenCalled();
+		expect(fake.getThinkingLevel()).toBe("medium");
+		expect(fake.sendUserMessage).not.toHaveBeenCalled();
 	});
 });
 

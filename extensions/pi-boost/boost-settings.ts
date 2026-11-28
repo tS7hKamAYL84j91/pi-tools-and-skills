@@ -3,7 +3,12 @@
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { writeFileAtomic } from "../../lib/file-persistence.js";
+
+const THINKING_LEVELS: readonly ReturnType<ExtensionAPI["getThinkingLevel"]>[] = [
+	"off", "minimal", "low", "medium", "high", "xhigh", "max",
+];
 
 /** Boost model ids look like provider/id (ADR-056: registry shapes, no provider literals). */
 const BOOST_MODEL_ID_PATTERN = /^[\w.-]+\/\S+$/;
@@ -47,6 +52,12 @@ export async function resolveBoostModel(): Promise<string | undefined> {
 	return typeof model === "string" && BOOST_MODEL_ID_PATTERN.test(model)
 		? model
 		: undefined;
+}
+
+/** Optional per-boost override; missing or invalid values leave Pi's thinking behavior alone. */
+export async function resolveBoostThinkingLevel() {
+	const level = boostBlock(await readSettings()).thinkingLevel;
+	return THINKING_LEVELS.find((candidate) => candidate === level);
 }
 
 /** Yield budget per lease; explicit prompts renew it (hard cap 3). */

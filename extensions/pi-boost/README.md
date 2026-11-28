@@ -27,6 +27,19 @@ when it is `plan` or `challenge`:
 - `/boost reset` — reset the yield count; also retries baseline restoration if a restore failed.
 - `/boost clear` — clear the configured boost model (back to auto).
 
+## Optional thinking override
+
+Set `"thinkingLevel": "high"` inside the `boost` block in
+`~/.pi/agent/settings.json`. Accepted values: `off`, `minimal`, `low`, `medium`,
+`high`, `xhigh`, `max`. Omit it to keep Pi's normal model-switch behavior; invalid
+values are ignored. Boost applies the override after switching models and does
+not send the prompt if the selected model cannot use that level.
+
+With the override enabled, Boost restores the exact prior session thinking
+level after restoring the original model, including on dispatch failure or
+shutdown. If restoration fails, `/boost reset` retries it. Pi's configured
+defaults are not changed.
+
 ## Lease behavior
 
 - An accepted `/boost <prompt>` starts a fresh lease and yield budget, even before expiry or after exhaustion. This also applies to `/boost plan <prompt>` and `/boost challenge <prompt>`; the new prompt consumes the first yield. Failed dispatch restores the previous timer and yield count; unavailable/unauthenticated models do not reset an unexpired lease.
