@@ -7,8 +7,9 @@ No registry publish, no NPM token, no trusted-publisher setup.
 
 ## 1. Verify
 
-- [ ] `npm ci && npm run check && npm test`
-- [ ] `npm run build:fleet-mcp`
+- [ ] Fresh `npm ci` (the checks below used the existing dependencies).
+- [x] `npm run check` and `npm test -- --maxWorkers=1 --no-file-parallelism` (240 files, 2,176 tests).
+- [x] `npm run build:fleet-mcp` (isolated output directory).
 - [ ] `make secret-scan`
 
 ## 2. Verify install paths
@@ -35,7 +36,6 @@ git push origin "v$VERSION"
 
 ## 4. Repository state
 
-- [ ] Commit the decision-log cleanup and the Git-only distribution change.
 - [ ] Resume the paused Goal only when ready; its configured completion hook must run.
 
 ## Reference

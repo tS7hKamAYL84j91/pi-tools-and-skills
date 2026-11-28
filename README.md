@@ -16,13 +16,21 @@ npm ci
 make setup
 ```
 
-- `make setup` — enable this repo (Agent Hub, Subagents, Goal, skills, and prompts) in your user Pi settings (`~/.pi/agent/settings.json`).
+- `make setup` — enable Agent Hub, Subagents, Goal, skills, and prompts in your user Pi settings (`~/.pi/agent/settings.json`). Other extensions are not enabled by this command.
 - `make setup PROJECT=<dir>` — enable it for a single project (`<dir>/.pi/settings.json`).
 - `make setup-package PACKAGE=<name>` — enable one extension in your user Pi settings.
 - `make setup-clean` — remove the user or `PROJECT=<dir>` entry from Pi settings.
 - `make help` — list all commands.
 
-You can also install directly with `pi install <path-or-git-url>`.
+To load all extensions instead, use `pi install /absolute/path/to/pi-tools-and-skills`
+(with `npm ci` already run in that checkout), or use the `git:` umbrella source
+in [RELEASING.md](RELEASING.md). If switching from `make setup` to a full install
+of the same checkout, first remove the existing entry with `pi remove <path>`:
+installing over it preserves the extension filter. Use `--local` for both
+commands if the entry is project-scoped.
+
+To load a single extension, install its local `extensions/pi-<name>` directory
+from the same checkout.
 
 ## Packages
 
