@@ -15,6 +15,9 @@ const nativeRecord = z.object({
 	startedAt: z.number().finite(), heartbeat: z.number().finite(),
 	status: z.enum(["running", "waiting", "done", "blocked", "stalled", "terminated", "unknown"]),
 	sessionFile: z.string().optional(),
+	declared_name: z.string().optional(), namespace: z.string().optional(),
+	namespace_source: z.literal("env").optional(),
+	zellij: z.object({ sessionName: z.string().min(1).max(128), paneId: z.number().int().nonnegative() }).optional(),
 	parentId: idSchema.optional(), visibility: z.enum(["global", "scoped"]).optional(),
 });
 
@@ -38,10 +41,7 @@ async function readNativeRecord(file: string): Promise<AgentRecord | undefined> 
 	}
 }
 
-/** Missing grant means no native access; invalid/stale grants fail closed. */
-export async function visibleNativePeers(referenceId: string | undefined, session?: NativeSessionBinding): Promise<AgentRecord[]> {
-	if (referenceId && session) throw new Error("Ambiguous native visibility configuration");
-	if (!referenceId && !session) return [];
+async function readNativeRecords(): Promise<AgentRecord[]> {
 	if (!auditPrivateDirectory(REGISTRY_DIR).ok) throw new Error("Native registry unavailable");
 	const files = (await readdir(REGISTRY_DIR)).filter((file) => /^[A-Za-z0-9][A-Za-z0-9._-]*\.json$/.test(file));
 	const records: AgentRecord[] = [];
@@ -49,6 +49,25 @@ export async function visibleNativePeers(referenceId: string | undefined, sessio
 		const record = await readNativeRecord(file);
 		if (record) records.push(record);
 	}
+	return records;
+}
+
+/** An explicit workspace route is independent of any online Pi lead. */
+export async function workspaceNativePeers(cwd: string, scope: string): Promise<AgentRecord[]> {
+	const records = await readNativeRecords();
+	const now = Date.now();
+	return records.filter((record) => record.cwd === cwd && !record.parentId && record.visibility === "global" && record.zellij &&
+		record.status !== "terminated" && record.status !== "done" && now >= record.heartbeat && now - record.heartbeat <= STALE_MS &&
+		(record.namespace !== undefined
+			? record.namespace === scope && record.namespace_source === "env"
+			: record.declared_name?.toLowerCase() === scope));
+}
+
+/** Missing grant means no native access; invalid/stale grants fail closed. */
+export async function visibleNativePeers(referenceId: string | undefined, session?: NativeSessionBinding): Promise<AgentRecord[]> {
+	if (referenceId && session) throw new Error("Ambiguous native visibility configuration");
+	if (!referenceId && !session) return [];
+	const records = await readNativeRecords();
 	// Match identity before checking authority/freshness: duplicates fail closed,
 	// including stale records left during reload. Never choose by display name.
 	const candidates = records.filter((record) => session

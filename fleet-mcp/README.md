@@ -30,7 +30,8 @@ The build emits uniform ESM into ignored `dist/`; the runtime entrypoint is `dis
 | `principal` | no | Fixed stdio/legacy HTTP identity (`local-stdio` by default) |
 | `httpPrincipals` | mapped HTTP | Nonempty array of `{principal, bearerToken}`; up to 100 unique principals and credentials; mutually exclusive with `bearerToken` |
 | `nativeAgentId` | no | Real, live native reference ID granting its existing Agent Hub visibility; mutually exclusive with `nativeSession` |
-| `nativeSession` | no | Operator-approved `{pid, sessionFile, cwd, visibility: "global"}` binding; absolute paths, positive PID, global root only. Neither binding means external-only. An unresolvable binding denies native access and is reported as `native: "unavailable"`; it does not fail the external service |
+| `nativeSession` | no | Operator-approved `{pid, sessionFile, cwd, visibility: "global"}` binding; absolute paths, positive PID, global root only. An unresolvable binding denies native access and is reported as `native: "unavailable"`; it does not fail the external service |
+| `nativeWorkspaceScope` | no | Stdio-only operator grant for one lowercase namespace in the exact configured `workspaceRoot`. Cannot be combined with either native reference binding. With no native option, the gateway is external-only |
 | `limits.pageSize` | no | Default 20, maximum 100 |
 | `limits.maxTextBytes` | no | Default 32768 UTF-8 bytes |
 | `limits.maxAckIds` | no | Default and maximum 100 |
@@ -74,6 +75,17 @@ this does not grant automatic authority to a new process or a same-name agent.
 Registry records remain trusted same-user local metadata, not cryptographically
 authenticated identities.
 
+An operator-provisioned stdio process can use `nativeWorkspaceScope` when no Pi
+lead exists to reference. The operator's grant can discover and send to fresh,
+parentless Pi records with explicit global visibility and a published pane hint
+in that exact workspace. The namespace must match the launch metadata (or the
+root's declared lead label). A namespace claim alone grants nothing; Fleet does
+not verify the pane hint against Zellij or use it for focus or close. Private
+RPC children, display-name-only matches, and other workspaces or namespaces are
+excluded. This setting grants routing, not a declared lead name, mailbox
+ownership, or global native visibility. It is never accepted from tool arguments
+or enabled for HTTP.
+
 Native recipients must already have a Maildir inbox. Configure opted-in native Pi sessions with `PI_PANOPTICON_EXTERNAL_WORKSPACE_ROOT` matching Fleet's host `workspaceRoot` and `PI_PANOPTICON_EXTERNAL_MAILBOX_ROOT` matching `mailboxRoot` (legacy `PI_PANOPTICON_*` names are retained). Agent Hub refreshes that validated source before peer tools resolve names, so registration/removal is visible without restarting sessions. Defaults retain the native session's workspace and standard persistent mailbox root. These settings require operator approval; Fleet never changes them.
 
 A configured native grant that cannot be resolved (stale PID, replaced process,
@@ -116,6 +128,13 @@ PI_FLEET_MCP_MCPORTER_SMOKE=1 npx vitest run tests/fleet-mcp-native.test.ts
 ```
 
 The opt-in check invokes actual `mcporter@0.13.10` over HTTP against disposable registry/Maildir fixtures and native Agent Hub tool handlers: registration, discovery, both message directions, inbox/ack, both broadcast directions, and deregistration. It uses a generated credential in the child environment, not argv, and no live registry. It requires `npx`/mcporter availability (or npm access) and is not a production EO/LLM or private-ingress claim.
+
+## Antigravity skill
+
+The [Pi Fleet plugin](agy/plugin.json) supplies an
+[explicit messaging skill](agy/skills/pi-fleet/SKILL.md) for `agy`. It does not
+install a server or add hooks. It requires separately provisioned Fleet MCP tools
+and a workspace alias; validating the plugin does not provision sign-in or MCP.
 
 ## Explicit limits
 

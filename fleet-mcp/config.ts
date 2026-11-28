@@ -29,6 +29,8 @@ export interface FleetConfig {
 	/** Real native reference identity; absent means no native access. */
 	nativeAgentId?: string;
 	nativeSession?: NativeSessionBinding;
+	/** Operator-declared stdio route; does not borrow another agent's visibility. */
+	nativeWorkspaceScope?: string;
 	principal: string;
 	limits: FleetLimits;
 }
@@ -46,6 +48,7 @@ const CONFIG_KEYS = new Set([
 	"httpPrincipals",
 	"nativeAgentId",
 	"nativeSession",
+	"nativeWorkspaceScope",
 	"principal",
 	"limits",
 ]);
@@ -125,7 +128,11 @@ export function parseFleetConfig(input: unknown): FleetConfig {
 	const nativeAgentId = raw.nativeAgentId === undefined ? undefined : requiredString(raw.nativeAgentId, "nativeAgentId");
 	if (nativeAgentId && (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(nativeAgentId) || nativeAgentId.startsWith("ext-"))) throw new Error("Invalid nativeAgentId");
 	const nativeSession = parseNativeSession(raw.nativeSession);
-	if (nativeAgentId && nativeSession) throw new Error("Ambiguous native visibility configuration");
+	const nativeWorkspaceScope = raw.nativeWorkspaceScope === undefined ? undefined : requiredString(raw.nativeWorkspaceScope, "nativeWorkspaceScope");
+	if (nativeWorkspaceScope !== undefined && (transport !== "stdio" || !/^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/.test(nativeWorkspaceScope) || nativeWorkspaceScope.includes(".."))) {
+		throw new Error("nativeWorkspaceScope requires stdio and a canonical workspace scope");
+	}
+	if ([nativeAgentId, nativeSession, nativeWorkspaceScope].filter(Boolean).length > 1) throw new Error("Ambiguous native visibility configuration");
 	const limits = raw.limits === undefined ? {} : objectRecord(raw.limits, "limits");
 	for (const key of Object.keys(limits)) {
 		if (!LIMIT_KEYS.has(key)) throw new Error(`Unknown limit: ${key}`);
@@ -144,6 +151,7 @@ export function parseFleetConfig(input: unknown): FleetConfig {
 		...(httpPrincipals ? { httpPrincipals } : {}),
 		...(nativeAgentId ? { nativeAgentId } : {}),
 		...(nativeSession ? { nativeSession } : {}),
+		...(nativeWorkspaceScope ? { nativeWorkspaceScope } : {}),
 		principal: raw.principal === undefined ? "local-stdio" : requiredString(raw.principal, "principal"),
 		limits: {
 			pageSize: positiveInteger(limits.pageSize, 20, "pageSize", 100),

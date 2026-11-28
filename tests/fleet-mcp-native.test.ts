@@ -209,6 +209,57 @@ describe("Fleet native discovery and delivery", () => {
 		}
 	}, 120_000);
 
+	it("routes stdio to standing namespace peers without a Pi parent or global grant", async () => {
+		const settings = parseFleetConfig({ ...config(), nativeWorkspaceScope: "example" });
+		const pane = { sessionName: "disposable", paneId: 4 };
+		const peer = { ...native, id: "standing", name: "sidekick", namespace: "example", namespace_source: "env" as const, cwd: settings.workspaceRoot, zellij: pane };
+		const hidden = [
+			{ ...peer, id: "other-project", cwd: root },
+			{ ...peer, id: "other-namespace", namespace: "elsewhere" },
+			{ ...peer, id: "private-worker", parentId: "standing", visibility: "scoped" as const },
+			{ ...peer, id: "bare-imposter", name: "example", namespace: undefined },
+			{ ...peer, id: "missing-visibility", visibility: undefined },
+			{ ...peer, id: "missing-pane-hint", zellij: undefined },
+			{ ...peer, id: "missing-namespace-source", namespace_source: undefined },
+			{ ...peer, id: "stale", heartbeat: Date.now() - 60_000 },
+		];
+		const transport = createMaildirTransport();
+		for (const record of [peer, ...hidden]) {
+			await saveNative(record);
+			transport.init(record.id);
+		}
+		const gateway = new FleetGateway(settings);
+		await gateway.init();
+		const own = await gateway.register("test", "outside");
+		expect(agentIds(await gateway.agents("test")).sort()).toEqual([own.agent_id, peer.id].sort());
+		for (const { id } of hidden) {
+			await expect(gateway.send("test", id, "must not leak", id)).rejects.toMatchObject({ code: "NOT_FOUND" });
+			expect(transport.receive(id)).toEqual([]);
+		}
+		const sent = await gateway.send("test", peer.id, "request", "send-1");
+		expect(transport.receive(peer.id)).toEqual([expect.objectContaining({ id: sent.message_id, senderId: own.agent_id, text: "request" })]);
+		const [external] = await listExternalAgents(settings);
+		if (!external) throw new Error("external registration missing");
+		await transport.send(external, peer.name, "reply", peer.id, { type: "reply", inReplyTo: sent.message_id });
+		const [reply] = (await gateway.inbox("test")) as Array<{ message_id: string }>;
+		if (!reply) throw new Error("reply not delivered");
+		expect(reply).toMatchObject({ sender_id: peer.id, type: "reply", in_reply_to: sent.message_id, text: "reply" });
+		await gateway.ack("test", [reply.message_id]);
+		expect(await gateway.inbox("test")).toEqual([]);
+
+		await saveNative({ ...native, cwd: settings.workspaceRoot, declared_name: "example", zellij: { ...pane, paneId: 5 } });
+		expect(agentIds(await gateway.agents("test"))).toContain(native.id);
+	});
+
+	it("rejects HTTP and mixed authorities for the native workspace route", () => {
+		for (const overrides of [{ transport: "http", bearerToken: "fixture-not-a-real-token" }, { nativeAgentId: native.id }, { nativeSession: sessionBinding() }]) {
+			expect(() => parseFleetConfig({ ...config(), nativeWorkspaceScope: "example", ...overrides })).toThrow();
+		}
+		for (const value of ["", "../", "Example", "e..x", "namespace/child"]) {
+			expect(() => parseFleetConfig({ ...config(), nativeWorkspaceScope: value })).toThrow();
+		}
+	});
+
 	it("defaults to no native access, then sends and receives through real host Maildirs with an explicit reference", async () => {
 		const denied = new FleetGateway(config());
 		await denied.init();

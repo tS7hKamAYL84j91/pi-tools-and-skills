@@ -9,7 +9,7 @@ import {
 	unregisterExternalAgent,
 } from "../extensions/pi-agent-hub/registry/external-registrar.js";
 import type { FleetConfig } from "./config.js";
-import { nativeInboxAvailable, visibleNativePeers } from "./native-peers.js";
+import { nativeInboxAvailable, visibleNativePeers, workspaceNativePeers } from "./native-peers.js";
 
 export interface BackendMessage {
 	id: string;
@@ -58,7 +58,7 @@ export class DirectMaildirBackend implements FleetBackend {
 	}
 
 	async nativeAvailability(): Promise<NativeAvailability> {
-		if (!this.config.nativeAgentId && !this.config.nativeSession) return "unconfigured";
+		if (!this.config.nativeAgentId && !this.config.nativeSession && !this.config.nativeWorkspaceScope) return "unconfigured";
 		return (await this.resolveNativePeers()).available ? "available" : "unavailable";
 	}
 
@@ -75,7 +75,12 @@ export class DirectMaildirBackend implements FleetBackend {
 
 	private async resolveNativePeers(): Promise<{ peers: AgentRecord[]; available: boolean }> {
 		try {
-			return { peers: await visibleNativePeers(this.config.nativeAgentId, this.config.nativeSession), available: true };
+			const scope = this.config.nativeWorkspaceScope;
+			if (scope && this.config.transport !== "stdio") return { peers: [], available: false };
+			const peers = scope
+				? await workspaceNativePeers(this.config.workspaceRoot, scope)
+				: await visibleNativePeers(this.config.nativeAgentId, this.config.nativeSession);
+			return { peers, available: true };
 		} catch {
 			return { peers: [], available: false };
 		}
