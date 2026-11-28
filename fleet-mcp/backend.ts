@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { realpath } from "node:fs/promises";
 import { join } from "node:path";
 import type { AgentRecord } from "../lib/agent-registry.js";
 import type { MessageMetadata, MessageType } from "../lib/message-transport.js";
@@ -54,6 +55,9 @@ export class DirectMaildirBackend implements FleetBackend {
 	}
 
 	async agents(): Promise<AgentRecord[]> {
+		if (this.config.boundExternalId && await realpath(this.config.workspaceRoot) !== this.config.workspaceRoot) {
+			throw new Error("Bound Fleet workspace path changed");
+		}
 		return [...await listExternalAgents(this.registrarConfig), ...await this.nativePeersOrNone()];
 	}
 

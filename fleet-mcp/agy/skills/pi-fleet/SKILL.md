@@ -10,9 +10,10 @@ workspace alias; never pass a path or choose a sender identity. If the tools or
 alias are missing, stop and ask the operator. Do not install an MCP server,
 read application credentials, or edit the mailbox or registry.
 
-- **Register once, when explicitly asked:** Call `fleet_register_external` with
-  the operator-provided registration label. Keep its `agent_id` receipt. A
-  mailbox label is not a declared lead name or proof of a running pane.
+- **Identify the mailbox:** Use `fleet_status` for an operator-bound mailbox.
+  For an unbound connection, call `fleet_register_external` only when explicitly
+  asked, with the operator-provided registration label. Keep its `agent_id`
+  receipt. A mailbox label is not a declared lead name or proof of a running pane.
 - **Discover and send:** Call `fleet_agents`. Resolve the intended peer to a
   unique `agent_id` before calling `fleet_send`; ask if ambiguous. Use a fresh
   idempotency key for each new message and the same key and payload for a retry.

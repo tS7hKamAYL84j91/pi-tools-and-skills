@@ -32,6 +32,7 @@ The build emits uniform ESM into ignored `dist/`; the runtime entrypoint is `dis
 | `nativeAgentId` | no | Real, live native reference ID granting its existing Agent Hub visibility; mutually exclusive with `nativeSession` |
 | `nativeSession` | no | Operator-approved `{pid, sessionFile, cwd, visibility: "global"}` binding; absolute paths, positive PID, global root only. An unresolvable binding denies native access and is reported as `native: "unavailable"`; it does not fail the external service |
 | `nativeWorkspaceScope` | no | Stdio-only operator grant for one lowercase namespace in the exact configured `workspaceRoot`. Cannot be combined with either native reference binding. With no native option, the gateway is external-only |
+| `boundExternalId` | no | Stdio-only operator binding to a previously registered `ext-` UUID in this workspace. Requires the canonical mailbox and refuses both native reference options. No registration state needs to be seeded |
 | `limits.pageSize` | no | Default 20, maximum 100 |
 | `limits.maxTextBytes` | no | Default 32768 UTF-8 bytes |
 | `limits.maxAckIds` | no | Default and maximum 100 |
@@ -56,6 +57,16 @@ HTTP exposes `POST /mcp`, `GET /healthz`, and `GET /readyz`. `/mcp` requires an 
 Caller identity never comes from tool arguments. Stdio uses the configured fixed `principal`. HTTP uses either the legacy fixed principal/token or the operator-provisioned `httpPrincipals` credential map. Each HTTP request selects a principal-bound gateway only after authentication; all share one serialized state store. The tools do not accept `client_key` or sender overrides. Provision credentials through the deployment secret boundary, never through tool arguments or shell command lines.
 
 State schema version 2 stores registrations, generation-scoped send receipts and acknowledgement tombstones, unregister tombstones, and broadcast snapshots as entry arrays. Mutations are serialized in-process and persisted atomically. Unversioned and version 1 state are upgraded on the next mutation; unknown or corrupt versions fail closed without rewriting. Run only one gateway process per state directory. Stop the old writer before upgrading; version 2 state is not readable by the old binary, so retain an operator-approved backup before promotion. Deregistration retains mailbox history; re-registering creates a new agent ID and deduplication generation.
+
+For an operator-managed mailbox, register it first, then pass the exact returned
+ID as `boundExternalId` in a private, local stdio launch. Stop any gateway that
+previously owned the registration before binding it. Use a dedicated `stateDir`.
+A bound connection refuses tool-driven register/unregister, checks the same
+unambiguous registration in a canonical workspace directory and a private
+`<id>/inbox` not shared with any other entry in that workspace. It fails closed
+if the entry is revoked or replaced even under the same label.
+This binds mailbox access only; it does not reserve a lead name or prove a pane
+is running. No tools accept a caller-supplied binding.
 
 ## Native interoperability
 

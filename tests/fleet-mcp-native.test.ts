@@ -1,5 +1,5 @@
 /** Host-native registry fixtures never touch the live Agent Hub registry. */
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { randomBytes } from "node:crypto";
@@ -12,7 +12,7 @@ import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { startHttp } from "../fleet-mcp/server.js";
 import { createMessaging } from "../extensions/pi-agent-hub/messaging/messaging.js";
 import { setupExternalPeerSource } from "../extensions/pi-agent-hub/registry/external-peer-source.js";
-import { listExternalAgents } from "../extensions/pi-agent-hub/registry/external-registrar.js";
+import { listExternalAgents, registerExternalAgent, unregisterExternalAgent } from "../extensions/pi-agent-hub/registry/external-registrar.js";
 import { registerChannel, unregisterChannel } from "../lib/message-transport.js";
 import type { AgentRecord } from "../lib/agent-registry.js";
 import { join } from "node:path";
@@ -258,6 +258,83 @@ describe("Fleet native discovery and delivery", () => {
 		for (const value of ["", "../", "Example", "e..x", "namespace/child"]) {
 			expect(() => parseFleetConfig({ ...config(), nativeWorkspaceScope: value })).toThrow();
 		}
+	});
+
+	it("binds stdio to one existing mailbox and never transfers it to a replacement with the same name", async () => {
+		const base = config();
+		await mkdir(base.workspaceRoot);
+		const bound = await registerExternalAgent(base, { name: "mailbox" });
+		const peer = await registerExternalAgent(base, { name: "peer" });
+		const configForBinding = parseFleetConfig({ ...base, boundExternalId: bound.id });
+		const gateway = new FleetGateway(configForBinding);
+		await gateway.init();
+		if (!bound.mailboxPath || !peer.mailboxPath) throw new Error("mailbox path missing");
+		const workspaceAlias = join(root, "workspace-link");
+		await symlink(base.workspaceRoot, workspaceAlias);
+		await expect(new FleetGateway({ ...configForBinding, workspaceRoot: workspaceAlias }).init()).rejects.toMatchObject({ code: "BACKEND_UNAVAILABLE" });
+		expect(await gateway.status("test")).toMatchObject({ own_identity: bound.id });
+		expect(await gateway.ready()).toBe(true);
+		await expect(gateway.register("test", "mailbox")).rejects.toMatchObject({ code: "FORBIDDEN" });
+		await expect(gateway.unregister("test", bound.id)).rejects.toMatchObject({ code: "FORBIDDEN" });
+		expect(() => gateway.forPrincipal("other")).toThrow("FORBIDDEN");
+		const receipt = await gateway.send("test", peer.id, "request", "one");
+		const transport = createMaildirTransport();
+		expect(transport.receive(peer.id, peer.mailboxPath)).toEqual([expect.objectContaining({ id: receipt.message_id, senderId: bound.id })]);
+		await transport.send(bound, peer.name, "reply", peer.id, { type: "reply", inReplyTo: receipt.message_id });
+		const [reply] = transport.receive(bound.id, bound.mailboxPath);
+		if (!reply) throw new Error("reply not delivered");
+		expect(await gateway.inbox("test")).toEqual([expect.objectContaining({ message_id: reply.id, sender_id: peer.id })]);
+		await expect(gateway.ack("test", [reply.id])).resolves.toEqual([{ message_id: reply.id, acknowledged: true }]);
+		expect(await gateway.inbox("test")).toEqual([]);
+		expect(JSON.parse(await readFile(join(base.stateDir, "state.json"), "utf8"))).toMatchObject({ registrations: [] });
+
+		const manifest = join(base.workspaceRoot, "external-agents.json");
+		const original = await readFile(manifest, "utf8");
+		await writeFile(manifest, original.replace(`${bound.id}/inbox`, `${peer.id}/inbox`));
+		await expect(gateway.inbox("test")).rejects.toMatchObject({ code: "FORBIDDEN" });
+		const entries = JSON.parse(original) as unknown[];
+		await writeFile(manifest, JSON.stringify([...entries, entries[0]]));
+		await expect(gateway.inbox("test")).rejects.toMatchObject({ code: "FORBIDDEN" });
+		await writeFile(manifest, original);
+		const alias = await registerExternalAgent(base, { name: "alias", mailboxPath: bound.mailboxPath });
+		await expect(gateway.inbox("test")).rejects.toMatchObject({ code: "FORBIDDEN" });
+		await expect(new FleetGateway(configForBinding).init()).rejects.toMatchObject({ code: "FORBIDDEN" });
+		await unregisterExternalAgent(base, alias.id);
+		const cur = join(bound.mailboxPath, "cur");
+		await rename(cur, `${cur}-old`);
+		await symlink(join(peer.mailboxPath, "cur"), cur);
+		await expect(gateway.ack("test", [reply.id])).rejects.toMatchObject({ code: "FORBIDDEN" });
+		await rm(cur);
+		await rename(`${cur}-old`, cur);
+		await unregisterExternalAgent(base, bound.id);
+		const replacement = await registerExternalAgent(base, { name: bound.name });
+		expect(replacement.id).not.toBe(bound.id);
+		await expect(gateway.agents("test")).rejects.toMatchObject({ code: "FORBIDDEN" });
+		await expect(gateway.inbox("test")).rejects.toMatchObject({ code: "FORBIDDEN" });
+		await expect(gateway.send("test", peer.id, "request", "one")).rejects.toMatchObject({ code: "FORBIDDEN" });
+		await expect(new FleetGateway(configForBinding).init()).rejects.toMatchObject({ code: "FORBIDDEN" });
+		await expect(gateway.ready()).resolves.toBe(false);
+		expect(await readFile(join(cur, reply.id), "utf8")).toContain("reply");
+	});
+
+	it("refuses a binding that conflicts with a prior state registration", async () => {
+		const base = config();
+		await mkdir(base.workspaceRoot);
+		const existing = new FleetGateway(base);
+		await existing.init();
+		await existing.register("test", "owner");
+		const other = await registerExternalAgent(base, { name: "other" });
+		const bound = new FleetGateway(parseFleetConfig({ ...base, boundExternalId: other.id }));
+		await expect(bound.init()).rejects.toMatchObject({ code: "CONFLICT" });
+	});
+
+	it("refuses invalid, remote or borrowed-reference mailbox bindings", () => {
+		const settings = { ...config(), boundExternalId: "ext-9add32ee-0fb2-4c08-8f64-62d707fb7e42" };
+		for (const change of [
+			{ boundExternalId: "display-name" }, { transport: "both", bearerToken: "fixture-not-a-real-token" },
+			{ nativeAgentId: native.id }, { nativeSession: sessionBinding() },
+		]) expect(() => parseFleetConfig({ ...settings, ...change })).toThrow();
+		expect(parseFleetConfig({ ...settings, nativeWorkspaceScope: "example" }).boundExternalId).toBe(settings.boundExternalId);
 	});
 
 	it("defaults to no native access, then sends and receives through real host Maildirs with an explicit reference", async () => {

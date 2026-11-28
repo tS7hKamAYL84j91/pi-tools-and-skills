@@ -31,6 +31,8 @@ export interface FleetConfig {
 	nativeSession?: NativeSessionBinding;
 	/** Operator-declared stdio route; does not borrow another agent's visibility. */
 	nativeWorkspaceScope?: string;
+	/** Exact pre-registered external mailbox, provisioned by the stdio operator. */
+	boundExternalId?: string;
 	principal: string;
 	limits: FleetLimits;
 }
@@ -49,6 +51,7 @@ const CONFIG_KEYS = new Set([
 	"nativeAgentId",
 	"nativeSession",
 	"nativeWorkspaceScope",
+	"boundExternalId",
 	"principal",
 	"limits",
 ]);
@@ -133,6 +136,10 @@ export function parseFleetConfig(input: unknown): FleetConfig {
 		throw new Error("nativeWorkspaceScope requires stdio and a canonical workspace scope");
 	}
 	if ([nativeAgentId, nativeSession, nativeWorkspaceScope].filter(Boolean).length > 1) throw new Error("Ambiguous native visibility configuration");
+	const boundExternalId = raw.boundExternalId === undefined ? undefined : requiredString(raw.boundExternalId, "boundExternalId");
+	if (boundExternalId !== undefined && (transport !== "stdio" || nativeAgentId || nativeSession || !/^ext-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(boundExternalId))) {
+		throw new Error("boundExternalId requires an external UUID and stdio without a native reference");
+	}
 	const limits = raw.limits === undefined ? {} : objectRecord(raw.limits, "limits");
 	for (const key of Object.keys(limits)) {
 		if (!LIMIT_KEYS.has(key)) throw new Error(`Unknown limit: ${key}`);
@@ -152,6 +159,7 @@ export function parseFleetConfig(input: unknown): FleetConfig {
 		...(nativeAgentId ? { nativeAgentId } : {}),
 		...(nativeSession ? { nativeSession } : {}),
 		...(nativeWorkspaceScope ? { nativeWorkspaceScope } : {}),
+		...(boundExternalId ? { boundExternalId } : {}),
 		principal: raw.principal === undefined ? "local-stdio" : requiredString(raw.principal, "principal"),
 		limits: {
 			pageSize: positiveInteger(limits.pageSize, 20, "pageSize", 100),

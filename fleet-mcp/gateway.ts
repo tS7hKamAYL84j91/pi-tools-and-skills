@@ -1,7 +1,11 @@
 import { Buffer } from "node:buffer";
+import { realpathSync } from "node:fs";
+import { externalMailboxPath } from "../extensions/pi-agent-hub/registry/external-mailbox.js";
 import type { AgentRecord } from "../lib/agent-registry.js";
 import type { MessageMetadata, MessageType } from "../lib/message-transport.js";
 import { normalizeMessageMetadata } from "../lib/message-transport.js";
+import { auditPrivateDirectory } from "../lib/private-local-mode.js";
+import { inboxPaths } from "../lib/transports/maildir.js";
 import { DirectMaildirBackend, type FleetBackend } from "./backend.js";
 import type { FleetConfig } from "./config.js";
 import { FleetStateStore, type Registration, type SendReceipt, type BroadcastSnapshot } from "./state-store.js";
@@ -17,6 +21,24 @@ export class FleetError extends Error {
 
 function registrationKey(principal: string, agentId: string, idempotencyKey: string): string {
 	return JSON.stringify([principal, agentId, idempotencyKey]);
+}
+
+function requireExternalOwner(agents: AgentRecord[], id: string, config: FleetConfig): AgentRecord {
+	const matches = agents.filter((agent) => agent.id === id && agent.kind === "external");
+	const [owner] = matches;
+	if (!owner || matches.length !== 1) throw new FleetError("FORBIDDEN");
+	if (config.boundExternalId) {
+		const path = externalMailboxPath(id, config.mailboxRoot);
+		if (agents.some((agent) => agent.id !== id && agent.kind === "external" && agent.mailboxPath === path)) {
+			throw new FleetError("FORBIDDEN");
+		}
+		try {
+			if (owner.mailboxPath === path && Object.values(inboxPaths(id, path))
+				.every((dir) => auditPrivateDirectory(dir).ok && realpathSync(dir) === dir)) return owner;
+		} catch { /* a missing or changed inbox is not an operator binding */ }
+		throw new FleetError("FORBIDDEN");
+	}
+	return owner;
 }
 
 /**
@@ -69,6 +91,7 @@ export class FleetGateway {
 
 	/** Called only with an operator-authenticated identity, never a tool argument. */
 	forPrincipal(principal: string): FleetGateway {
+		if (this.config.boundExternalId && principal !== this.config.principal) throw new FleetError("FORBIDDEN");
 		return new FleetGateway({ ...this.config, principal }, { backend: this.backend, state: this.state });
 	}
 
@@ -78,16 +101,22 @@ export class FleetGateway {
 		} catch {
 			throw new FleetError("INTERNAL");
 		}
+		if (this.config.boundExternalId) await this.ownAgent();
 	}
 
 	private checkWorkspace(alias: string): void {
 		if (alias !== this.config.workspaceAlias) throw new FleetError("FORBIDDEN");
 	}
 
-	private async registration(): Promise<Registration> {
-		const registration = await this.state.read((state) => state.registrations.get(this.config.principal));
-		if (!registration) throw new FleetError("UNAUTHENTICATED");
-		return registration;
+	private ownerId(registrations: ReadonlyMap<string, Registration>): string {
+		const existing = registrations.get(this.config.principal)?.agentId;
+		const bound = this.config.boundExternalId;
+		if (bound) {
+			if (existing && existing !== bound) throw new FleetError("CONFLICT");
+			return bound;
+		}
+		if (!existing) throw new FleetError("UNAUTHENTICATED");
+		return existing;
 	}
 
 	private async backendAgents(): Promise<AgentRecord[]> {
@@ -99,14 +128,13 @@ export class FleetGateway {
 	}
 
 	private async ownAgent(): Promise<AgentRecord> {
-		const registration = await this.registration();
-		const owner = (await this.backendAgents()).find((agent) => agent.id === registration.agentId);
-		if (!owner) throw new FleetError("FORBIDDEN");
-		return owner;
+		const id = await this.state.read((state) => this.ownerId(state.registrations));
+		return requireExternalOwner(await this.backendAgents(), id, this.config);
 	}
 
 	async register(workspace: string, displayName: string): Promise<{ agent_id: string }> {
 		this.checkWorkspace(workspace);
+		if (this.config.boundExternalId) throw new FleetError("FORBIDDEN");
 		return this.state.update(async (state) => {
 			const existing = state.registrations.get(this.config.principal);
 			if (existing) {
@@ -132,7 +160,10 @@ export class FleetGateway {
 
 	async agents(workspace: string): Promise<unknown[]> {
 		this.checkWorkspace(workspace);
-		return (await this.backendAgents()).map((agent) => ({
+		const id = this.config.boundExternalId && await this.state.read((state) => this.ownerId(state.registrations));
+		const agents = await this.backendAgents();
+		if (id) requireExternalOwner(agents, id, this.config);
+		return agents.map((agent) => ({
 			agent_id: agent.id,
 			name: agent.name,
 			kind: agent.kind,
@@ -158,9 +189,8 @@ export class FleetGateway {
 		if (!idempotencyKey || idempotencyKey.length > 256) throw new FleetError("INVALID_ARGUMENT");
 
 		return this.state.update(async (state) => {
-			const registration = state.registrations.get(this.config.principal);
-			if (!registration) throw new FleetError("UNAUTHENTICATED");
-			const key = registrationKey(this.config.principal, registration.agentId, idempotencyKey);
+			const ownerId = this.ownerId(state.registrations);
+			const key = registrationKey(this.config.principal, ownerId, idempotencyKey);
 			const meta = typeof metaOrCorrelation === "string" || metaOrCorrelation === undefined
 				? normalizeMessageMetadata({ correlationId: metaOrCorrelation, type, inReplyTo })
 				: normalizeMessageMetadata(metaOrCorrelation);
@@ -196,11 +226,11 @@ export class FleetGateway {
 				if (prior.fingerprint !== fingerprint && !legacyEmptyCorrelation(prior.fingerprint, fingerprint)) {
 					throw new FleetError("CONFLICT");
 				}
-				if (!(await this.backendAgents()).some((agent) => agent.id === registration.agentId && agent.kind === "external")) throw new FleetError("FORBIDDEN");
+				requireExternalOwner(await this.backendAgents(), ownerId, this.config);
 				return prior.receipt;
 			}
 
-			const receipt = await this.deliver(registration.agentId, recipientId, text, meta);
+			const receipt = await this.deliver(ownerId, recipientId, text, meta);
 			state.idempotency.set(key, { fingerprint, receipt });
 			return receipt;
 		});
@@ -213,8 +243,7 @@ export class FleetGateway {
 		meta: MessageMetadata = {},
 	): Promise<SendReceipt> {
 		const agents = await this.backendAgents();
-		const owner = agents.find((agent) => agent.id === ownerId && agent.kind === "external");
-		if (!owner) throw new FleetError("FORBIDDEN");
+		const owner = requireExternalOwner(agents, ownerId, this.config);
 		const recipient = agents.find((agent) => agent.id === recipientId);
 		if (!recipient) throw new FleetError("NOT_FOUND");
 		let delivery: { accepted: boolean; reference?: string };
@@ -229,25 +258,24 @@ export class FleetGateway {
 		if (!idempotencyKey || idempotencyKey.length > 256 || Buffer.byteLength(text, "utf8") > this.config.limits.maxTextBytes) throw new FleetError("INVALID_ARGUMENT");
 		const fingerprint = JSON.stringify([text, filter ?? null]);
 		const initial = await this.state.update(async (state) => {
-			const owner = state.registrations.get(this.config.principal);
-			if (!owner) throw new FleetError("UNAUTHENTICATED");
-			const key = registrationKey(this.config.principal, owner.agentId, idempotencyKey);
+			const ownerId = this.ownerId(state.registrations);
+			const key = registrationKey(this.config.principal, ownerId, idempotencyKey);
 			let snapshot = state.broadcasts.get(key);
 			if (snapshot && snapshot.fingerprint !== fingerprint) throw new FleetError("CONFLICT");
 			const agents = await this.backendAgents();
-			if (!agents.some((agent) => agent.id === owner.agentId && agent.kind === "external")) throw new FleetError("FORBIDDEN");
+			requireExternalOwner(agents, ownerId, this.config);
 			if (!snapshot) {
-				const targets = [...new Set(agents.filter((agent) => agent.id !== owner.agentId && (!filter || agent.name.toLowerCase().includes(filter.toLowerCase()))).map((agent) => agent.id))].sort();
+				const targets = [...new Set(agents.filter((agent) => agent.id !== ownerId && (!filter || agent.name.toLowerCase().includes(filter.toLowerCase()))).map((agent) => agent.id))].sort();
 				if (targets.length > 100) throw new FleetError("INVALID_ARGUMENT");
 				snapshot = { fingerprint, targets, results: [] };
 				state.broadcasts.set(key, snapshot);
 			}
-			return { key, ownerId: owner.agentId, snapshot };
+			return { key, ownerId, snapshot };
 		});
 		let snapshot = initial.snapshot;
 		for (const recipientId of snapshot.targets) {
 			snapshot = await this.state.update(async (state) => {
-				if (state.registrations.get(this.config.principal)?.agentId !== initial.ownerId) throw new FleetError("UNAUTHENTICATED");
+				if (this.ownerId(state.registrations) !== initial.ownerId) throw new FleetError("UNAUTHENTICATED");
 				const current = state.broadcasts.get(initial.key);
 				if (!current) throw new FleetError("INTERNAL");
 				if (current.results.some((result) => result.recipient_id === recipientId && result.receipt)) return current;
@@ -296,12 +324,10 @@ export class FleetGateway {
 		if (messageIds.some((id) => !/^[A-Za-z0-9._-]+\.json$/.test(id))) throw new FleetError("INVALID_ARGUMENT");
 
 		return this.state.update(async (state) => {
-			const registration = state.registrations.get(this.config.principal);
-			if (!registration) throw new FleetError("UNAUTHENTICATED");
-			const owner = (await this.backendAgents()).find((agent) => agent.id === registration.agentId);
-			if (!owner) throw new FleetError("FORBIDDEN");
+			const ownerId = this.ownerId(state.registrations);
+			const owner = requireExternalOwner(await this.backendAgents(), ownerId, this.config);
 			const pending = new Set(this.backend.inbox(owner).map((message) => message.id));
-			const ownerKey = JSON.stringify([this.config.principal, registration.agentId]);
+			const ownerKey = JSON.stringify([this.config.principal, ownerId]);
 			const acknowledged = state.acknowledged.get(ownerKey) ?? new Set<string>();
 			const results = messageIds.map((messageId) => {
 				if (acknowledged.has(messageId)) return { message_id: messageId, acknowledged: true };
@@ -318,6 +344,7 @@ export class FleetGateway {
 
 	async unregister(workspace: string, agentId: string): Promise<void> {
 		this.checkWorkspace(workspace);
+		if (this.config.boundExternalId) throw new FleetError("FORBIDDEN");
 		await this.state.update(async (state) => {
 			const existing = state.registrations.get(this.config.principal);
 			if (!existing) {
@@ -352,7 +379,8 @@ export class FleetGateway {
 
 	async ready(): Promise<boolean> {
 		try {
-			await this.backend.agents();
+			if (this.config.boundExternalId) await this.ownAgent();
+			else await this.backend.agents();
 			return true;
 		} catch {
 			return false;
