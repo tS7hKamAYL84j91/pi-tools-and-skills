@@ -118,10 +118,7 @@ function normalizeStoredMessage(value: unknown): InboundMessage {
 	};
 	const senderId = metadataString(raw.senderId);
 	if (senderId) message.senderId = senderId;
-	const meta = normalizeMessageMetadata(raw);
-	if (meta.type) message.type = meta.type;
-	if (meta.inReplyTo) message.inReplyTo = meta.inReplyTo;
-	if (meta.correlationId) message.correlationId = meta.correlationId;
+	Object.assign(message, normalizeMessageMetadata(raw));
 	if (Array.isArray(raw.attachments)) {
 		const attachments = raw.attachments
 			.map(normalizeAttachment)
@@ -186,9 +183,7 @@ export function durableWrite(
 		assertPrivateFileTarget(tmpPath);
 		const envelope: InboundMessage = { id: uuid, from, text, ts };
 		if (senderId) envelope.senderId = senderId;
-		if (meta.type) envelope.type = meta.type;
-		if (meta.inReplyTo) envelope.inReplyTo = meta.inReplyTo;
-		if (meta.correlationId) envelope.correlationId = meta.correlationId;
+		Object.assign(envelope, meta);
 		writeNewPrivateFileSync(tmpPath, JSON.stringify(envelope));
 		const newPath = join(base, "new", filename);
 		assertPrivateFileTarget(newPath);

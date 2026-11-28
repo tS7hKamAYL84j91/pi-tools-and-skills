@@ -53,7 +53,8 @@ export default function(pi) {
 	}
 	const child = spawnChild({ name: "native-fixture", cwd: root, args: [
 		...buildArgList({ name: "native-fixture", sessionFile: session.sessionFile, sessionDir: join(root, "sessions"), model: "fixture/model-a" }),
-		"--offline", "--no-approve", "--no-extensions", "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-context-files", "--no-themes",
+		// The isolated agent dir has no MCP configuration; the pinned CLI predates --no-mcp.
+		"--offline", "--no-approve", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-context-files", "--no-themes",
 		...(withExtension ? ["-e", extension] : []),
 		...(guardMismatch ? ["-e", resolve("agent-hub-pane/pi-agents-pane-bootstrap-guard.mjs")] : []),
 	], env: { PATH: process.env.PATH, HOME: root, TERM: "xterm-256color", PI_OFFLINE: "1", PI_CODING_AGENT_DIR: agentDir, PI_PANOPTICON_PARENT_ID: "fixture-parent", PI_SUBAGENTS_PARENT_CHANNEL: "1", PI_MATRIX_DISABLED: "1", ...(guardMismatch ? { PI_STANDING_EXPECTED_MODEL: "fixture/model-b" } : {}) } });
