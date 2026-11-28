@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import agentMailExtension from "../../extensions/pi-agentmail/index.js";
 import { createMessaging } from "../../extensions/pi-agent-hub/messaging/messaging.js";
@@ -300,6 +301,109 @@ describe("AgentMail channel through Agent Hub", () => {
 		expect(submitted[2]).toEqual(reply);
 		await send("New note");
 		expect(submitted[3]?.path).toBe(`${endpoint}/send`);
+	});
+
+	it("keeps the second correspondent's reply threaded and the primary read-only", async () => {
+		const peer = "assistant@example.org";
+		const settings = { inboxId, allowedSender, apiKeyEnv: "AGENTMAIL_API_KEY" };
+		readSettings.mockReturnValue([
+			settings,
+			{ ...settings, allowedSender: peer, allowSend: true },
+		]);
+		const mail = {
+			...second,
+			from: peer,
+			thread_id: "peer-thread",
+			reply_to: ["redirect@example.org"],
+		};
+		const posted: unknown[] = [];
+		vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+			const target = new URL(url);
+			if (target.search) return Response.json({ messages: [first, mail] });
+			const detail = target.pathname.includes(
+				encodeURIComponent(mail.message_id),
+			)
+				? mail
+				: first;
+			if (init.method === "GET") return Response.json(detail);
+			if (init.method === "PATCH")
+				return Response.json({
+					message_id: detail.message_id,
+					labels: ["read"],
+				});
+			posted.push([target.pathname, JSON.parse(String(init.body))]);
+			return Response.json({ thread_id: mail.thread_id, message_id: "sent" });
+		});
+		const app = setup();
+		fixture = app;
+		app.start();
+		await vi.advanceTimersByTimeAsync(2100);
+		const route = `agentmail/${peer}`;
+		expect(toolText(await app.exec("message_read"))).toContain(route);
+		expect(
+			toolText(
+				await app.exec("message_send", {
+					channel: "agentmail",
+					message: "reply",
+				}),
+			),
+		).toContain("disabled");
+		const receipt = await app.exec("message_send", {
+			channel: route,
+			message: "reply",
+		});
+		expect(toolText(receipt)).toContain(
+			`Accepted via ${route}; delivery not verified.`,
+		);
+		expect(receipt).toMatchObject({
+			details: {
+				channel: route,
+				reference: createHash("sha256").update("sent").digest("hex"),
+			},
+		});
+		expect(posted).toEqual([
+			[
+				`/v0/inboxes/${encodeURIComponent(inboxId)}/messages/${encodeURIComponent(mail.message_id)}/reply`,
+				{ to: peer, text: "reply", reply_all: false },
+			],
+		]);
+		app.stop();
+		expect(getChannels().has("agentmail")).toBe(false);
+		expect(getChannels().has(route)).toBe(false);
+	});
+
+	it.each([
+		{ kind: "duplicate", additional: [allowedSender.toUpperCase()] },
+		{ kind: "invalid", additional: ["not-an-address"] },
+		{
+			kind: "mismatched inbox",
+			additional: ["assistant@example.org"],
+			otherInbox: "other@agentmail.to",
+		},
+		{
+			kind: "over limit",
+			additional: ["assistant@example.org", "third@example.org"],
+		},
+	])("rejects $kind correspondent configuration without polling", ({
+		additional,
+		otherInbox,
+	}) => {
+		const primary = { inboxId, allowedSender, apiKeyEnv: "AGENTMAIL_API_KEY" };
+		readSettings.mockReturnValue([
+			primary,
+			...additional.map((sender) => ({
+				...primary,
+				inboxId: otherInbox ?? inboxId,
+				allowedSender: sender,
+			})),
+		]);
+		const fetch = vi.fn();
+		vi.stubGlobal("fetch", fetch);
+		const app = setup();
+		fixture = app;
+		app.start();
+		expect(getChannels().has("agentmail")).toBe(false);
+		expect(fetch).not.toHaveBeenCalled();
 	});
 
 	it.each([
