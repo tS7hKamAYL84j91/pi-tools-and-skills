@@ -42,9 +42,13 @@ removes `unread`). Polling, notices, and shutdown do not mark mail as read.
 If AgentMail does not confirm the change, the tool still returns the email and
 reports the status as unconfirmed; check the source inbox.
 
+## Additional correspondents
+
+To add a specific correspondent, use an array of the configuration blocks above instead of a single block. Keep the existing block first: its channel stays `agentmail`. Each additional block registers `agentmail/<lowercase allowedSender>`, e.g. `agentmail/assistant@example.org`. Use the same `inboxId` to share the inbox. Each channel has its own exact sender filter, `allowSend` setting and reply thread. Leave `allowSend` omitted on any receive-only channel. Duplicate sender addresses or invalid entries reject the configuration as a whole.
+
 ## Send and reply
 
-With `allowSend: true`, use `message_send` with `channel: "agentmail"` and a
+With `allowSend: true`, use `message_send` with the correspondent's channel name and a
 plain-text `message`. As with Matrix, the next successful send replies in the
 latest retrieved thread; with no pending reply, it starts a new email. The
 recipient is always `allowedSender`, never a `Reply-To` or address chosen by

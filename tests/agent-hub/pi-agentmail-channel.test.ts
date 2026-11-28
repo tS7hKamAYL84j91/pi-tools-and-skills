@@ -302,6 +302,59 @@ describe("AgentMail channel through Agent Hub", () => {
 		expect(submitted[3]?.path).toBe(`${endpoint}/send`);
 	});
 
+	it("keeps the second correspondent's reply threaded and the primary read-only", async () => {
+		const peer = "assistant@example.org";
+		const settings = { inboxId, allowedSender, apiKeyEnv: "AGENTMAIL_API_KEY" };
+		readSettings.mockReturnValue([
+			settings,
+			{ ...settings, allowedSender: peer, allowSend: true },
+		]);
+		const mail = { ...second, from: peer, reply_to: ["redirect@example.org"] };
+		const posted: unknown[] = [];
+		vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+			const target = new URL(url);
+			if (target.search) return Response.json({ messages: [first, mail] });
+			const detail = target.pathname.includes(
+				encodeURIComponent(mail.message_id),
+			)
+				? mail
+				: first;
+			if (init.method === "GET") return Response.json(detail);
+			if (init.method === "PATCH")
+				return Response.json({
+					message_id: detail.message_id,
+					labels: ["read"],
+				});
+			posted.push([target.pathname, JSON.parse(String(init.body))]);
+			return Response.json({ thread_id: mail.thread_id, message_id: "sent" });
+		});
+		const app = setup();
+		fixture = app;
+		app.start();
+		await vi.advanceTimersByTimeAsync(2100);
+		const route = `agentmail/${peer}`;
+		expect(toolText(await app.exec("message_read"))).toContain(route);
+		expect(
+			toolText(
+				await app.exec("message_send", {
+					channel: "agentmail",
+					message: "reply",
+				}),
+			),
+		).toContain("disabled");
+		expect(
+			toolText(
+				await app.exec("message_send", { channel: route, message: "reply" }),
+			),
+		).toContain("Accepted");
+		expect(posted).toEqual([
+			[
+				`/v0/inboxes/${encodeURIComponent(inboxId)}/messages/${encodeURIComponent(mail.message_id)}/reply`,
+				{ to: peer, text: "reply", reply_all: false },
+			],
+		]);
+	});
+
 	it.each([
 		["forbidden", () => new Response(key, { status: 403 })],
 		[
