@@ -135,6 +135,10 @@ The [Pi Fleet plugin](agy/plugin.json) supplies an
 [explicit messaging skill](agy/skills/pi-fleet/SKILL.md) for `agy`. It does not
 install a server or add hooks. It requires separately provisioned Fleet MCP tools
 and a workspace alias; validating the plugin does not provision sign-in or MCP.
+Antigravity's [workspace discovery manifest](https://antigravity.google/docs/customization-discovery/)
+uses `.agents/plugins.json` with `{"entries":[{"path":"relative/plugin/path"}]}`.
+Keep such a plugin inside the workspace or its repository root. Respect the
+CLI's workspace trust prompt; configuration discovery is not a tool receipt.
 
 ## Explicit limits
 

@@ -186,6 +186,31 @@ Stopping the sidebar also stops its MCP listener, not the created agents. Use on
 sidebar owner per tab; this is not a fleet supervisor or a cross-process transaction
 against manual Zellij actions.
 
+## Antigravity launcher descriptor (validation only)
+
+For a dry run, call `scripts/agy-fleet-pane --check-config /absolute/descriptor.json`.
+The descriptor is supplied by the operator, not looked up in the workspace.
+Use a regular, single-link `0600` file in an operator-owned `0700` directory
+with no symlinked components. Version 1 accepts exactly:
+
+```json
+{
+  "version": 1,
+  "workspaceRoot": "/absolute/project",
+  "scope": "example",
+  "role": "lead",
+  "name": "example",
+  "externalId": "ext-9add32ee-0fb2-4c08-8f64-62d707fb7e42"
+}
+```
+
+Use the real workspace path. A lead's `name` equals `scope`; a `sidekick` uses a
+distinct lowercase name. `externalId` is the exact UUID returned by Fleet
+registration, not a display-name lookup. The checker returns `descriptor_valid`
+only for file and schema validation. It does not verify mailbox ownership,
+reserve a lead name, start `agy`, or grant pane control. `--config` launch is not
+enabled yet.
+
 ## Testing
 
 Fixture snapshot (offline, no live registry access):
