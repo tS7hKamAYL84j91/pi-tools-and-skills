@@ -41,7 +41,7 @@ it("returns a validation-only receipt for the operator's lead and sidekick descr
 it("rejects extra authority, role/name confusion, alternate mailbox names and unsafe paths", () => {
 	for (const change of [
 		{ argv: ["agy"] }, { version: 2 }, { role: "sidekick" }, { name: "different" },
-		{ externalId: "desk" }, { scope: "../other" }, { workspaceRoot: "relative" },
+		{ externalId: "desk" }, { scope: "../other" }, { workspaceRoot: "relative" }, { workspaceRoot: "/" },
 	]) {
 		writeBinding(change);
 		expect(run().status).toBe(2);

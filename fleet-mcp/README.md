@@ -146,10 +146,30 @@ The [Pi Fleet plugin](agy/plugin.json) supplies an
 [explicit messaging skill](agy/skills/pi-fleet/SKILL.md) for `agy`. It does not
 install a server or add hooks. It requires separately provisioned Fleet MCP tools
 and a workspace alias; validating the plugin does not provision sign-in or MCP.
-Antigravity's [workspace discovery manifest](https://antigravity.google/docs/customization-discovery/)
-uses `.agents/plugins.json` with `{"entries":[{"path":"relative/plugin/path"}]}`.
-Keep such a plugin inside the workspace or its repository root. Respect the
-CLI's workspace trust prompt; configuration discovery is not a tool receipt.
+For an operator-approved workspace, copy the plugin directory into the
+workspace (not a symlink), list its relative path in Antigravity's
+[workspace discovery manifest](https://antigravity.google/docs/customization-discovery/)
+`.agents/plugins.json` as `{"entries":[{"path":"relative/plugin/path"}]}`, and
+add `mcp_config.json` to that plugin copy:
+
+```json
+{
+  "mcpServers": {
+    "fleet": {
+      "command": "/absolute/repo/scripts/agy-fleet-pane",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+
+Use the [managed pane launcher](../agent-hub-pane/README.md#managed-antigravity-panes)
+with the installed sign-in. The MCP entrypoint refuses outside that live `agy`
+process tree and derives the workspace alias and bound mailbox from the private
+descriptor. It does not read credentials. Configure no registration or inbox
+hook; use the skill explicitly. Jim must approve any trust prompt for that
+exact workspace. Signed-in workspace discovery and tool calls require a real
+acceptance receipt; the disposable fixture uses an MCP SDK client instead.
 
 ## Explicit limits
 

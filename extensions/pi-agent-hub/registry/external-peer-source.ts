@@ -1,6 +1,6 @@
 /** Refresh the validated external manifest before native peer tools resolve targets. */
 import { realpathSync } from "node:fs";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { AgentRecord } from "../../../lib/agent-registry.js";
 import { auditPrivateDirectory } from "../../../lib/private-local-mode.js";
@@ -21,18 +21,14 @@ export function externalPeerConfig(cwd: string) {
 }
 
 async function projectOperatorRoutes(records: AgentRecord[], config: ReturnType<typeof externalPeerConfig>, declaration: string) {
-	const paths: unknown = JSON.parse(declaration);
-	if (!Array.isArray(paths) || paths.length > 32) throw new Error("Invalid operator descriptor list");
-	const { readAgyPaneDescriptor } = await import("../../../lib/agy-pane-descriptor.js");
+	const { agyPaneDescriptorPaths, readAgyPaneDescriptor } = await import("../../../lib/agy-pane-descriptor.js");
+	const paths = agyPaneDescriptorPaths(declaration);
 	const routes = new Map<string, string>();
 	const selected = new Map<string, ReturnType<typeof readAgyPaneDescriptor>>();
 	const mailboxes = new Set<string>();
 	const workspace = resolve(config.workspaceRoot);
 	const owners = loadNamespaceOwners({ strict: true });
-	for (const path of paths as unknown[]) {
-		if (typeof path !== "string" || !isAbsolute(path) || path.length > 4096) throw new Error("Invalid operator descriptor path");
-		const fromWorkspace = relative(workspace, path);
-		if (!isAbsolute(fromWorkspace) && fromWorkspace !== ".." && !fromWorkspace.startsWith(`..${sep}`)) throw new Error("Operator descriptor must be outside the managed workspace");
+	for (const path of paths) {
 		const binding = readAgyPaneDescriptor(path);
 		const alias = binding.role === "lead" ? binding.scope : `${binding.scope}/${binding.name}`;
 		if (binding.workspaceRoot !== workspace || routes.has(alias) || selected.has(binding.externalId) ||

@@ -1,6 +1,6 @@
 /** Shared infrastructure has real production consumers, not test-only ones. */
 
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { basename, dirname, relative, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { listTsFiles, localImportSpecifiers } from "./helpers.js";
@@ -25,7 +25,8 @@ const SINGLE_CONSUMER_PRIMITIVES = new Set([
 const NODE_IO_IMPORT = /from\s+["']node:(?:fs|fs\/promises|child_process|os)["']/;
 const productionFiles = ["extensions", "lib", "scripts", "fleet-mcp"]
 	.flatMap(listTsFiles)
-	.filter((file) => !/\.(test|spec)\.ts$/.test(file));
+	.filter((file) => !/\.(test|spec)\.ts$/.test(file))
+	.concat(readdirSync("agent-hub-pane").filter((file) => /^pi-agents-pane.*\.mjs$/.test(file)).map((file) => `agent-hub-pane/${file}`));
 
 function callersOf(target: string): Set<string> {
 	const callers = new Set<string>();

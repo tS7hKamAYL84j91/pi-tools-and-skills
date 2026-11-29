@@ -36,7 +36,7 @@ rename does not edit live settings.
 ## Operator-declared external routes
 
 A Pi launch can set `PI_PANOPTICON_EXTERNAL_DESCRIPTOR_FILES` to a JSON array
-of up to 32 absolute [Antigravity descriptor paths](../../agent-hub-pane/README.md#antigravity-launcher-descriptor-validation-only).
+of up to 32 absolute [Antigravity descriptor paths](../../agent-hub-pane/README.md#managed-antigravity-panes).
 Keep descriptors in the operator's private state outside the managed workspace.
 Each must match the workspace used by the external peer source
 (`PI_PANOPTICON_EXTERNAL_WORKSPACE_ROOT`, or the Pi working directory).

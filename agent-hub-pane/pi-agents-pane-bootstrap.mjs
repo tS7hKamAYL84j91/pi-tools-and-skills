@@ -11,6 +11,7 @@ import { createWorkerSession, readWorkerSession } from "../extensions/pi-subagen
 const label = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/);
 const model = z.string().max(256).regex(/^[a-zA-Z0-9][a-zA-Z0-9._+-]*\/[a-zA-Z0-9][a-zA-Z0-9._:+@/-]*$/);
 export const creationOptionsShape = {
+	runtime: z.literal("agy").optional(),
 	profile: label.optional(),
 	model: model.optional(),
 	thinking: z.enum(["off", "minimal", "low", "medium", "high", "xhigh", "max"]).optional(),
@@ -21,6 +22,9 @@ export const creationOptionsShape = {
 	allow_project_profile: z.boolean().optional(),
 };
 export const creationOptionsSchema = z.strictObject(creationOptionsShape).superRefine((value, ctx) => {
+	if (value.runtime === "agy" && Object.keys(value).some((key) => key !== "runtime")) {
+		ctx.addIssue({ code: "custom", message: "agy accepts no Pi bootstrap options" });
+	}
 	if (value.fork_entry_id && !value.fork) ctx.addIssue({ code: "custom", message: "fork_entry_id requires fork" });
 });
 

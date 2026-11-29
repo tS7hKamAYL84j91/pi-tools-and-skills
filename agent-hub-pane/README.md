@@ -186,9 +186,11 @@ Stopping the sidebar also stops its MCP listener, not the created agents. Use on
 sidebar owner per tab; this is not a fleet supervisor or a cross-process transaction
 against manual Zellij actions.
 
-## Antigravity launcher descriptor (validation only)
+## Managed Antigravity panes
 
-For a dry run, call `scripts/agy-fleet-pane --check-config /absolute/descriptor.json`.
+Build Fleet MCP (`npm run build:fleet-mcp`). The launcher uses the installed
+`~/.local/bin/agy` with no arguments and a minimal environment. It does not
+change sign-in, model defaults, workspace trust or global MCP configuration.
 The descriptor is supplied by the operator, not looked up in the workspace.
 Use a regular, single-link `0600` file in an operator-owned `0700` directory
 with no symlinked components. Version 1 accepts exactly:
@@ -206,10 +208,38 @@ with no symlinked components. Version 1 accepts exactly:
 
 Use the real workspace path. A lead's `name` equals `scope`; a `sidekick` uses a
 distinct lowercase name. `externalId` is the exact UUID returned by Fleet
-registration, not a display-name lookup. The checker returns `descriptor_valid`
-only for file and schema validation. It does not verify mailbox ownership,
-reserve a lead name, start `agy`, or grant pane control. `--config` launch is not
-enabled yet.
+registration, not a display-name lookup. `--check-config /absolute/descriptor.json`
+validates only the file and schema.
+
+For an operator-owned lead or sidekick, run the following as the Zellij pane's
+command (not from a shell inside an existing pane). Give the pane the exact
+`name` and working directory from the descriptor:
+
+```sh
+/absolute/repo/scripts/agy-fleet-pane --config /absolute/descriptor.json
+```
+
+The launcher checks the named pane and the existing canonical Maildir before
+starting `agy`. The mailbox root defaults to `~/.pi/persist/external-agents`;
+use the same operator-provided `PI_PANOPTICON_EXTERNAL_MAILBOX_ROOT` as the Pi
+peers when overriding it. `running.json` beside the descriptor records the
+wrapper and child PID generations, executable, workspace and pane identity.
+The launcher holds a private lock. After an abrupt crash, inspect the recorded
+process generations and recover the lock explicitly; never reclaim on age.
+
+For keyboard New in the **Node Zellij sidebar**, provision the sidekick's
+mailbox and descriptor first, and set `PI_PANOPTICON_EXTERNAL_DESCRIPTOR_FILES`
+to a JSON list of those private paths in the sidebar's environment. Use `n`,
+enter the descriptor's name, press `e`, enter `{"runtime":"agy"}`, then confirm
+separately. No descriptor path or launch arguments are accepted from New.
+Focus/Close recheck the process generations, terminal command, cwd and same-tab
+pane; Close still requires separate human confirmation. Close removes the
+presence receipt, not the mailbox, conversation or descriptor. The optional
+Rust/WASI sidebar does not implement this runtime.
+
+To enable explicit messaging, provision the [workspace Antigravity plugin](../fleet-mcp/README.md#antigravity-skill)
+and have the operator approve that workspace in `agy`. Pane/process receipts
+are not MCP delivery receipts.
 
 ## Testing
 
@@ -224,7 +254,13 @@ Detached Zellij 0.44.1 acceptance test (creates and cleans up its own scratch se
 ```sh
 node agent-hub-pane/test-agent-pane-zellij.mjs
 node agent-hub-pane/test-agent-pane-zellij.mjs --mcp
+node agent-hub-pane/test-agent-pane-zellij.mjs --agy  # requires a freshly built Fleet MCP
 ```
+
+`--agy` uses a fixture executable in a private HOME. It verifies named New,
+focus, human-confirmed Close, process and receipt cleanup, an actual stdio Fleet
+request/reply/ack from the launched process tree, and retained mailbox history.
+It does not use a signed-in Antigravity session.
 
 `--mcp` additionally runs a real MCP client against the sidebar in the disposable
 Zellij session: authentication, same-tab New and live registration, retries,

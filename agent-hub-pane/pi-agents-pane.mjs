@@ -18,6 +18,7 @@ import { basename, join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { ownPaneIdentity } from "../extensions/pi-agent-hub/registry/zellij-pane.mjs";
 import { createNavigator, inputParser } from "./pi-agents-pane-navigation.mjs";
+import { agyRows } from "./pi-agents-pane-agy.mjs";
 import { Input } from "@earendil-works/pi-tui";
 
 const MAX_RECORD = 64 * 1024;
@@ -169,6 +170,7 @@ export function snapshot(registry, scope, state, navigation = false) {
 	};
 	const getState = state ?? ((record) => processState(record, readProc));
 	let dir;
+	const managed = agyRows(scope, navigation);
 	const records = [];
 	let skipped = 0,
 		truncated = false;
@@ -235,11 +237,12 @@ export function snapshot(registry, scope, state, navigation = false) {
 					: {}),
 			});
 		}
-	} catch {
-		return { error: "registry unreadable", path: safeText(registry) };
+	} catch (error) {
+		if (error.code !== "ENOENT" || !managed.length) return { error: "registry unreadable", path: safeText(registry) };
 	} finally {
 		if (dir) dir.closeSync();
 	}
+	records.push(...managed);
 	// If rendering for display, group children under their parent;
 	// keep raw alphabetical sort for stable JSON snapshot contracts.
 	const byName = (a, b) =>
@@ -294,6 +297,7 @@ export function closeConfirmationMatches(request, row, now = Date.now()) {
 			row.navigation?.startedAt === request.startedAt &&
 			row.name === request.name &&
 			row.status === request.status &&
+			JSON.stringify(row.navigation?.agy) === request.agy &&
 			row.navigation?.zellij?.sessionName === request.session &&
 			row.navigation?.zellij?.paneId === request.paneId,
 	);
@@ -758,6 +762,7 @@ export function main(args = process.argv.slice(2)) {
 			row.navigation?.cwd !== original.navigation?.cwd ||
 			row.navigation?.sessionFile !== original.navigation?.sessionFile ||
 			row.navigation?.parentId !== original.navigation?.parentId ||
+			JSON.stringify(row.navigation?.agy) !== JSON.stringify(original.navigation?.agy) ||
 			JSON.stringify(row.navigation?.zellij) !== JSON.stringify(original.navigation?.zellij) ||
 			!guard(row, fresh)) return null;
 		return { row, rows: fresh.records };
@@ -904,10 +909,10 @@ export function main(args = process.argv.slice(2)) {
 					const bootstrap = text.trim() ? JSON.parse(text) : {};
 					if (!bootstrap || typeof bootstrap !== "object" || Array.isArray(bootstrap) || text.length > 8192) throw new Error();
 					creation = { ...request, bootstrap, armedAt: Date.now(), expires: Date.now() + 10000 };
-					notice = `Bootstrap? Y/n ${request.name} (e options)`;
+					notice = `${bootstrap.runtime === "agy" ? "Start agy" : "Bootstrap"}? Y/n ${request.name} (e options)`;
 				} catch { creation = undefined; notice = "Invalid bootstrap JSON"; }
 			};
-			notice = "Options JSON: (profile/model/initial_prompt/fork; blank = defaults)";
+			notice = "Options JSON: (runtime agy or Pi bootstrap; blank = defaults)";
 			draw(); return;
 		}
 		if (newAgentName !== undefined) {
@@ -1024,7 +1029,8 @@ export function main(args = process.argv.slice(2)) {
 						return;
 					}
 					confirmation = { id: row.id, pid: row.pid, startedAt: row.navigation?.startedAt,
-						name: row.name, status: row.status, session: hint.sessionName, paneId: hint.paneId, expires: Date.now() + 5000 };
+						name: row.name, status: row.status, session: hint.sessionName, paneId: hint.paneId,
+						agy: JSON.stringify(row.navigation?.agy), expires: Date.now() + 5000 };
 					notice = `Close #${hint.paneId} [${statusSymbol(row.status)}] Y/n ${row.name}`;
 				});
 			} else if (event.type === "cancel") {

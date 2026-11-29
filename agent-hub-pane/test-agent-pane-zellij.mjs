@@ -8,6 +8,8 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:net";
 import {
 	chmodSync,
+	copyFileSync,
+	existsSync,
 	mkdtempSync,
 	mkdirSync,
 	readFileSync,
@@ -20,13 +22,15 @@ import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createNavigator } from "./pi-agents-pane-navigation.mjs";
+import { agyProcess } from "../lib/agy-pane-presence.ts";
 
 const useTermwright = process.argv.includes("--termwright");
 const load = process.argv.includes("--load") || useTermwright;
 const testMcp = process.argv.includes("--mcp");
+const testAgy = process.argv.includes("--agy");
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const session = `pi-hub-acceptance-${randomUUID()}`;
-const dir = mkdtempSync(join(tmpdir(), "pi-hub-acceptance-"));
+const session = testAgy ? `agy-test-${randomUUID().slice(0, 12)}` : `pi-hub-acceptance-${randomUUID()}`;
+const dir = mkdtempSync(join(tmpdir(), testAgy ? "agy-hub-" : "pi-hub-acceptance-"));
 // Do not propagate Matrix/provider credentials or the caller's Zellij identity.
 const env = {
 	PATH: process.env.PATH ?? "/usr/bin:/bin",
@@ -37,6 +41,25 @@ const env = {
 };
 if (process.env.XDG_RUNTIME_DIR)
 	env.XDG_RUNTIME_DIR = process.env.XDG_RUNTIME_DIR;
+const work = testAgy ? join(dir, "work") : dir;
+const descriptorDir = join(dir, "descriptor");
+const descriptor = join(descriptorDir, "descriptor.json");
+const presence = join(descriptorDir, "running.json");
+const soleLeadDir = join(dir, "lead-descriptor");
+const soleLeadDescriptor = join(soleLeadDir, "descriptor.json");
+if (testAgy) {
+	for (const key of ["HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR", "ZELLIJ_SOCKET_DIR"]) {
+		env[key] = join(dir, key);
+		mkdirSync(env[key], { mode: 0o700 });
+	}
+	env.HUB_SIDEBAR_TOKEN = "fixture-no-authority";
+	env.AGENTMAIL_API_KEY = "fixture-no-authority";
+	env.PI_PANOPTICON_EXTERNAL_DESCRIPTOR_FILES = JSON.stringify([descriptor, soleLeadDescriptor]);
+	env.PI_PANOPTICON_EXTERNAL_MAILBOX_ROOT = join(dir, "mail");
+	mkdirSync(work);
+	mkdirSync(descriptorDir, { mode: 0o700 });
+	mkdirSync(soleLeadDir, { mode: 0o700 });
+}
 const registry = join(dir, "agents");
 mkdirSync(registry);
 const bin = join(dir, "bin");
@@ -81,7 +104,9 @@ function visible(tabId) {
 async function until(check, label) {
 	const deadline = Date.now() + 10000;
 	while (Date.now() < deadline) {
-		const result = await check();
+		let result;
+		try { result = await check(); }
+		catch (error) { if (!testAgy || !(error instanceof SyntaxError)) throw error; }
 		if (result) return result;
 		await delay(100);
 	}
@@ -97,9 +122,27 @@ function sendInput(paneId, text) {
 	);
 }
 
-let summary, terminal, attachment, attachmentExit, mcpClient;
+let summary, terminal, attachment, attachmentExit, mcpClient, started = false;
 try {
 	const version = run(["--version"]).trim();
+	let agyMailbox, agyPeer, agyMail, agyLead;
+	if (testAgy) {
+		const { registerExternalAgent } = await import(pathToFileURL(join(root, "dist/extensions/pi-agent-hub/registry/external-registrar.js")).href);
+		const { createMaildirTransport } = await import(pathToFileURL(join(root, "dist/lib/transports/maildir.js")).href);
+		const config = { workspaceRoot: work, mailboxRoot: env.PI_PANOPTICON_EXTERNAL_MAILBOX_ROOT };
+		agyMailbox = await registerExternalAgent(config, { name: "fixture-mailbox" });
+		agyPeer = await registerExternalAgent(config, { name: "fixture-peer" });
+		agyLead = await registerExternalAgent(config, { name: "fixture-lead-mailbox" });
+		agyMail = createMaildirTransport();
+		writeFileSync(descriptor, JSON.stringify({ version: 1, workspaceRoot: work, scope: "fixture", role: "sidekick", name: "agy-reviewer", externalId: agyMailbox.id }), { mode: 0o600 });
+		writeFileSync(soleLeadDescriptor, JSON.stringify({ version: 1, workspaceRoot: work, scope: "solo", role: "lead", name: "solo", externalId: agyLead.id }), { mode: 0o600 });
+		const agy = join(env.HOME, ".local/bin/agy");
+		mkdirSync(dirname(agy), { recursive: true });
+		// The actual launcher admits only a fixed executable with zero argv. A copied
+		// Node executable gives the fixture a real /proc/exe and an interactive REPL.
+		copyFileSync(process.execPath, agy);
+		chmodSync(agy, 0o700);
+	}
 	let mcpConfig, mcpPort, mcpToken;
 	if (testMcp) {
 		const reserve = createServer();
@@ -112,7 +155,7 @@ try {
 		// Fixture-only capability: test New strips even a server-inherited token.
 		env.HUB_SIDEBAR_TOKEN = mcpToken;
 	}
-	writeFileSync(join(dir, "config.kdl"), "session_serialization false\n");
+	writeFileSync(join(dir, "config.kdl"), "session_serialization false\nshow_release_notes false\nshow_startup_tips false\n");
 	const helper = join(dir, "fixture-agent.mjs");
 	writeFileSync(
 		helper,
@@ -135,7 +178,7 @@ save();setInterval(save,1000);
 	);
 	chmodSync(fakePi, 0o755);
 	const node = JSON.stringify(process.execPath),
-		cwd = JSON.stringify(dir);
+		cwd = JSON.stringify(work);
 	let loadTabs = "";
 	const queryLog = join(dir, "pane-queries.jsonl");
 	if (load) {
@@ -169,12 +212,17 @@ save();setInterval(save,1000);
 	run([
 		"--config",
 		join(dir, "config.kdl"),
-		"--layout",
-		join(dir, "layout.kdl"),
+		...(testAgy ? [] : ["--layout", join(dir, "layout.kdl")]),
 		"attach",
 		"--create-background",
 		session,
 	]);
+	started = true;
+	if (testAgy) {
+		const tab = await until(() => panes().find((p) => !p.is_plugin && p.title === "Pane #1"), "background session ready");
+		action("new-tab", "--layout", join(dir, "layout.kdl"), "--cwd", work);
+		action("close-tab", "--tab-id", String(tab.tab_id));
+	}
 	const initial = await until(() => {
 		const rows = panes().filter((p) => !p.is_plugin);
 		return rows.length === (load ? 14 : 3) && rows.every((p) => !p.exited) ? rows : null;
@@ -216,6 +264,108 @@ save();setInterval(save,1000);
 		run,
 	);
 	assert.equal((await navigator.inspect())?.own.is_focused, true);
+	if (testAgy) {
+		const screen = () => action("dump-screen", "--pane-id", `terminal_${view.id}`);
+		sendInput(view.id, "n");
+		await until(() => screen().includes("Name:"), "agy New name editor");
+		sendInput(view.id, "agy-reviewer");
+		sendInput(view.id, "\r");
+		await until(() => screen().includes("Default model?"), "agy New name receipt");
+		sendInput(view.id, "e");
+		await until(() => screen().includes("Options JSON:"), "agy New options");
+		for (const char of '{"runtime":"agy"}') sendInput(view.id, char);
+		sendInput(view.id, "\r");
+		await until(() => screen().includes("Start agy?"), "agy New separate confirmation");
+		assert(!existsSync(presence));
+		sendInput(view.id, "y");
+		const launched = await until(() => {
+			const pane = panes().find((p) => !p.is_plugin && !p.exited && p.title === "agy-reviewer");
+			if (!pane || !existsSync(presence)) return null;
+			return { pane, record: JSON.parse(readFileSync(presence, "utf8")) };
+		}, "agy named pane and private process receipt");
+		assert.equal(launched.record.externalId, agyMailbox.id);
+		assert.equal(launched.record.paneId, launched.pane.id);
+		assert.equal(launched.pane.tab_id, view.tab_id);
+		assert.equal(launched.pane.pane_cwd, work);
+		assert(launched.pane.is_floating);
+		const launcher = join(root, "scripts/agy-fleet-pane");
+		const outsider = spawnSync(launcher, ["--mcp"], { env: { ...env, PI_AGY_PANE_DESCRIPTOR: descriptor }, timeout: 4000, encoding: "utf8" });
+		assert.equal(outsider.status, 2);
+		assert.equal(outsider.stdout, "");
+		const inbound = await agyMail.send(agyMailbox, agyPeer.name, "fixture request", agyPeer.id);
+		assert(inbound.accepted);
+		const script = join(work, "mcp-fixture.mjs");
+		const done = join(work, "exchange.json");
+		writeFileSync(script, `import assert from 'node:assert/strict';
+import {writeFileSync} from 'node:fs';
+import {Client} from ${JSON.stringify(pathToFileURL(join(root, "node_modules/@modelcontextprotocol/sdk/dist/esm/client/index.js")).href)};
+import {StdioClientTransport} from ${JSON.stringify(pathToFileURL(join(root, "node_modules/@modelcontextprotocol/sdk/dist/esm/client/stdio.js")).href)};
+assert.equal(process.env.HUB_SIDEBAR_TOKEN,undefined);
+assert.equal(process.env.AGENTMAIL_API_KEY,undefined);
+const client = new Client({name:'managed-fixture',version:'1'});
+let request,response;
+try {
+ await client.connect(new StdioClientTransport({command:${JSON.stringify(launcher)},args:['--mcp'],env:process.env}));
+ const call=async(name,args={})=>{const r=await client.callTool({name,arguments:{...args,workspace:'fixture'}});assert(!r.isError,JSON.stringify(r.content));return r.structuredContent.result;};
+ const status=await call('fleet_status');assert.equal(status.own_identity,${JSON.stringify(agyMailbox.id)});
+ [request]=await call('fleet_inbox');assert.equal(request.text,'fixture request');
+ response=await call('fleet_send',{recipient_id:request.sender_id,text:'fixture reply',type:'reply',in_reply_to:request.message_id,idempotency_key:'fixture-reply'});
+ await call('fleet_ack',{message_ids:[request.message_id]});assert.deepEqual(await call('fleet_inbox'),[]);
+} finally { await client.close(); }
+writeFileSync(${JSON.stringify(done)},JSON.stringify({request:request.message_id,response:response.message_id}));
+`);
+		sendInput(launched.pane.id, `import(${JSON.stringify(pathToFileURL(script).href)})\r`);
+		const exchange = await until(() => existsSync(done) && JSON.parse(readFileSync(done, "utf8")), "managed terminal MCP exchange");
+		assert.equal(exchange.request, inbound.reference);
+		assert.equal(agyMail.receive(agyPeer.id, agyPeer.mailboxPath)[0]?.id, exchange.response);
+		assert(existsSync(join(agyMailbox.mailboxPath, "cur", exchange.request)));
+		action("focus-pane-id", `terminal_${view.id}`);
+		await until(() => screen().includes("agy-reviewer"), "agy row appears in Hub");
+		const line = screen().split("\n").findIndex((text) => text.includes("agy-reviewer │"));
+		assert(line >= 1);
+		sendInput(view.id, `\x1b[<0;5;${line + 1}M`);
+		await until(() => panes().some((p) => p.id === launched.pane.id && !p.is_plugin && p.is_focused) && visible(view.tab_id), "bound agy focus receipt");
+		action("focus-pane-id", `terminal_${view.id}`);
+		await until(() => !visible(view.tab_id), "return to Hub before Close");
+		sendInput(view.id, "c");
+		await until(() => screen().includes(`Close #${launched.pane.id}`), "human Close preview");
+		assert(panes().some((p) => p.id === launched.pane.id && !p.is_plugin));
+		sendInput(view.id, "y");
+		await until(() => !panes().some((p) => p.id === launched.pane.id && !p.is_plugin) && !existsSync(presence) &&
+			agyProcess(launched.record.agy.pid)?.start !== launched.record.agy.start &&
+			agyProcess(launched.record.wrapper.pid)?.start !== launched.record.wrapper.start, "agy Close pane and process receipt cleanup");
+		assert(existsSync(join(work, "external-agents.json")) && existsSync(join(agyMailbox.mailboxPath, "cur", exchange.request)));
+
+		const soleLayout = join(dir, "lead.kdl");
+		writeFileSync(soleLayout, `layout { tab name="solo" {
+ pane name="solo-hub" command=${node} cwd=${cwd} { args ${JSON.stringify(join(root, "agent-hub-pane/pi-agents-pane"))} "--scope" "solo" "--registry" ${JSON.stringify(join(dir, "no-pi-registry"))} "--interval" "0.25"; }
+ floating_panes {
+  pane name="solo" command=${JSON.stringify(launcher)} cwd=${cwd} { args "--config" ${JSON.stringify(soleLeadDescriptor)}; }
+ }
+}
+}\n`);
+		action("new-tab", "--layout", soleLayout, "--cwd", work);
+		const soloRun = join(soleLeadDir, "running.json");
+		const solo = await until(() => {
+			const rows = panes().filter((p) => !p.is_plugin && !p.exited);
+			const view = rows.find((p) => p.title === "solo-hub");
+			const pane = rows.find((p) => p.title === "solo" && p.tab_id === view?.tab_id);
+			return view && pane && existsSync(soloRun) && { view, pane, record: JSON.parse(readFileSync(soloRun, "utf8")) };
+		}, "operator lead starts without a Pi parent or registry");
+		assert.equal(solo.record.externalId, agyLead.id);
+		assert.equal(solo.record.paneId, solo.pane.id);
+		action("focus-pane-id", `terminal_${solo.view.id}`);
+		const soloScreen = () => action("dump-screen", "--pane-id", `terminal_${solo.view.id}`);
+		await until(() => soloScreen().includes("W solo │ waiting │ agy"), "external lead row without Pi registry");
+		sendInput(solo.view.id, "c");
+		await until(() => soloScreen().includes(`Close #${solo.pane.id}`), "operator lead close confirmation");
+		sendInput(solo.view.id, "y");
+		await until(() => !panes().some((p) => !p.is_plugin && p.id === solo.pane.id) && !existsSync(soloRun) &&
+			agyProcess(solo.record.agy.pid)?.start !== solo.record.agy.start &&
+			agyProcess(solo.record.wrapper.pid)?.start !== solo.record.wrapper.start, "operator lead pane and processes exited");
+		assert(existsSync(agyLead.mailboxPath));
+		summary = { fixture: "agy", namedNew: true, focus: true, confirmedClose: true, stdioRoundTrip: true, mailboxRetained: true, operatorLeadWithoutPi: true };
+	} else {
 	let performance;
 	if (load) {
 		if (useTermwright) {
@@ -499,21 +649,29 @@ finally:
 		identity: "captured by fixture agents in their own terminals",
 		cleanup: "passed",
 	};
+	}
 } catch (error) {
+	if (!started) throw error;
 	const rows = panes();
 	const view = rows.find((p) => p.title === "hub-view");
-	process.stderr.write(`${JSON.stringify({ queries: load ? readFileSync(join(dir, "pane-queries.jsonl"), "utf8").split("\n").slice(-14) : [], fixtureScreen: view ? action("dump-screen", "--pane-id", `terminal_${view.id}`).slice(0, 4096) : null, panes: rows.map((p) => ({ id: p.id, title: p.title, focused: p.is_focused, floating: p.is_floating })) })}\n`);
+	process.stderr.write(`${JSON.stringify({ queries: load ? readFileSync(join(dir, "pane-queries.jsonl"), "utf8").split("\n").slice(-14) : [], fixtureScreen: view ? action("dump-screen", "--pane-id", `terminal_${view.id}`).slice(0, 4096) : null, panes: rows.map((p) => ({ id: p.id, title: p.title, focused: p.is_focused, floating: p.is_floating, ...(testAgy ? { terminalCommand: p.terminal_command } : {}) })) })}\n`);
 	throw error;
 } finally {
 	await mcpClient?.close().catch(() => undefined);
 	// Unique generated session only; no kill-all, no existing-session operations.
 	try {
 		// Termination and exact absence cannot depend on readable fixture metadata.
-		run(["kill-session", session]);
-		await until(() => {
-			const listing = run(["list-sessions", "--short", "--no-formatting"]);
-			return !/USAGE:|Usage:/.test(listing) && !listing.split("\n").some((name) => name.trim() === session);
-		}, "scratch session absent after cleanup");
+		if (started) run(["kill-session", session]);
+		const sessionGone = () => {
+			try {
+				const listing = run(["list-sessions", "--short", "--no-formatting"]);
+				return !/USAGE:|Usage:/.test(listing) && !listing.split("\n").some((name) => name.trim() === session);
+			} catch (error) {
+				if (error.status === 1 && error.stderr?.trim() === "No active zellij sessions found.") return true;
+				throw error;
+			}
+		};
+		if (started) await until(sessionGone, "scratch session absent after cleanup");
 		const fixturePids = readdirSync(registry).filter((file) => file.endsWith(".json"))
 			.map((file) => JSON.parse(readFileSync(join(registry, file), "utf8")).pid)
 			.filter((pid) => Number.isSafeInteger(pid) && pid > 0);
@@ -521,8 +679,7 @@ finally:
 		// list-panes target. Neither that code nor absence from a list alone is
 		// process cleanup: require the exact session gone AND every fixture stopped.
 		await until(() => {
-			const listing = run(["list-sessions", "--short", "--no-formatting"]);
-			if (/USAGE:|Usage:/.test(listing) || listing.split("\n").some((name) => name.trim() === session)) return false;
+			if (!sessionGone()) return false;
 			return fixturePids.every((pid) => {
 				try { process.kill(pid, 0); }
 				catch (error) { return error.code === "ESRCH"; }

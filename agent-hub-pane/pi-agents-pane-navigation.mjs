@@ -1,6 +1,8 @@
 import { execFile } from "node:child_process";
 import { isAbsolute, resolve } from "node:path";
 import { paneIdentity } from "../extensions/pi-agent-hub/registry/zellij-pane.mjs";
+import { agyLauncher, agyLaunchMatches, agyPaneExited, agyPaneMatches, selectAgyDescriptor } from "./pi-agents-pane-agy.mjs";
+import { setTimeout as delay } from "node:timers/promises";
 
 /** Fixed Zellij queries/actions only; never a shell or input injection. */
 function runZellij(args, { signal } = {}) {
@@ -235,6 +237,7 @@ export function createNavigator(identity, run = runZellij) {
 			resolve(nav.cwd) !== resolve(panes[0].pane_cwd)
 		)
 			return "pane identity changed";
+		if (row.runtime === "agy" && !agyPaneMatches(row, panes[0], identity)) return "agy process binding changed";
 		return null;
 	};
 	const current = (options) => !options.signal?.aborted && options.current?.() !== false;
@@ -270,6 +273,14 @@ export function createNavigator(identity, run = runZellij) {
 					)
 				)
 					return "Close not verified";
+				if (fresh.row.runtime === "agy") {
+					for (let i = 0; i < 10 && !agyPaneExited(fresh.row); i++) await delay(100);
+					if (!agyPaneExited(fresh.row)) return "Close not verified: agy process remains";
+				}
+			} else if (fresh.row.runtime === "agy") {
+				const after = await inspect(options.signal);
+				const pane = after?.panes.find((p) => !p.is_plugin && p.id === target.paneId);
+				if (!pane || pane.tab_id !== context.own.tab_id || !pane.is_focused || !agyPaneMatches(fresh.row, pane, identity)) return "Focus not verified";
 			}
 			return null;
 		} catch {
@@ -313,9 +324,13 @@ export function createNavigator(identity, run = runZellij) {
 		)
 			return "Tab pane limit reached";
 		const cwd = fresh.row.navigation.cwd;
-		let bootstrap;
-		try { bootstrap = bootstrapModule?.prepareStandingBootstrap(name, fresh.row, options.bootstrap); }
-		catch { return "Bootstrap refused; check profile, published session cursor and full-history consent"; }
+		const agy = options.bootstrap?.runtime === "agy";
+		let bootstrap, descriptor;
+		try {
+			if (agy) descriptor = selectAgyDescriptor(name, scope, cwd);
+			else bootstrap = bootstrapModule?.prepareStandingBootstrap(name, fresh.row, options.bootstrap);
+		} catch { return agy ? "Invalid operator agy descriptor" : "Bootstrap refused; check profile, published session cursor and full-history consent"; }
+		if (agy && !descriptor) return "No unique operator agy descriptor for this name and workspace";
 		try {
 			if (!current(options)) return "Action cancelled";
 			const latest = refresh(lead, rows, options);
@@ -335,6 +350,7 @@ export function createNavigator(identity, run = runZellij) {
 				"--name",
 				name,
 				"--",
+				...(agy ? [agyLauncher, "--config", descriptor] : [
 				"env",
 				"-u",
 				"MATRIX_ACCESS_TOKEN",
@@ -357,11 +373,8 @@ export function createNavigator(identity, run = runZellij) {
 				"PI_MATRIX_DISABLED=1",
 				`PI_PANOPTICON_NAMESPACE=${scope}`,
 				`PI_PANOPTICON_SPAWN_NAME=${name}`,
-				...(bootstrap?.env ?? []),
-				"pi",
-				"--name",
-				name,
-				...(bootstrap?.args ?? []),
+				...(bootstrap?.env ?? []), "pi", "--name", name, ...(bootstrap?.args ?? []),
+				]),
 			], { signal: options.signal });
 			const match = /^terminal_(\d+)\s*$/.exec(result);
 			if (!match) return "Agent launch uncertain; check panes";
@@ -369,11 +382,13 @@ export function createNavigator(identity, run = runZellij) {
 			const created = after?.panes.filter(
 				(p) => p?.is_plugin === false && p.id === Number(match[1]),
 			);
-			return created?.length === 1 &&
-				created[0].tab_id === context.own.tab_id &&
-				created[0].is_floating === true && created[0].exited !== true
-				? null
-				: "Agent launch uncertain; check panes";
+			if (created?.length !== 1 || created[0].tab_id !== context.own.tab_id ||
+				created[0].is_floating !== true || created[0].exited === true) return "Agent launch uncertain; check panes";
+			if (agy) {
+				for (let i = 0; i < 15 && !agyLaunchMatches(descriptor, created[0], identity); i++) await delay(100);
+				if (!agyLaunchMatches(descriptor, created[0], identity)) return "agy launch uncertain; check pane and process";
+			}
+			return null;
 		} catch {
 			return "Agent launch uncertain; check panes";
 		}

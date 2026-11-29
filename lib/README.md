@@ -12,7 +12,8 @@ module has multiple independent owners.
 | --- | --- |
 | `agent-api.ts`, `agent-registry.ts`, `agent-names.ts` | Agent lookup/identity shared by Team Workflows, Agent Hub, transports and Fleet; names also serve the shared agent API |
 | `agent-profiles.ts` | Named specialist Markdown profiles; user/trusted-project discovery shared by Subagents and standing-agent creation |
-| `agy-pane-descriptor.ts` | Private operator declaration shared by the Antigravity launcher checker and Agent Hub route projection; no runtime or mailbox mutation |
+| `agy-pane-descriptor.ts` | Private operator declaration shared by the Antigravity launcher and Agent Hub route projection; no runtime or mailbox mutation |
+| `agy-pane-presence.ts` | Read-only Linux process-generation/terminal receipt shared by the launcher and Node Zellij sidebar |
 | `agent-identity.ts` | Read-only, session-matched routing identity for optional Subagents/Agent Hub integration; no messaging transport or registry lifecycle |
 | `agent-shutdown.ts` | Optional event contract: child owners register shutdown work before Hub drains/closes peer messaging; no shared worker state or implementation imports |
 | `message-transport.ts`, `maildir.ts` (under `transports/`) | Matrix, Team Workflows, Agent Hub and Fleet transport contracts/adapters |

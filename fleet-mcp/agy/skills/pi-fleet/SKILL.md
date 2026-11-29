@@ -1,6 +1,7 @@
 ---
 name: pi-fleet
 description: Discover peers, send messages, and read, reply to, or acknowledge the workspace inbox via the operator-provisioned Pi Fleet MCP connection. Use only on an explicit request.
+disable-model-invocation: true
 ---
 
 # Pi Fleet messaging

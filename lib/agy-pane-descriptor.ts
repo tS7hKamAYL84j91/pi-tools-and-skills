@@ -1,7 +1,16 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
-import { dirname, isAbsolute, resolve } from "node:path";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import * as z from "zod/v4";
 import { assertPrivateFileForRead } from "./private-local-mode.ts";
+
+export function agyPaneDescriptorPaths(declaration = process.env.PI_PANOPTICON_EXTERNAL_DESCRIPTOR_FILES): string[] {
+	if (declaration === undefined) return [];
+	const paths: unknown = JSON.parse(declaration);
+	if (!Array.isArray(paths) || paths.length > 32 || !paths.every((path): path is string => typeof path === "string" && isAbsolute(path) && path.length <= 4096)) {
+		throw new Error("Invalid operator descriptor list");
+	}
+	return paths;
+}
 
 const label = z.string().regex(/^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/).refine((value) => !value.includes(".."));
 const binding = z.strictObject({
@@ -34,6 +43,8 @@ export function readAgyPaneDescriptor(path: string) {
 		if (length > 4096) throw new Error("Descriptor exceeds size limit");
 		const descriptor = binding.parse(JSON.parse(bytes.subarray(0, length).toString("utf8")));
 		const { workspaceRoot } = descriptor;
+		const within = relative(workspaceRoot, path);
+		if (!isAbsolute(within) && within !== ".." && !within.startsWith(`..${sep}`)) throw new Error("Descriptor must be outside the workspace");
 		if (realpathSync(workspaceRoot) !== workspaceRoot || !statSync(workspaceRoot).isDirectory()) throw new Error("Workspace must be a canonical directory");
 		return descriptor;
 	} finally {
