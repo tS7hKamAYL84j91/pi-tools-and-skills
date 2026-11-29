@@ -5,20 +5,24 @@
  * manifest. These tests pin that a declared lead's reserved label (durable
  * namespace-ownership journal) cannot be claimed by an external registration
  * while the lead process is down and invisible in the peer snapshot, and that
- * the routing boundary never answers a reserved lead label with an external
- * record even if such a manifest entry exists (older registrar, hand repair).
+ * bare manifest records cannot answer reserved labels. A separate, explicit
+ * operator descriptor is the only external route exception.
  */
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createMessaging } from "../../extensions/pi-agent-hub/messaging/messaging.js";
+import { setupExternalPeerSource } from "../../extensions/pi-agent-hub/registry/external-peer-source.js";
 import {
 	loadExternalAgents,
 	registerExternalAgent,
+	unregisterExternalAgent,
 } from "../../extensions/pi-agent-hub/registry/external-registrar.js";
 import { resolvePeer } from "../../extensions/pi-agent-hub/registry/peers.js";
 import type { AgentRecord } from "../../lib/agent-registry.js";
-import { makeAgentRecord, makeRegistry } from "./helpers.js";
+import { createMaildirTransport } from "../../lib/transports/maildir.js";
+import { asExtensionApi, makeAgentRecord, makeMockExtensionApi, makeRegistry, toolText } from "./helpers.js";
 
 const paths = vi.hoisted(() => ({ registry: "" }));
 vi.mock("../../lib/agent-registry.js", async (original) => ({
@@ -41,7 +45,7 @@ function makeConfig(): TestConfig {
 }
 
 function writeJournal(
-	entries: Array<{ name: string; ownerId: string; ageHours?: number }>,
+	entries: Array<{ name: string; ownerId: string; ageHours?: number; cwd?: string }>,
 ): void {
 	mkdirSync(paths.registry, { recursive: true, mode: 0o700 });
 	const now = Date.now();
@@ -56,12 +60,13 @@ function writeJournal(
 				return {
 					name: entry.name,
 					ownerId: entry.ownerId,
-					cwd: "/tmp/lead-project",
+					cwd: entry.cwd ?? "/tmp/lead-project",
 					createdAt: claimedAt,
 					lastSeenAt: claimedAt,
 				};
 			}),
 		}),
+		{ mode: 0o600 },
 	);
 }
 
@@ -93,6 +98,7 @@ describe("external agents cannot claim declared lead labels", () => {
 	});
 
 	afterEach(() => {
+		vi.unstubAllEnvs();
 		rmSync(config.workspaceRoot, { recursive: true, force: true });
 	});
 
@@ -168,6 +174,77 @@ describe("external agents cannot claim declared lead labels", () => {
 		const resolved = resolvePeer(registry, "codex-client");
 		expect(resolved?.id).toBe("ext-071b2c5a");
 		expect(resolved?.kind).toBe("external");
+	});
+
+	it("projects exact operator IDs as the declared lead and namespaced sidekick, never as live Pi records", async () => {
+		const operatorDir = mkdtempSync(join(tmpdir(), "pi-ext-operator-"));
+		try {
+			const scope = "project-lead";
+			const lead = await registerExternalAgent(config, { name: "lead-mailbox" });
+			const helper = await registerExternalAgent(config, { name: "helper-mailbox" });
+			if (!lead.mailboxPath) throw new Error("lead mailbox missing");
+			writeJournal([{ name: scope, ownerId: "past-pi-lead", cwd: config.workspaceRoot }]);
+			const descriptors = [
+				{ role: "lead", name: scope, externalId: lead.id },
+				{ role: "sidekick", name: "reviewer", externalId: helper.id },
+			].map((binding) => {
+				const path = join(operatorDir, `${binding.role}.json`);
+				writeFileSync(path, JSON.stringify({ version: 1, workspaceRoot: config.workspaceRoot, scope, ...binding }), { mode: 0o600 });
+				return path;
+			});
+			vi.stubEnv("PI_PANOPTICON_EXTERNAL_MAILBOX_ROOT", config.mailboxRoot);
+			vi.stubEnv("PI_PANOPTICON_EXTERNAL_DESCRIPTOR_FILES", JSON.stringify(descriptors));
+			const registry = makeRegistry(helperSelf());
+			const native: AgentRecord[] = [];
+			let external: AgentRecord[] = [];
+			let routes: ReadonlyMap<string, string> | undefined;
+			vi.mocked(registry.setExternalPeers).mockImplementation((records, declared) => { external = records; routes = declared; });
+			registry.getExternalPeerId = (selector) => routes?.get(selector);
+			vi.mocked(registry.readAllPeers).mockImplementation(() => [...native, ...external]);
+			const api = makeMockExtensionApi();
+			const source = setupExternalPeerSource(asExtensionApi(api), registry);
+			await source.refresh(config.workspaceRoot);
+			expect(resolvePeer(registry, `@${scope.toUpperCase()}`)).toMatchObject({ id: lead.id, kind: "external", pid: 0, name: scope, mailboxPath: lead.mailboxPath });
+			expect(resolvePeer(registry, `${scope}/reviewer`)).toMatchObject({ id: helper.id, kind: "external", pid: 0, namespace: scope });
+			expect(resolvePeer(registry, "reviewer")).toBeUndefined();
+			expect(resolvePeer(registry, "lead-mailbox")).toBeUndefined();
+			vi.mocked(registry.getRecord).mockReturnValueOnce({ ...helperSelf(), visibility: "scoped", parentId: "some-pi-parent" });
+			expect(resolvePeer(registry, scope)).toBeUndefined();
+			const mail = createMaildirTransport();
+			const messaging = createMessaging({ send: mail, broadcast: mail })(asExtensionApi(api), registry);
+			try {
+				const send = api.registeredTools.get("agent_send");
+				if (!send) throw new Error("agent_send missing");
+				expect(toolText(await send.execute("fixture", { name: scope, message: "lead request" }, new AbortController().signal))).toContain(`Sent to ${scope}`);
+				expect(mail.receive(lead.id, lead.mailboxPath)).toEqual([expect.objectContaining({ senderId: registry.selfId, text: "lead request" })]);
+				expect(mail.receive(helper.id, helper.mailboxPath)).toEqual([]);
+			} finally {
+				messaging.dispose();
+			}
+
+			native.push(leadRecord(scope));
+			expect(resolvePeer(registry, scope)).toBeUndefined();
+			native.length = 0;
+			const alias = await registerExternalAgent(config, { name: "shared-inbox", mailboxPath: lead.mailboxPath });
+			await source.refresh(config.workspaceRoot);
+			expect(resolvePeer(registry, scope)).toBeUndefined();
+			expect(resolvePeer(registry, alias.name)).toBeUndefined();
+			await unregisterExternalAgent(config, alias.id);
+			await unregisterExternalAgent(config, lead.id);
+			await registerExternalAgent(config, { name: "lead-mailbox" });
+			await source.refresh(config.workspaceRoot);
+			expect(resolvePeer(registry, scope)).toBeUndefined();
+			expect(resolvePeer(registry, `${scope}/reviewer`)?.id).toBe(helper.id);
+
+			writeJournal([{ name: scope, ownerId: "other-workspace-lead" }]);
+			await expect(source.refresh(config.workspaceRoot)).rejects.toThrow("Invalid operator external descriptor configuration");
+			writeFileSync(join(paths.registry, "namespace-owners.json"), "broken journal");
+			await expect(source.refresh(config.workspaceRoot)).rejects.toThrow("Invalid operator external descriptor configuration");
+			expect(external).toEqual([]);
+			expect(routes).toBeUndefined();
+		} finally {
+			rmSync(operatorDir, { recursive: true, force: true });
+		}
 	});
 
 	it("leaves no journal behind when the registry directory is unset", async () => {

@@ -33,6 +33,24 @@ rename does not edit live settings.
 - `/panopticon-reconcile on|off` — toggle reconciliation follow-up notifications.
 - `/agent-list-mode` and `/agents-mode` — adjust agent list display mode.
 
+## Operator-declared external routes
+
+A Pi launch can set `PI_PANOPTICON_EXTERNAL_DESCRIPTOR_FILES` to a JSON array
+of up to 32 absolute [Antigravity descriptor paths](../../agent-hub-pane/README.md#antigravity-launcher-descriptor-validation-only).
+Keep descriptors in the operator's private state outside the managed workspace.
+Each must match the workspace used by the external peer source
+(`PI_PANOPTICON_EXTERNAL_WORKSPACE_ROOT`, or the Pi working directory).
+This option is off by default and is not a tool argument.
+
+The peer tools display and resolve the declared lead as `scope`, or the
+sidekick as `scope/name`, through the exact pre-registered `externalId` and its
+canonical inbox. A bare manifest label cannot reserve or replace that route.
+Missing IDs, shared inboxes, conflicting native claims and a lead reserved by
+another workspace do not silently reroute. The normal visibility rules still
+apply. This does not write native records, take ownership of a native lead
+journal entry, or prove pane liveness. No launcher or live settings are
+installed by this option.
+
 ## Inbox Notifications
 
 Unread inbox notifications are independent of reconciliation alerts. Filesystem

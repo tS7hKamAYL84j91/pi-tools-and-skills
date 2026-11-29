@@ -58,6 +58,7 @@ export default class Registry implements RegistryInterface {
 	private record: AgentRecord | undefined;
 	private sessionManager: ExtensionContext["sessionManager"] | undefined;
 	private externalPeers: AgentRecord[] = [];
+	private externalRoutes = new Map<string, string>();
 	private lastSyncedSessionName: string | undefined;
 	private declaredName: string | undefined;
 	private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
@@ -271,8 +272,13 @@ export default class Registry implements RegistryInterface {
 		}
 	}
 
-	setExternalPeers(records: AgentRecord[]): void {
+	setExternalPeers(records: AgentRecord[], routes?: ReadonlyMap<string, string>): void {
 		this.externalPeers = records.filter((record) => record.kind === "external");
+		this.externalRoutes = new Map(routes);
+	}
+
+	getExternalPeerId(selector: string): string | undefined {
+		return this.externalRoutes.get(selector);
 	}
 
 	flush(): void {

@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { chmodSync, linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 
 const entrypoint = resolve("scripts/agy-fleet-pane");
@@ -25,7 +25,7 @@ function writeBinding(change: Record<string, unknown> = {}) {
 }
 
 function run(path = descriptor, operation = "--check-config") {
-	return spawnSync(process.execPath, [entrypoint, operation, path], { encoding: "utf8", timeout: 5000, env: { HOME: root } });
+	return spawnSync(entrypoint, [operation, path], { encoding: "utf8", timeout: 5000, env: { HOME: root, PATH: `${dirname(process.execPath)}:/usr/bin:/bin` } });
 }
 
 it("returns a validation-only receipt for the operator's lead and sidekick descriptors", () => {

@@ -39,8 +39,9 @@ export interface Registry {
 
 	/** Return true if this agent has no parent (manual/root session). */
 	isRootSession(): boolean;
-	/** Replace the workspace-scoped external peer snapshot. */
-	setExternalPeers(records: AgentRecord[]): void;
+	/** Replace the workspace-scoped external peer snapshot and operator routes together. */
+	setExternalPeers(records: AgentRecord[], routes?: ReadonlyMap<string, string>): void;
+	getExternalPeerId?(selector: string): string | undefined;
 
 	/** Read all live agent records (reaps dead ones). */
 	readAllPeers(): AgentRecord[];

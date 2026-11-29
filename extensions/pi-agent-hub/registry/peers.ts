@@ -21,17 +21,23 @@ export function getSelfName(registry: Registry): string {
 /** Resolve a peer agent by name (case-insensitive, excludes self). */
 export function resolvePeer(registry: Registry, name: string): AgentRecord | undefined {
 	const self = registry.getRecord();
-	const records = visibleRecords(self, registry.readAllPeers()).filter(
+	const allPeers = registry.readAllPeers();
+	const records = visibleRecords(self, allPeers).filter(
 		(record) => !self || record.id !== self.id,
 	);
-	// A bare label reserved for a lead (durable ownership journal) is satisfied
-	// only by a namespace-less, non-external record. This keeps messaging a lead
-	// working while it is online, still stops a helper's spawn alias from
-	// answering the lead's label after the lead has stopped, and never hands
-	// the label to an external manifest record: the external manifest is a
-	// designed operator-writable surface, so a lead's traffic must not reroute
-	// to an external mailbox just because such an entry exists.
-	const selector = name.replace(/^@/, "").trim();
+	const selector = name.replace(/^@/, "").trim().toLowerCase();
+	const bound = registry.getExternalPeerId?.(selector);
+	if (bound) {
+		// A declared route never steals an online native claim or falls back to
+		// a new external registration with the same display name.
+		if ([self, ...allPeers].some((record) => record && record.kind !== "external" && (
+			agentBaseName(record).toLowerCase() === selector ||
+			(!record.namespace && record.declared_name?.toLowerCase() === selector)
+		))) return undefined;
+		return records.find((record) => record.kind === "external" && record.id === bound && agentBaseName(record).toLowerCase() === selector);
+	}
+	// A bare reserved lead label never resolves through the external manifest
+	// alone, even when its native lead is offline and a name is available.
 	if (selector && !selector.includes("/")) {
 		const reserved = reservedNamesFor({
 			selfId: registry.selfId ?? self?.id ?? "",
