@@ -59,8 +59,10 @@ describe("external agent commands", () => {
 		registerExternalAgentCommands(asExtensionApi(api), registry);
 		const command = api.registeredCommands.get("agent-external-register");
 
-		await command?.handler("worker", commandContext() as never);
+		const ctx = commandContext();
+		await command?.handler("worker", ctx as never);
 
+		expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining('"worker" (ext-worker)'), "info");
 		expect(registrarMocks.register).toHaveBeenCalledWith(
 			{ workspaceRoot: "/workspace/project" },
 			{ name: "worker" },
@@ -107,7 +109,7 @@ describe("external agent commands", () => {
 
 		await dispatchExternalAgentCommand("list", ctx as never, registry);
 		expect(ctx.ui.notify).toHaveBeenCalledWith(
-			expect.stringContaining("External agents:"),
+			expect.stringContaining("worker (ext-worker):"),
 			"info",
 		);
 	});

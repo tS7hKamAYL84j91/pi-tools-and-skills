@@ -191,6 +191,31 @@ against manual Zellij actions.
 Build Fleet MCP (`npm run build:fleet-mcp`). The launcher uses the installed
 `~/.local/bin/agy` with no arguments and a minimal environment. It does not
 change sign-in, model defaults, workspace trust or global MCP configuration.
+
+### Provision the mailbox UUIDs
+
+Open Pi with Agent Hub enabled in the exact managed workspace. This can be a
+short-lived Pi session; a native Pi lead does not need to exist. Use the same
+workspace and mailbox root as the intended launcher and peers. For example, for
+lead `project-lead` and sidekick `project-lead/reviewer`, enter these in Pi:
+
+```text
+/agent-external-register project-lead-mailbox
+/agents external register project-reviewer-mailbox
+/agent-external-list
+```
+
+Use distinct ordinary mailbox labels, **not** the reserved canonical lead name.
+The registrar continues to refuse reserved labels. Copy the exact `ext-…` UUID
+from each registration (or list) receipt. Put the lead UUID in its descriptor
+as `externalId` (CoAS `EXTERNAL_ID`), and the sidekick UUID in its own descriptor
+(CoAS `SIDEKICK_EXTERNAL_ID`). The operator descriptor, not the mailbox label,
+establishes the lead or qualified sidekick route. If an ordinary label already
+exists, inspect the list and verify it is the intended mailbox; do not infer an
+ID from a name or edit the manifest or Fleet state by hand.
+
+### Declare and launch the pane
+
 The descriptor is supplied by the operator, not looked up in the workspace.
 Use a regular, single-link `0600` file in an operator-owned `0700` directory
 with no symlinked components. Version 1 accepts exactly:
@@ -257,10 +282,11 @@ node agent-hub-pane/test-agent-pane-zellij.mjs --mcp
 node agent-hub-pane/test-agent-pane-zellij.mjs --agy  # requires a freshly built Fleet MCP
 ```
 
-`--agy` uses a fixture executable in a private HOME. It verifies named New,
-focus, human-confirmed Close, process and receipt cleanup, an actual stdio Fleet
-request/reply/ack from the launched process tree, and retained mailbox history.
-It does not use a signed-in Antigravity session.
+`--agy` provisions lead and sidekick UUIDs through the documented Pi commands,
+including refusal of a reserved lead label. With a fixture executable in a
+private HOME it then verifies named New, focus, human-confirmed Close, process
+cleanup, a stdio Fleet request/reply/ack from the launched process tree, and
+retained mailbox history. It does not use a signed-in Antigravity session.
 
 `--mcp` additionally runs a real MCP client against the sidebar in the disposable
 Zellij session: authentication, same-tab New and live registration, retries,

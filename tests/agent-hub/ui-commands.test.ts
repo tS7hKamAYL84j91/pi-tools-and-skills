@@ -144,7 +144,7 @@ describe("agent hub UI slash commands", () => {
 			"info",
 		);
 		expect(fixture.notify).toHaveBeenCalledWith(
-			expect.stringContaining("worker: /mailbox"),
+			expect.stringContaining("worker (w): /mailbox"),
 			"info",
 		);
 	});

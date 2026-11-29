@@ -19,6 +19,7 @@ import {
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createNavigator } from "./pi-agents-pane-navigation.mjs";
@@ -122,17 +123,62 @@ function sendInput(paneId, text) {
 	);
 }
 
+async function provisionAgyFixtureMailboxes() {
+	const actualRegistry = join(env.HOME, ".pi/agents");
+	mkdirSync(actualRegistry, { recursive: true, mode: 0o700 });
+	// Negative control: the native lead reservation survives even with no Pi lead.
+	writeFileSync(join(actualRegistry, "namespace-owners.json"), JSON.stringify({
+		version: 1, owners: [{ name: "solo", ownerId: "retired-pi-lead", cwd: work, createdAt: 1, lastSeenAt: 1 }],
+	}), { mode: 0o600 });
+	const provisionEnv = { ...env, PI_OFFLINE: "1", PI_MATRIX_DISABLED: "1" };
+	delete provisionEnv.PI_PANOPTICON_EXTERNAL_DESCRIPTOR_FILES; // IDs and descriptors do not exist yet.
+	const child = spawn(process.execPath, [join(root, "node_modules/@earendil-works/pi-coding-agent/dist/cli.js"),
+		"--mode", "rpc", "--offline", "--no-session", "--no-context-files", "--no-approve",
+		"-e", join(root, "extensions/pi-agent-hub/index.ts")], {
+		cwd: work, env: provisionEnv, stdio: ["pipe", "pipe", "inherit"],
+	});
+	const events = [];
+	createInterface({ input: child.stdout }).on("line", (line) => events.push(JSON.parse(line)));
+	const exit = new Promise((resolve, reject) => { child.once("exit", resolve); child.once("error", reject); });
+	let request = 0;
+	try {
+		const call = async (message) => {
+			const id = String(++request);
+			const start = events.length;
+			child.stdin.write(`${JSON.stringify({ type: "prompt", id, message })}\n`);
+			const accepted = await until(() => events.find((e) => e.type === "response" && e.id === id), "Pi mailbox command response");
+			assert(accepted.success);
+			return until(() => events.slice(start).find((e) => e.type === "extension_ui_request" && e.method === "notify"), "Pi mailbox command receipt");
+		};
+		assert.match((await call("/agent-external-register solo")).message, /reserved for a declared lead/);
+		const lead = (await call("/agent-external-register fixture-lead-mailbox")).message.match(/\((ext-[a-f0-9-]{36})\)/)?.[1];
+		const sidekick = (await call("/agents external register fixture-mailbox")).message.match(/\((ext-[a-f0-9-]{36})\)/)?.[1];
+		assert(lead && sidekick && lead !== sidekick);
+		const { message } = await call("/agent-external-list");
+		assert(message.includes(lead) && message.includes(sidekick));
+		assert(!events.some((event) => event.type === "extension_error"));
+		return { lead, sidekick };
+	} finally {
+		child.stdin.end();
+		const deadline = setTimeout(() => child.kill("SIGKILL"), 1500);
+		try { assert.equal(await exit, 0); } finally { clearTimeout(deadline); }
+	}
+}
+
 let summary, terminal, attachment, attachmentExit, mcpClient, started = false;
 try {
 	const version = run(["--version"]).trim();
 	let agyMailbox, agyPeer, agyMail, agyLead;
 	if (testAgy) {
-		const { registerExternalAgent } = await import(pathToFileURL(join(root, "dist/extensions/pi-agent-hub/registry/external-registrar.js")).href);
+		const { listExternalAgents, registerExternalAgent } = await import(pathToFileURL(join(root, "dist/extensions/pi-agent-hub/registry/external-registrar.js")).href);
 		const { createMaildirTransport } = await import(pathToFileURL(join(root, "dist/lib/transports/maildir.js")).href);
 		const config = { workspaceRoot: work, mailboxRoot: env.PI_PANOPTICON_EXTERNAL_MAILBOX_ROOT };
-		agyMailbox = await registerExternalAgent(config, { name: "fixture-mailbox" });
+		const ids = await provisionAgyFixtureMailboxes();
+		const registered = await listExternalAgents(config);
+		agyMailbox = registered.find((record) => record.id === ids.sidekick && record.name === "fixture-mailbox");
+		agyLead = registered.find((record) => record.id === ids.lead && record.name === "fixture-lead-mailbox");
+		assert(agyMailbox && agyLead, "Pi receipts did not match exact durable registrations");
 		agyPeer = await registerExternalAgent(config, { name: "fixture-peer" });
-		agyLead = await registerExternalAgent(config, { name: "fixture-lead-mailbox" });
 		agyMail = createMaildirTransport();
 		writeFileSync(descriptor, JSON.stringify({ version: 1, workspaceRoot: work, scope: "fixture", role: "sidekick", name: "agy-reviewer", externalId: agyMailbox.id }), { mode: 0o600 });
 		writeFileSync(soleLeadDescriptor, JSON.stringify({ version: 1, workspaceRoot: work, scope: "solo", role: "lead", name: "solo", externalId: agyLead.id }), { mode: 0o600 });
@@ -364,7 +410,7 @@ writeFileSync(${JSON.stringify(done)},JSON.stringify({request:request.message_id
 			agyProcess(solo.record.agy.pid)?.start !== solo.record.agy.start &&
 			agyProcess(solo.record.wrapper.pid)?.start !== solo.record.wrapper.start, "operator lead pane and processes exited");
 		assert(existsSync(agyLead.mailboxPath));
-		summary = { fixture: "agy", namedNew: true, focus: true, confirmedClose: true, stdioRoundTrip: true, mailboxRetained: true, operatorLeadWithoutPi: true };
+		summary = { fixture: "agy", piMailboxReceipts: true, reservedLeadRefused: true, namedNew: true, focus: true, confirmedClose: true, stdioRoundTrip: true, mailboxRetained: true, operatorLeadWithoutPi: true };
 	} else {
 	let performance;
 	if (load) {

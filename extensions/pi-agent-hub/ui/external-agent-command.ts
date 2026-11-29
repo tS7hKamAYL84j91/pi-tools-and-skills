@@ -28,7 +28,7 @@ async function handleExternalAgentRegister(name: string | undefined, ctx: Comman
 		const record = await registerExternalAgent(config, { name }, registry.readAllPeers());
 		await refreshExternalPeers(registry, config);
 		ctx.ui.notify(
-			`Registered external agent "${record.name}" at ${record.mailboxPath}`,
+			`Registered external agent "${record.name}" (${record.id}) at ${record.mailboxPath}`,
 			"info",
 		);
 	} catch (error) {
@@ -45,7 +45,7 @@ async function handleExternalAgentList(ctx: CommandContext, registry: Registry):
 		ctx.ui.notify("No external agents registered", "info");
 		return;
 	}
-	const lines = agents.map((record) => `  ${record.name}: ${record.mailboxPath}`);
+	const lines = agents.map((record) => `  ${record.name} (${record.id}): ${record.mailboxPath}`);
 	ctx.ui.notify(["External agents:", ...lines].join("\n"), "info");
 }
 
