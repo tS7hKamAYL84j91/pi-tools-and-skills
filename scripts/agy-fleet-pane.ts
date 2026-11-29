@@ -20,8 +20,6 @@ import type { FleetGateway } from "../fleet-mcp/gateway.js";
 import type { startFleet } from "../fleet-mcp/app.js";
 
 type Descriptor = ReturnType<typeof readAgyPaneDescriptor>;
-const fleetModule = (name: string) =>
-	new URL(`../dist/fleet-mcp/${name}.js`, import.meta.url).href;
 
 async function fleetConfig(
 	path: string,
@@ -29,7 +27,8 @@ async function fleetConfig(
 	mailboxRoot = process.env.PI_PANOPTICON_EXTERNAL_MAILBOX_ROOT ??
 		join(homedir(), ".pi", "persist", "external-agents"),
 ) {
-	const { parseFleetConfig: parse } = (await import(fleetModule("config"))) as {
+	// @ts-expect-error Build output is optional for --check-config and has no declarations.
+	const { parseFleetConfig: parse } = (await import("../dist/fleet-mcp/config.js")) as {
 		parseFleetConfig: typeof parseFleetConfig;
 	};
 	return parse({
@@ -112,9 +111,10 @@ async function launch(path: string, binding: Descriptor) {
 			if (readAgyPanePresence(path))
 				throw new Error("Descriptor already owns an agy pane");
 			const config = await fleetConfig(path, binding);
-			const { FleetGateway: Gateway } = (await import(
-				fleetModule("gateway")
-			)) as { FleetGateway: typeof FleetGateway };
+			// @ts-expect-error Fleet MCP build output has no declarations.
+			const { FleetGateway: Gateway } = (await import("../dist/fleet-mcp/gateway.js")) as {
+				FleetGateway: typeof FleetGateway;
+			};
 			await new Gateway(config).init(); // Validate the existing exact mailbox before using its lock path.
 			return withAdvisoryLock(
 				join(
@@ -213,7 +213,8 @@ async function mcp() {
 	for (let i = 0; i < 10; i++) {
 		const owner = readAgyPanePresence(path);
 		if (owner && descendsFromAgy(process.pid, owner)) {
-			const { startFleet: start } = (await import(fleetModule("app"))) as {
+			// @ts-expect-error Fleet MCP build output has no declarations.
+			const { startFleet: start } = (await import("../dist/fleet-mcp/app.js")) as {
 				startFleet: typeof startFleet;
 			};
 			await withAdvisoryLock(
