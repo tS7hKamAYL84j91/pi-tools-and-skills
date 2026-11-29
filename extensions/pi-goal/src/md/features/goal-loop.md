@@ -38,7 +38,10 @@ reused or retroactively rewritten when workspace settings change.
 
 A replacement reserves the next attempt before switching sessions. The new
 session must prove the same workspace and goal binding, then consume the
-reservation exactly once before receiving the continuation prompt.
+reservation exactly once before receiving the continuation prompt. Each handoff
+carries the outgoing session's active model and effective thinking level, not
+the configured defaults. If the replacement cannot retain that selection, stop
+the run before dispatch.
 
 ## Test mapping
 

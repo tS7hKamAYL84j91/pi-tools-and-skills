@@ -8,11 +8,16 @@ import type { GoalOwnerIdentity, GoalState } from "./goal-types.js";
 const MAX_CANCELLED_MARKERS = 20;
 const GOAL_RUNTIME_KEY = Symbol.for("pi-goal.runtime");
 
+export function sameModel(a: ExtensionContext["model"], b: ExtensionContext["model"]): boolean {
+	return a?.provider === b?.provider && a?.id === b?.id;
+}
+
 export interface GoalDriver extends GoalOwnerIdentity {
 	readonly cwd: string;
 	readonly goalId: string;
 	sessionId?: string;
 	handoff: boolean;
+	selection?: Pick<ExtensionContext, "model" | "thinkingLevel">;
 }
 
 export interface GoalRuntime {

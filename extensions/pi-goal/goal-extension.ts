@@ -1,6 +1,6 @@
 /** Registers pi-goal UI/events; only the claimed command loop drives execution. */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { GOAL_BINDING_CUSTOM_TYPE } from "./goal-binding.js";
+import { GOAL_BINDING_CUSTOM_TYPE, readGoalBinding } from "./goal-binding.js";
 import { continuationMarker, continuationMarkerComment, extractContinuationMarker } from "./goal-continuation.js";
 import { formatGoalDiagnostic } from "./goal-diagnostics.js";
 import { continuationPrompt, goalContextMessage } from "./prompts.js";
@@ -10,7 +10,7 @@ import { goalScopeForContext } from "./goal-helpers.js";
 import { registerGoalCommands } from "./goal-commands.js";
 import { registerGoalTools } from "./goal-tools.js";
 import { startGoalWatchdog } from "./goal-watchdog.js";
-import { findFinalAssistantMessage, getGoalRuntime, isCancelledContinuation, ownsGoal, refreshUi, stopLocalRun } from "./goal-runtime.js";
+import { findFinalAssistantMessage, getGoalRuntime, isCancelledContinuation, ownsGoal, refreshUi, sameModel, stopLocalRun } from "./goal-runtime.js";
 
 export default function goalExtension(pi: ExtensionAPI): void {
  const runtime = getGoalRuntime();
@@ -22,7 +22,7 @@ export default function goalExtension(pi: ExtensionAPI): void {
  function localSession(ctx: ExtensionContext): boolean {
   return !stopped && runtime.driver !== undefined && runtime.driver.cwd === ctx.cwd && runtime.driver.sessionId === ctx.sessionManager.getSessionId?.();
  }
- pi.on("session_start", async (_event, ctx) => {
+ pi.on("session_start", async (event, ctx) => {
   stopped = false; turnMessages = []; stopWatchdog?.();
   const scope = goalScopeForContext(ctx, goalId => pi.appendEntry(GOAL_BINDING_CUSTOM_TYPE, { goalId }));
   stopWatchdog = startGoalWatchdog({
@@ -39,6 +39,15 @@ export default function goalExtension(pi: ExtensionAPI): void {
    refresh: async state => refreshUi(ctx, runtime, state),
   });
   await refreshUi(ctx, runtime, undefined, scope);
+  const driver = runtime.driver;
+  if (event.reason === "new" && driver?.handoff && driver.selection && localSession(ctx) &&
+      !runtime.stopRequested && readGoalBinding(scope) === driver.goalId) {
+   // Only the fresh extension API can restore session-local settings after replacement.
+   const { model, thinkingLevel } = driver.selection;
+   if (sameModel(ctx.model, model) || (model && await pi.setModel(model))) {
+    if (!runtime.stopRequested && thinkingLevel !== undefined && pi.getThinkingLevel() !== thinkingLevel) pi.setThinkingLevel(thinkingLevel);
+   }
+  }
  });
  pi.on("session_shutdown", async (event, ctx) => {
   stopWatchdog?.(); stopWatchdog = undefined; turnMessages = [];

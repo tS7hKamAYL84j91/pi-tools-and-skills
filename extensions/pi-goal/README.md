@@ -75,8 +75,10 @@ Only the claimed local driver dispatches turns. Low-level `agent_end` events
 are collected until `agent_settled`; only then does a final error pause the goal
 or a successful turn permit session replacement. Ownership uses opaque tokens,
 monotonic generations and revision checks, never implicit TTL/PID takeover.
-Replacement sessions preserve workspace, goal binding and native session lineage;
-uncertain delivery/persistence failures pause rather than blindly replaying work.
+Replacement sessions preserve workspace, goal binding, native session lineage,
+and the active model and thinking level. If that selection cannot be restored,
+the goal stops before dispatch. Uncertain delivery or persistence failures pause
+rather than blindly replaying work.
 
 Liveness defaults and operator-owned `PI_GOAL_LIVENESS_SOFT_MS` /
 `PI_GOAL_LIVENESS_HARD_MS` are unchanged: idle diagnostics never stop productive

@@ -11,7 +11,7 @@ import { admitGoal, claimGoal, consumeReplacement, releaseGoal, reserveReplaceme
 import { markProgress, stopGoal, updateGoal } from "./goal-plan.js";
 import { collectChangedFiles, goalScopeForContext } from "./goal-helpers.js";
 import type { GoalDriver, GoalRuntime } from "./goal-runtime.js";
-import { cancelContinuationPending, refreshUi } from "./goal-runtime.js";
+import { cancelContinuationPending, refreshUi, sameModel } from "./goal-runtime.js";
 import type { GoalOwnerIdentity, GoalState } from "./goal-types.js";
 
 function sameOwner(state: GoalState | null, owner: GoalOwnerIdentity): state is GoalState {
@@ -61,6 +61,8 @@ export async function runGoalLoop(pi: ExtensionAPI, runtime: GoalRuntime, ctx: E
    } else {
     const reserved = await reserveReplacement(cwd, scope, driver, attempt);
     if (reserved.status !== "applied" || reserved.projection !== "complete") { return; }
+    const selection = { model: activeCtx.model, thinkingLevel: activeCtx.thinkingLevel };
+    driver.selection = selection;
     driver.handoff = true;
     let expectedSessionId: string | undefined;
     let delivered = false;
@@ -81,9 +83,14 @@ export async function runGoalLoop(pi: ExtensionAPI, runtime: GoalRuntime, ctx: E
       activeCtx = replacementCtx;
       await replacementCtx.waitForIdle();
       if (!replacementCtx.isIdle() || replacementCtx.hasPendingMessages() || runtime.stopRequested) { throw new Error("Replacement goal session is not idle"); }
+      if (!sameModel(replacementCtx.model, selection.model) || (selection.thinkingLevel !== undefined && replacementCtx.thinkingLevel !== selection.thinkingLevel)) {
+       driver.handoff = false;
+       throw new Error("Could not preserve the active model and thinking level in the replacement goal session");
+      }
       const consumed = await consumeReplacement(cwd, scope, driver, attempt);
       if (consumed.status !== "applied" || consumed.projection !== "complete") { throw new Error("Replacement reservation is stale or revoked"); }
       driver.handoff = false;
+      driver.selection = undefined;
       delivered = true;
       await replacementCtx.sendUserMessage(prompt);
      },

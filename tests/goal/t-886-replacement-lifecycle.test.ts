@@ -20,6 +20,7 @@ it("survives old shutdown, validates the new binding, and settles through reload
  await fixture.run();
  const state = await loadGoal(fixture.cwd, createGoalSessionScope(fixture.current()));
  expect(fixture.sends()).toBe(2);
+ expect(fixture.deliveredSelection()).toEqual({ model: selectedModel, thinkingLevel: "high" });
  expect(state?.turnsUsed).toBe(2);
  expect(state?.runActive).toBe(false);
  expect(state?.owner).toBeUndefined();
@@ -60,9 +61,23 @@ it("an unknown handoff outcome is interrupted rather than retried", async () => 
  await fixture.shutdown();
 });
 
-async function host(wrongCallback = false, holdFirst = false, unknownCallback = false) {
+it("pauses before dispatch when the replacement host refuses the selected model", async () => {
+ const fixture = await host(false, false, false, true);
+ await fixture.run();
+ const state = await loadGoal(fixture.cwd, createGoalSessionScope(fixture.current()));
+ expect(fixture.sends()).toBe(1);
+ expect(state?.runActive).toBe(false);
+ expect(state?.lastError).toContain("Could not preserve the active model and thinking level");
+ await fixture.shutdown();
+});
+
+const defaultModel = { provider: "fixture", id: "default" } as NonNullable<ExtensionContext["model"]>;
+const selectedModel = { ...defaultModel, id: "selected" };
+
+async function host(wrongCallback = false, holdFirst = false, unknownCallback = false, refuseModel = false) {
  const cwd = await mkdtemp(join(tmpdir(), "goal-real-replacement-")); dirs.push(cwd);
  let sends = 0;
+ let deliveredSelection: Pick<ExtensionContext, "model" | "thinkingLevel"> | undefined;
  interface Host {
   ctx: ExtensionCommandContext;
   emit(name: string, event: unknown): Promise<void>;
@@ -70,8 +85,10 @@ async function host(wrongCallback = false, holdFirst = false, unknownCallback = 
   invalidate(): void;
  }
  let current: Host;
- function create(manager: SessionManager): Host {
+ function create(manager: SessionManager, initial = false): Host {
   let stale = false;
+  let model = initial ? selectedModel : defaultModel;
+  let thinkingLevel: ExtensionContext["thinkingLevel"] = initial ? "high" : "low";
   const commands = new Map<string, (args: string, ctx: ExtensionCommandContext) => Promise<void>>();
   const handlers = new Map<string, Array<(event: unknown, ctx: ExtensionContext) => Promise<void>>>();
   function fresh() { if (stale) { throw new Error("STALE HOST ACCESS"); } }
@@ -81,11 +98,16 @@ async function host(wrongCallback = false, holdFirst = false, unknownCallback = 
    on: (name: string, callback: (event: unknown, ctx: ExtensionContext) => Promise<void>) => handlers.set(name, [...(handlers.get(name) ?? []), callback]),
    appendEntry: (type: string, data: unknown) => { fresh(); manager.appendCustomEntry(type, data); },
    sendMessage() { fresh(); },
+   setModel(next: typeof model) { fresh(); if (refuseModel) return false; model = next; thinkingLevel = "minimal"; return true; },
+   getThinkingLevel() { fresh(); return thinkingLevel; },
+   setThinkingLevel(level: typeof thinkingLevel) { fresh(); thinkingLevel = level; },
    sendUserMessage: () => { fresh(); sends++; if (!holdFirst) { void self.emit("agent_end", { messages: [{ role: "assistant", content: "done" }] }); } },
   };
   const ctx = {
    cwd,
    get sessionManager() { fresh(); return manager; },
+   get model() { fresh(); return model; },
+   get thinkingLevel() { fresh(); return thinkingLevel; },
    ui: { notify() { fresh(); }, setStatus() { fresh(); }, setWidget() { fresh(); } },
    waitForIdle: async () => { fresh(); }, isIdle: () => true, hasPendingMessages: () => false,
    newSession: async (options: Parameters<ExtensionCommandContext["newSession"]>[0]) => {
@@ -98,7 +120,7 @@ async function host(wrongCallback = false, holdFirst = false, unknownCallback = 
     await current.emit("session_start", { reason: "new" });
     if (unknownCallback) { return { cancelled: false }; }
     const callbackCtx = wrongCallback ? { ...current.ctx, sessionManager: SessionManager.inMemory(cwd) } : current.ctx;
-    await options?.withSession?.({ ...callbackCtx, sendMessage: async () => {}, sendUserMessage: async () => { sends++; await current.emit("agent_end", { messages: [{ role: "assistant", content: "done" }] }); } } as ReplacedSessionContext);
+    await options?.withSession?.({ ...callbackCtx, sendMessage: async () => {}, sendUserMessage: async () => { deliveredSelection = { model: current.ctx.model, thinkingLevel: current.ctx.thinkingLevel }; sends++; await current.emit("agent_end", { messages: [{ role: "assistant", content: "done" }] }); } } as ReplacedSessionContext);
     return { cancelled: false };
    },
   } as unknown as ExtensionCommandContext; // Fixture implements the used host capability only.
@@ -107,10 +129,10 @@ async function host(wrongCallback = false, holdFirst = false, unknownCallback = 
   return self;
  }
  const manager = SessionManager.inMemory(cwd);
- current = create(manager);
+ current = create(manager, true);
  const state = await createTextGoal(cwd, "real replacement fixture", createGoalSessionScope(current.ctx));
  await transactGoalAt(cwd, state.goalId, "absent", () => state);
  manager.appendCustomEntry(GOAL_BINDING_CUSTOM_TYPE, { goalId: state.goalId });
  await current.emit("session_start", { reason: "startup" });
- return { cwd, current: () => current.ctx, sends: () => sends, run: async () => { await current.commands.get("goal")?.("run --turns 2", current.ctx); }, shutdown: () => current.emit("session_shutdown", { reason: "quit" }) };
+ return { cwd, current: () => current.ctx, sends: () => sends, deliveredSelection: () => deliveredSelection, run: async () => { await current.commands.get("goal")?.("run --turns 2", current.ctx); }, shutdown: () => current.emit("session_shutdown", { reason: "quit" }) };
 }
