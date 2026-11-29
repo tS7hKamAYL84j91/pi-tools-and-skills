@@ -1,32 +1,18 @@
 /** Relative-link validation for tracked Markdown (decision 068). */
 
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { execFileSync } from "node:child_process";
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
-const SKIP_DIRS = new Set([
-	".git",
-	".pi",
-	".venv-semgrep",
-	".workers",
-	"build",
-	"coverage",
-	"dist",
-	"dist-npm",
-	"node_modules",
-	"out",
-]);
-
-function markdownFiles(root: string): string[] {
-	const files: string[] = [];
-	if (!existsSync(root)) return files;
-	for (const entry of readdirSync(root)) {
-		if (SKIP_DIRS.has(entry)) continue;
-		const path = join(root, entry);
-		if (statSync(path).isDirectory()) files.push(...markdownFiles(path));
-		else if (path.endsWith(".md")) files.push(relative(process.cwd(), path));
-	}
-	return files;
+function trackedMarkdown(cwd: string): string[] {
+	return execFileSync("git", ["ls-files", "-z", "--deduplicate", "--", "*.md"], {
+		cwd,
+		encoding: "utf8",
+	})
+		.split("\0")
+		.filter(Boolean);
 }
 
 /** Drop fenced code blocks so illustrative `[text](path)` examples are not link-checked. */
@@ -54,11 +40,15 @@ function relativeLinkTargets(markdown: string): string[] {
 describe("docs hygiene", () => {
 	it("relative links in tracked Markdown resolve", () => {
 		const broken: string[] = [];
-		for (const file of markdownFiles(".")) {
-			for (const target of relativeLinkTargets(readFileSync(file, "utf8"))) {
+		const root = realpathSync(fileURLToPath(new URL("../..", import.meta.url)));
+		for (const file of trackedMarkdown(root)) {
+			const path = resolve(root, file);
+			// Deleted files, symlinks and symlinked ancestors are not working-tree documents to read.
+			if (!lstatSync(path, { throwIfNoEntry: false })?.isFile() || realpathSync(path) !== path) continue;
+			for (const target of relativeLinkTargets(readFileSync(path, "utf8"))) {
 				const clean = (target.split("#")[0] ?? "").split("?")[0] ?? "";
 				if (clean.length === 0) continue;
-				if (!existsSync(resolve(dirname(file), clean))) broken.push(`${file} -> ${target}`);
+				if (!existsSync(resolve(dirname(path), clean))) broken.push(`${file} -> ${target}`);
 			}
 		}
 
