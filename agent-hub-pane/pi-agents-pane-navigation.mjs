@@ -5,7 +5,7 @@ import { agyLauncher, agyLaunchMatches, agyPaneExited, agyPaneMatches, selectAgy
 import { setTimeout as delay } from "node:timers/promises";
 
 /** Fixed Zellij queries/actions only; never a shell or input injection. */
-export function runZellij(args, { signal } = {}) {
+function runZellij(args, { signal } = {}) {
 	if (signal?.aborted) return Promise.reject(new Error("Navigation cancelled"));
 	return new Promise((resolveCall, reject) => {
 		let response;
@@ -24,6 +24,34 @@ export function runZellij(args, { signal } = {}) {
 			else resolveCall(stdout);
 		});
 	});
+}
+
+export async function jumpToLeadTab(identity, target, refresh, { signal, current, onDispatch }) {
+	const run = (...args) => runZellij(["--session", identity.sessionName, "action", ...args], { signal });
+	const getActive = async () => {
+		const tabs = JSON.parse(await run("list-tabs", "--json"));
+		const active = tabs.filter((tab) => tab?.active === true);
+		return active.length === 1 ? active[0].tab_id : undefined;
+	};
+	const panes = JSON.parse(await run("list-panes", "--json", "--all"));
+	if (!Array.isArray(panes) || panes.length > 4096) return "Tab unavailable";
+	const find = (id) => panes.filter((pane) => pane?.is_plugin === false && pane.id === id);
+	const own = find(identity.paneId), dest = find(target.paneId);
+	const usable = (pane) => Number.isSafeInteger(pane.tab_id) && pane.tab_id >= 0 &&
+		pane.exited === false && pane.is_selectable !== false && pane.is_suppressed !== true;
+	if (own.length !== 1 || dest.length !== 1 || !usable(own[0]) || !usable(dest[0]) ||
+		own[0].is_focused !== true || own[0].is_floating !== false ||
+		typeof dest[0].pane_cwd !== "string" || !isAbsolute(dest[0].pane_cwd) || resolve(dest[0].pane_cwd) !== target.cwd ||
+		await getActive() !== own[0].tab_id) return "Tab unavailable";
+	// Zellij's CLI tab switch cannot address a specific attached client.
+	const clients = (await run("list-clients")).trim().split("\n");
+	if (clients.length !== 2 || !/^CLIENT_ID\s+ZELLIJ_PANE_ID\s+RUNNING_COMMAND$/.test(clients[0]) ||
+		/^\s*\d+\s+(terminal_\d+)(?:\s|$)/.exec(clients[1])?.[1] !== `terminal_${identity.paneId}`) return "Focus this pane with one client";
+	if (!current() || JSON.stringify(refresh()) !== JSON.stringify(target)) return "Lead changed; try again";
+	if (own[0].tab_id === dest[0].tab_id) return "Already on this tab";
+	onDispatch();
+	await run("go-to-tab-by-id", String(dest[0].tab_id));
+	return await getActive() === dest[0].tab_id ? "Tab jump verified" : "Tab jump not verified";
 }
 
 function recordPane(row) {
@@ -403,7 +431,7 @@ export function createNavigator(identity, run = runZellij) {
 }
 
 /** Bounded incremental decoder. Paste and control-string payloads never become actions. */
-export function inputParser() {
+export function inputParser(sections = false) {
 	let mode = "text",
 		sequence = "",
 		pasteEnd = 0,
@@ -491,6 +519,7 @@ export function inputParser() {
 			else if (char === "y" || char === "Y") events.push({ type: "confirm" });
 			else if (char === "n" || char === "N") events.push({ type: "cancel" });
 			else if (char === "l") events.push({ type: "lead" });
+			else if (sections && char === "\t") events.push({ type: "section" });
 			else if (char === "q") events.push({ type: "quit" });
 			else if (char === "j" || char === "k")
 				events.push({ type: "move", delta: char === "j" ? 1 : -1 });

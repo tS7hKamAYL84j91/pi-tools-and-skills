@@ -94,23 +94,27 @@ UI responsiveness and cheap background-check latency.
 
 ## Office Leads pane (opt-in)
 
-Add `pi-office-leads-pane --roster /absolute/path/to/leads.json` as a separate
-**tiled** pane in a Zellij layout. Without this pane the usual scoped Hub is
-unchanged. Use an owned `0600` file in an owned `0700` directory, for example:
+Add `--roster /absolute/path/to/leads.json` to the existing tiled
+`pi-agents-pane --scope <lead>` command in your Zellij layout. The scoped Hub and
+Office Leads stack inside the same terminal, using the same rows and colors.
+Without the flag, the scoped Hub is unchanged. Use an owned `0600` file in an
+owned `0700` directory, for example:
 
 ```json
 {"version":1,"leads":["desk","review"]}
 ```
 
 The roster contains canonical, case-sensitive Hub `declared_name` labels for
-native global roots, not display aliases or tab names. The pane watches the
-local Hub registry for changes and renders one status row per lead. Use ↑/↓
-or `j`/`k` to select, Enter to jump and `q` to quit. Enter checks the live
-registry and the current Zellij pane inventory before switching to the target's
-tab by stable ID. Stale, missing, ambiguous and other-session targets cannot
-jump. Jump requires Zellij 0.44.1 and one attached client focused on the Office
-Leads pane. It switches tabs only; it does not focus the target's pane or provide
-inbox, worker or lifecycle controls.
+native global roots, not display aliases or tab names. The office section updates
+on the normal Hub refresh. When the terminal is fewer than nine rows tall, only
+Hub is shown. Press Tab to move selection between the sections, or click an
+Office Leads row to select it. Use ↑/↓ or `j`/`k` to move and `q` to quit. The
+Hub section retains its normal controls. With Office Leads selected, Enter checks
+the live registry and the current Zellij pane inventory before switching to the
+target's tab by stable ID. Stale, missing, ambiguous and other-session targets
+cannot jump. Jump requires Zellij 0.44.1 and one attached client focused on the
+Hub terminal. It switches tabs only; it neither focuses the target pane nor
+provides inbox, worker or lifecycle controls.
 
 Disposable acceptance: `python3 agent-hub-pane/test-office-leads-zellij.py`.
 

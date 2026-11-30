@@ -1,3 +1,0 @@
-#!/usr/bin/env node
-import { main } from './pi-office-leads-pane.mjs';
-main();

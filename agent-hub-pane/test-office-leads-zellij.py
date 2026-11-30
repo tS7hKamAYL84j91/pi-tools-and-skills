@@ -21,7 +21,8 @@ HERE = Path(__file__).resolve().parent
 
 def fixture(root, enabled):
     session = f"office-leads-test-{uuid.uuid4().hex[:12]}"
-    env = {"PATH": os.environ["PATH"], "TERM": "xterm-256color", "SHELL": "/bin/sh"}
+    env = {"PATH": os.environ["PATH"], "TERM": "xterm-256color", "SHELL": "/bin/sh",
+           "PI_AGENTS_PANE_STARTUP_DELAY": "0"}
     for key in ("HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR", "ZELLIJ_SOCKET_DIR"):
         path = root / key
         path.mkdir(mode=0o700)
@@ -38,9 +39,9 @@ from pathlib import Path
 name = sys.argv[1]
 pane = os.environ['ZELLIJ_PANE_ID'].removeprefix('terminal_')
 now = int(time.time() * 1000)
-record = dict(id=name, name='display-alias', declared_name=name, pid=os.getpid(), cwd=os.getcwd(),
+record = dict(id=name, name=name if name == 'desk' else 'display-alias', declared_name=name, pid=os.getpid(), cwd=os.getcwd(),
               startedAt=now, heartbeat=now if name != 'stale' else now - 60000,
-              status='waiting', visibility='global', zellij=dict(sessionName=os.environ['ZELLIJ_SESSION_NAME'], paneId=int(pane)))
+              status='waiting', model='fixture', visibility='global', zellij=dict(sessionName=os.environ['ZELLIJ_SESSION_NAME'], paneId=int(pane)))
 registry = Path.home() / '.pi/agents'
 while not registry.is_dir():
     time.sleep(0.05)
@@ -50,12 +51,11 @@ time.sleep(60)
     layout = root / "layout.kdl"
     quote = lambda value: json.dumps(str(value))
     hub = quote(HERE / 'pi-agents-pane')
-    office = quote(HERE / 'pi-office-leads-pane')
-    office_layout = f'pane name="office" command={office} {{ args "--roster" {quote(roster)}; }}' if enabled else ""
+    office_args = f'"--roster" {quote(roster)}' if enabled else ""
     layout.write_text(f'''layout {{
  tab name="source" focus=true {{
-  {office_layout}
-  pane name="hub" command={hub} {{ args "--scope" "not-an-office-lead"; }}
+  pane name="hub" size="70%" command={hub} {{ args "--scope" "desk" "--interval" "0.25" {office_args}; }}
+  pane name="desk" command="python3" cwd={quote(root)} {{ args {quote(agent)} "desk"; }}
  }}
  tab name="target" {{
   pane name="alpha" command="python3" cwd={quote(root)} {{ args {quote(agent)} "alpha"; }}
@@ -116,74 +116,101 @@ time.sleep(60)
             panes = inventory()
             return panes if any(p["title"] == "hub" for p in panes) else None
         found = until(find_hub, "Hub pane not found")
-        offices = [p for p in found if p["title"] == "office"]
-        if not enabled:
-            assert not offices
-            scoped = next(p for p in found if p["title"] == "hub")
-            pane = action("new-pane", "--tab-id", str(scoped["tab_id"]), "--direction", "down", "--name", "Office Leads",
-                          "--", str(HERE / "pi-office-leads-pane"), "--roster", str(roster)).strip()
-            assert re.fullmatch(r"terminal_\d+", pane), pane
-            target = int(pane.removeprefix("terminal_"))
-            until(lambda: any(p["id"] == target and not p["is_plugin"] and not p["exited"] and p["tab_id"] == scoped["tab_id"]
-                              for p in inventory()), "added Office Leads pane did not retain the scoped Hub tab")
-            until(lambda: "Office Leads" in action("dump-screen", "--pane-id", pane), "added pane did not render")
-            assert any(p["id"] == scoped["id"] and not p["is_plugin"] and not p["exited"] for p in inventory())
-            return
-        assert len(offices) == 1
-        office_id = str(offices[0]["id"])
+        hub_pane = next(p for p in found if p["title"] == "hub")
+        hub_id = f'terminal_{hub_pane["id"]}'
+        source_terminals = [p for p in found if p["tab_id"] == hub_pane["tab_id"] and not p["is_plugin"]]
+        assert sorted(p["title"] for p in source_terminals) == ["desk", "hub"], source_terminals
         def active():
             tabs = json.loads(action("list-tabs", "--json"))
             return next((tab["name"] for tab in tabs if tab.get("active") is True), None)
-        screen = lambda: action("dump-screen", "--pane-id", office_id)
+        def screen(*flags):
+            return action("dump-screen", "--pane-id", hub_id, *flags)
         def key(*values):
-            action("write", "--pane-id", office_id, *map(str, values))
-        until(lambda: "missing alpha" in screen(), "initial missing row not rendered")
+            action("write", "--pane-id", hub_id, *map(str, values))
         registry.mkdir(parents=True, mode=0o700)
-        until(lambda: all(row in screen() for row in ("live alpha", "stale stale", "missing missing")), "roster did not update when Hub registry appeared")
+        until(lambda: "W desk" in screen(), "scoped Hub row did not render")
+        if not enabled:
+            assert "Office Leads" not in screen()
+            return
+        def both():
+            view = screen()
+            return all(text in view for text in ("desk · hub", "W desk", "Office Leads", "W alpha", "S stale", "? missing"))
+        until(both, "both sections did not render in the Hub terminal")
         assert active() == "source", action("list-tabs", "--json")
-        action("focus-pane-id", f"terminal_{office_id}")
-        original_cols = next(p["pane_columns"] for p in inventory() if str(p["id"]) == office_id)
+        action("focus-pane-id", hub_id)
+        def styled(label, inverted=False):
+            return any(label in line and "38;2;167;152;215" in line and
+                       (not inverted or "\x1b[7m" in line) for line in screen("--ansi").splitlines())
+        until(lambda: styled("W desk", inverted=True) and styled("W alpha"), "shared row palette or Hub selection missing")
+        key(108)
+        until(lambda: "lead: desk" in screen(), "scoped lead control did not work")
+        key(99)
+        until(lambda: "Close #" in screen(), "scoped close did not arm")
+        key(110)
+        until(lambda: "Close cancelled" in screen(), "scoped close did not cancel")
+        key(110)
+        until(lambda: "Name:" in screen(), "scoped New did not open")
+        key(27)
+        until(lambda: "New agent cancelled" in screen(), "scoped New did not cancel")
+        desk_id = next(f'terminal_{p["id"]}' for p in source_terminals if p["title"] == "desk")
+        def client_focused(pane):
+            return re.search(rf"^\s*\d+\s+{pane}\s", action("list-clients"), re.M)
+        until(lambda: client_focused(hub_id), "attached client not focused before scoped Enter")
+        os.write(master, b"\r")
+        until(lambda: client_focused(desk_id), "scoped Enter did not focus the local agent")
+        assert active() == "source"
+        action("focus-pane-id", hub_id)
+        key(9)
+        until(lambda: styled("W alpha", inverted=True) and "Enter:jump" in screen(), "Office selection style did not match Hub")
+        key(9)
+        until(lambda: styled("W desk", inverted=True), "Tab did not return selection to Hub")
+        alpha_line = next(i for i, line in enumerate(screen().splitlines(), 1) if "W alpha" in line)
+        key(*b"\x1b[<0;2;" + str(alpha_line).encode() + b"M")
+        until(lambda: styled("W alpha", inverted=True), "click did not select the Office row")
+        assert active() == "source"
+        original_cols = hub_pane["pane_columns"]
         resize(master, 27)
         client.send_signal(signal.SIGWINCH)
-        until(lambda: next(p["pane_columns"] for p in inventory() if str(p["id"]) == office_id) < original_cols, "pane did not resize")
-        until(lambda: "> live alpha" in screen() and "Select" in screen() and "Quit" not in screen(), "clipped redraw not observed")
+        until(lambda: next(p["pane_columns"] for p in inventory() if p["id"] == hub_pane["id"]) < original_cols, "pane did not resize")
+        until(lambda: all(text in screen() for text in ("W desk", "Office Leads", "W alpha", "Enter:jump")), "narrow redraw lost a section")
         key(106)
-        until(lambda: "> stale stale" in screen(), "stale row not selected")
+        until(lambda: any("S stale" in line and "\x1b[7m" in line for line in screen("--ansi").splitlines()), "stale row not selected")
         key(13)
         until(lambda: "No verified target" in screen(), "stale target not refused")
         assert active() == "source"
         key(106)
-        until(lambda: "> missing missing" in screen(), "missing row not selected")
+        until(lambda: any("? missing" in line and "\x1b[7m" in line for line in screen("--ansi").splitlines()), "missing row not selected")
         key(13)
         until(lambda: "No verified target" in screen(), "missing target not refused")
         assert active() == "source"
         path = registry / "alpha.json"
         alpha = json.loads(path.read_text())
         key(107, 107)
-        until(lambda: "> live alpha" in screen(), "live row not selected")
+        until(lambda: styled("W alpha", inverted=True), "live row not selected")
         path.write_text(json.dumps({**alpha, "zellij": {**alpha["zellij"], "sessionName": "other-session"}}))
-        until(lambda: "> no local pane alpha" in screen(), "other-session lead not refused")
+        until(lambda: "? alpha" in screen() and "no local pane" in screen(), "other-session lead not refused")
         key(13)
         until(lambda: "No verified target" in screen(), "other-session target request did not return a refusal")
         assert active() == "source"
         path.write_text(json.dumps(alpha))
         duplicate = registry / "duplicate.json"
         duplicate.write_text(json.dumps({**alpha, "id": "duplicate"}))
-        until(lambda: "> ambiguous alpha" in screen(), "duplicate lead not refused")
+        until(lambda: "B alpha" in screen() and "ambiguous" in screen(), "duplicate lead not refused")
         key(13)
         until(lambda: "No verified target" in screen(), "ambiguous target request did not return a refusal")
         assert active() == "source"
         duplicate.unlink()
-        until(lambda: "> live alpha" in screen(), "watcher did not restore the live row")
+        until(lambda: "W alpha" in screen(), "registry refresh did not restore the live row")
         replacement = registry.with_name("next-agents")
         replacement.mkdir(mode=0o700)
         registry.rename(registry.with_name("old-agents"))
         replacement.rename(registry)
-        until(lambda: "> missing alpha" in screen(), "registry replacement not observed")
+        until(lambda: "? alpha" in screen(), "registry replacement not observed")
         path.write_text(json.dumps(alpha))
-        until(lambda: "> live alpha" in screen(), "watcher did not follow the replacement registry")
-        action("focus-pane-id", f"terminal_{office_id}")
-        until(lambda: re.search(rf"^\s*\d+\s+terminal_{office_id}\s", action("list-clients"), re.M), "attached fixture client did not focus Office Leads")
+        until(lambda: styled("W alpha", inverted=True), "refresh did not follow the replacement registry")
+        if not client_focused(hub_id):
+            action("focus-pane-id", hub_id)
+        until(lambda: client_focused(hub_id), "attached fixture client did not focus the Hub")
         os.write(master, b"\r")
         until(lambda: active() == "target", "the live lead tab was not selected")
         until(lambda: re.search(r"Tab jump veri", screen()), "in-pane jump receipt missing")
@@ -206,4 +233,4 @@ if __name__ == "__main__":
     for enabled in (False, True):
         with tempfile.TemporaryDirectory(prefix="office-leads-test-") as temp:
             fixture(Path(temp), enabled)
-    print("Office Leads: opt-out, targeted tiled add, resize, stale/missing/duplicate/foreign refusal, registry replacement, and real tab-jump receipt verified")
+    print("Office Leads: opt-out, shared single-terminal layout and styling, scoped controls, narrow resize, refusal cases, registry replacement, and tab-jump receipt verified")

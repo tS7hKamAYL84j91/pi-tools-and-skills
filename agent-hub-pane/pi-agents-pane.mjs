@@ -7,17 +7,19 @@ import {
 	closeSync,
 	constants,
 	fstatSync,
+	lstatSync,
 	openSync,
 	opendirSync,
 	readSync,
 	readFileSync,
+	realpathSync,
 } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { stripVTControlCharacters } from "node:util";
-import { ownPaneIdentity } from "../extensions/pi-agent-hub/registry/zellij-pane.mjs";
-import { createNavigator, inputParser } from "./pi-agents-pane-navigation.mjs";
+import { ownPaneIdentity, paneIdentity } from "../extensions/pi-agent-hub/registry/zellij-pane.mjs";
+import { createNavigator, inputParser, jumpToLeadTab } from "./pi-agents-pane-navigation.mjs";
 import { agyRows } from "./pi-agents-pane-agy.mjs";
 import { Input } from "@earendil-works/pi-tui";
 
@@ -373,6 +375,62 @@ const DARK_COLORS = {
 	muted: [157, 165, 169],
 };
 
+function readRoster(path) {
+	if (!isAbsolute(path) || resolve(path) !== path || realpathSync(path) !== path) throw new Error();
+	const dir = lstatSync(dirname(path));
+	const uid = process.getuid();
+	if (!dir.isDirectory() || dir.uid !== uid || (dir.mode & 0o7777) !== 0o700) throw new Error();
+	const value = readBoundedJson(path, (stat) => stat.uid === uid && stat.nlink === 1 && (stat.mode & 0o7777) === 0o600, 4096);
+	if (!value || Object.keys(value).length !== 2 || value.version !== 1 ||
+		!Array.isArray(value.leads) || !value.leads.length || value.leads.length > 32 ||
+		!value.leads.every((lead) => typeof lead === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(lead)) ||
+		new Set(value.leads.map((lead) => lead.toLowerCase())).size !== value.leads.length) throw new Error();
+	return value.leads;
+}
+
+function officeRecords(registry) {
+	const result = [];
+	try {
+		if (realpathSync(registry) !== registry) return [];
+		const dir = opendirSync(registry);
+		try {
+			let count = 0;
+			for (let entry = dir.readSync(); entry; entry = dir.readSync()) {
+				if (++count > MAX_FILES) return [];
+				if (!entry.isFile() || !entry.name.endsWith(".json") || entry.name === "namespace-owners.json") continue;
+				const row = recordFile(join(registry, entry.name));
+				if (row && `${row.id}.json` === entry.name && row.kind !== "external") result.push(row);
+			}
+		} finally { dir.closeSync(); }
+	} catch { return []; }
+	return result;
+}
+
+function officeRows(registry, leads, identity) {
+	const all = officeRecords(registry), now = Date.now();
+	const hint = (row) => Number.isSafeInteger(row.zellij?.paneId)
+		? paneIdentity(row.zellij.sessionName, String(row.zellij.paneId)) : undefined;
+	return leads.map((name) => {
+		const entry = { id: name, name };
+		const matches = all.filter((row) => row.declared_name === name && !row.parentId && !row.namespace && row.visibility === "global");
+		if (!matches.length) return { ...entry, status: "unknown", detail: "missing" };
+		if (matches.length !== 1) return { ...entry, status: "blocked", detail: "ambiguous" };
+		const row = matches[0], pane = hint(row);
+		const model = row.model, navigation = { startedAt: row.startedAt };
+		// Match Agent Hub's heartbeat freshness window.
+		if (row.status === "terminated" || !Number.isFinite(row.heartbeat) || row.heartbeat > now ||
+			now - row.heartbeat >= 30_000 || processState(row) !== "live") return { ...entry, model, navigation, status: "stalled", detail: "stale" };
+		if (!pane || pane.sessionName !== identity.sessionName || pane.paneId === identity.paneId ||
+			typeof row.cwd !== "string" || !isAbsolute(row.cwd)) return { ...entry, model, navigation, status: "unknown", detail: "no local pane" };
+		const claims = all.filter((entry) => {
+			const other = hint(entry);
+			return other?.sessionName === pane.sessionName && other.paneId === pane.paneId;
+		});
+		if (claims.length !== 1) return { ...entry, model, navigation, status: "blocked", detail: "ambiguous" };
+		return { ...entry, model, navigation, status: safeText(row.status), target: { id: row.id, pid: row.pid, startedAt: row.startedAt, cwd: resolve(row.cwd), paneId: pane.paneId } };
+	});
+}
+
 function shortModel(model) {
 	if (!model) return "";
 	const clean = safeText(model).split("/").pop() ?? "";
@@ -403,7 +461,7 @@ function rowLines(row, width) {
 	const title = `${titlePrefix}${name}`;
 
 	// Details line elements: "<status> │ <model> │ up <age>"
-	const detailsParts = [status];
+	const detailsParts = [row.detail ?? status];
 	if (model) detailsParts.push(model);
 	if (age) detailsParts.push(`up ${age}`);
 	const details = detailsParts.join(" │ ");
@@ -456,11 +514,11 @@ export function render(
 	const roles = new Map([[0, view.error ? "error" : "accent"]]);
 	if (view.error) lines.push({ rowId: null, text: `${view.error}: ${view.path}` });
 	else {
-		const header = interaction.chosenLeadName
+		const header = view.heading ?? (interaction.chosenLeadName
 			? `lead: ${safeText(interaction.chosenLeadName)}`
-			: `${view.scope} · hub${view.leadState === "resolved" ? "" : ` (${view.leadState})`}`;
+			: `${view.scope} · hub${view.leadState === "resolved" ? "" : ` (${view.leadState})`}`);
 		const headerText =
-			clip(header, width) === header
+			view.heading || clip(header, width) === header
 				? header
 				: view.leadState !== "resolved"
 					? `hub (${view.leadState})`
@@ -495,11 +553,11 @@ export function render(
 	roles.set(shown.length, "dim");
 	shown.push({
 		rowId: null,
-		text: interaction.enabled
+		text: interaction.footer ?? (interaction.enabled
 			? width >= 27
 				? "n:new c:close l:lead q:quit"
 				: "n+ c- l:lead q:quit"
-			: "q:quit",
+			: "q:quit"),
 	});
 	return `${shown
 		.slice(0, height)
@@ -519,7 +577,7 @@ export function render(
 }
 
 const USAGE =
-	"pi-agents-pane --scope <lead> [--registry <dir>] [--interval <seconds>] [--once] [--json] [--no-color] [--mcp-config <private-json>]\n" +
+	"pi-agents-pane --scope <lead> [--registry <dir>] [--interval <seconds>] [--once] [--json] [--no-color] [--mcp-config <private-json>] [--roster <private-json>]\n" +
 	"Refresh cadence: --interval beats PI_AGENTS_PANE_INTERVAL (0.25–3600), which beats the 2 s default.\n" +
 	"PI_AGENTS_PANE_STARTUP_DELAY: pause automatic redraws initially (default 20 s, range 0–3600; 0 disables).\n";
 
@@ -560,7 +618,7 @@ export function parseArgs(args) {
 			options.once = true;
 		} else if (arg === "--no-color") {
 			options.noColor = true;
-		} else if (["--scope", "--registry", "--interval", "--mcp-config"].includes(arg)) {
+		} else if (["--scope", "--registry", "--interval", "--mcp-config", "--roster"].includes(arg)) {
 			const value = args[++i];
 			if (!value || value.startsWith("--"))
 				throw new Error("missing option value");
@@ -579,6 +637,7 @@ export function parseArgs(args) {
 	)
 		throw new Error("interval must be 0.25–3600 seconds");
 	if (options.once && options["mcp-config"]) throw new Error("MCP requires an interactive sidebar");
+	if (options.once && options.roster) throw new Error("Office Leads requires an interactive Zellij sidebar");
 	return options;
 }
 
@@ -628,8 +687,19 @@ export function main(args = process.argv.slice(2)) {
 		paneId: process.env.ZELLIJ_PANE_ID,
 		interactive: input,
 	});
+	let leads;
+	if (options.roster) {
+		try {
+			if (!identity) throw new Error();
+			leads = readRoster(options.roster);
+		} catch {
+			process.stderr.write("Office Leads requires an interactive Zellij sidebar and --roster <owned private JSON>.\n");
+			process.exitCode = 2;
+			return;
+		}
+	}
 	const navigator = createNavigator(identity);
-	const parseInput = inputParser();
+	const parseInput = inputParser(Boolean(leads));
 	let timer,
 		startupTimer,
 		startupPaused = options.startupDelay > 0,
@@ -656,6 +726,7 @@ export function main(args = process.argv.slice(2)) {
 		// modal arming revalidates identity and focus before using the live pane.
 		context = identity ? { own: { id: identity.paneId, is_focused: false } } : null;
 	let lastFrame, lastWidth, lastHeight;
+	let office = [], officeActive = false, officeIndex = 0, officeOffset = 0, officeLines = [], hubHeight = 0;
 	let mcp, paneLimit = 32, mutationsInhibited = false;
 	const actionView = () => designateLead(
 		snapshot(options.registry, options.scope, undefined, true), chosenLeadId,
@@ -694,8 +765,10 @@ export function main(args = process.argv.slice(2)) {
 		// Keep reporting across focus changes; each action revalidates focus.
 		// Otherwise returning clicks are lost until the next polling tick.
 		setMouse(enabled);
-		if (rescan || !registryView)
+		if (rescan || !registryView) {
 			registryView = snapshot(options.registry, options.scope, undefined, input);
+			if (leads) office = officeRows(options.registry, leads, identity);
+		}
 		view = designateLead(registryView, chosenLeadId);
 		const rows = view.records ?? [];
 		let index = rows.findIndex((row) => row.id === selectedId);
@@ -705,36 +778,48 @@ export function main(args = process.argv.slice(2)) {
 			initialized = true;
 		} else if (index < 0 && initialized) {
 			confirmation = undefined;
-			notice = "selected agent left the registry";
+			if (!officeActive) notice = "selected agent left the registry";
 		} else if (notice === "selected agent left the registry") notice = "";
 		index = Math.max(0, index);
 		const height = Math.max(1, (process.stdout.rows || 40) - 1);
+		const width = Math.max(1, (process.stdout.columns || 80) - 1);
+		// Stack the sections so both keep the full width of a narrow sidebar.
+		const officeHeight = leads && height >= 8
+			? Math.min(Math.floor(height / 2), office.reduce((n, row) => n + rowLines(row, width).length, 2))
+			: 0;
+		if (!officeHeight) officeActive = false;
+		hubHeight = height - officeHeight;
 		const capacity = Math.max(
 			0,
-			height - 2 - (notice ? 1 : 0) - (view.skipped || view.truncated ? 1 : 0),
+			hubHeight - 2 - (notice ? 1 : 0) - (view.skipped || view.truncated ? 1 : 0),
 		);
 		if (index < offset) offset = index;
 		if (capacity > 0 && index >= offset + capacity)
 			offset = index - capacity + 1;
-		const width = Math.max(1, (process.stdout.columns || 80) - 1);
 		const paging = pageRows(rows, selectedId, offset, capacity, width);
 		offset = paging.offset;
 		const page = paging.page;
 		visibleLines = paging.lines;
-		const frame = render(
-				view.error ? view : { ...view, records: page },
-				Math.max(1, (process.stdout.columns || 80) - 1),
-				height,
-				tty && !options.noColor,
-				{
-					enabled,
-					selectedId,
-					notice,
-					chosenLeadName: chosenLeadId
-						? rows.find((row) => row.id === chosenLeadId)?.name
-						: undefined,
-				},
-			);
+		const color = tty && !options.noColor;
+		let frame = render(view.error ? view : { ...view, records: page }, width, hubHeight, color, {
+			enabled,
+			selectedId: officeActive ? undefined : selectedId,
+			notice,
+			chosenLeadName: chosenLeadId ? rows.find((row) => row.id === chosenLeadId)?.name : undefined,
+		});
+		officeLines = [];
+		if (officeHeight) {
+			const officeId = office[officeIndex].id;
+			const paging = pageRows(office, officeId, officeOffset, officeHeight - 2, width);
+			officeOffset = paging.offset;
+			officeLines = paging.lines;
+			frame += "\n".repeat(hubHeight - (frame.split("\n").length - 1));
+			frame += render({ heading: "Office Leads", records: paging.page }, width, officeHeight, color, {
+				enabled: enabled && officeActive,
+				selectedId: officeId,
+				footer: officeActive ? "Tab:Hub Enter:jump" : "Tab:Office Leads",
+			});
+		}
 		// Avoid making Zellij repaint unchanged frames; dimensions invalidate them.
 		if (tty && frame === lastFrame && width === lastWidth && height === lastHeight) return;
 		if (tty && lastFrame !== undefined && width === lastWidth && height === lastHeight) {
@@ -857,6 +942,7 @@ export function main(args = process.argv.slice(2)) {
 		if (tty && !outputBroken) process.stdout.write("\x1b[?25h");
 	};
 	cleanup = stop;
+	const moveOffice = (delta) => { officeIndex = Math.max(0, Math.min(office.length - 1, officeIndex + delta)); };
 	const key = async (data) => {
 		if (stopped) return;
 		const raw = data.toString();
@@ -877,8 +963,11 @@ export function main(args = process.argv.slice(2)) {
 					notice = "Action cancelled";
 					const rows = view?.records ?? [];
 					for (const event of moves) {
-						const index = rows.findIndex((row) => row.id === selectedId);
-						selectedId = rows[Math.max(0, Math.min(rows.length - 1, index + event.delta))]?.id;
+						if (officeActive) moveOffice(event.delta);
+						else {
+							const index = rows.findIndex((row) => row.id === selectedId);
+							selectedId = rows[Math.max(0, Math.min(rows.length - 1, index + event.delta))]?.id;
+						}
 					}
 				}
 			} else notice = "Action pending; input not queued";
@@ -1012,7 +1101,45 @@ export function main(args = process.argv.slice(2)) {
 				stop();
 				return;
 			}
-			if (!enabled || !view?.records?.length) continue;
+			if (!enabled) continue;
+			if (!confirmation && event.type === "section" && raw === "\t" && officeLines.length) {
+				officeActive = !officeActive;
+				notice = "";
+				draw(false);
+				continue;
+			}
+			if (event.type === "click" && officeLines.length && event.x >= 1 && event.x < (process.stdout.columns || 80)) {
+				const officeId = officeLines[event.y - hubHeight - 2];
+				if (officeId) {
+					confirmation = undefined;
+					officeActive = true;
+					officeIndex = office.findIndex((row) => row.id === officeId);
+					notice = "";
+					draw(false);
+					continue;
+				}
+				if (event.y >= 2 && event.y < 2 + visibleLines.length) officeActive = false;
+			}
+			if (officeActive) {
+				if (event.type === "move") {
+					moveOffice(event.delta);
+					notice = "";
+					draw(false);
+				} else if (event.type === "focus" && (raw === "\r" || raw === "\n")) {
+					const row = office[officeIndex];
+					const visible = () => officeActive && officeLines.includes(row.id);
+					const refresh = () => visible() ? officeRows(options.registry, leads, identity)[officeIndex]?.target : undefined;
+					if (!visible() || !row.target || JSON.stringify(refresh()) !== JSON.stringify(row.target)) {
+						notice = "No verified target";
+						draw();
+					} else await operate(async (options) => {
+						const result = await jumpToLeadTab(identity, row.target, refresh, options);
+						if (options.current()) notice = result;
+					});
+				}
+				continue;
+			}
+			if (!view?.records?.length) continue;
 			let index = view.records.findIndex((row) => row.id === selectedId);
 			if (event.type === "close") {
 				if (!visibleLines.includes(selectedId)) continue;
