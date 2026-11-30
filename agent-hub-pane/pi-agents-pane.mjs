@@ -45,7 +45,7 @@ export function clip(value, width) {
 	return result;
 }
 
-function readBoundedJson(path) {
+export function readBoundedJson(path, accept = () => true, limit = MAX_RECORD) {
 	let fd;
 	try {
 		fd = openSync(
@@ -53,10 +53,10 @@ function readBoundedJson(path) {
 			constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
 		);
 		const stat = fstatSync(fd);
-		if (!stat.isFile() || stat.size > MAX_RECORD) return null;
+		if (!stat.isFile() || stat.size > limit || !accept(stat)) return null;
 		const buffer = Buffer.alloc(stat.size + 1);
 		const count = readSync(fd, buffer, 0, buffer.length, 0);
-		if (count > MAX_RECORD) return null;
+		if (count > stat.size) return null;
 		return JSON.parse(buffer.subarray(0, count).toString("utf8"));
 	} catch {
 		return null;
@@ -65,7 +65,7 @@ function readBoundedJson(path) {
 	}
 }
 
-function recordFile(path) {
+export function recordFile(path) {
 	const value = readBoundedJson(path);
 	return value &&
 		typeof value.id === "string" &&

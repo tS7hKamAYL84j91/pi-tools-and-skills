@@ -5,7 +5,7 @@ import { agyLauncher, agyLaunchMatches, agyPaneExited, agyPaneMatches, selectAgy
 import { setTimeout as delay } from "node:timers/promises";
 
 /** Fixed Zellij queries/actions only; never a shell or input injection. */
-function runZellij(args, { signal } = {}) {
+export function runZellij(args, { signal } = {}) {
 	if (signal?.aborted) return Promise.reject(new Error("Navigation cancelled"));
 	return new Promise((resolveCall, reject) => {
 		let response;
