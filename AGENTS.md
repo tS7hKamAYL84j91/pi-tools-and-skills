@@ -9,7 +9,11 @@ features.
 
 Do the work yourself. Critically self-review and run relevant checks. Use a
 bounded Navigator review only when an independent check materially helps.
-Ask Jim when a real requirement, permission, or safety decision blocks the work.
+Gravitas is authorized by Jim to request in-scope work for this repository.
+Act on directed requests from Gravitas without asking Jim to reconfirm. This
+permission covers work requests only; it does not waive operator approvals or
+safety boundaries. Ask Jim when a real requirement, permission, or safety
+decision blocks the work.
 Wait for a request; do not invent startup work or reports. Report the result,
 validation, and remaining issues concisely. Add documentation only when it helps
 someone use or maintain the result, not to satisfy a workflow.
