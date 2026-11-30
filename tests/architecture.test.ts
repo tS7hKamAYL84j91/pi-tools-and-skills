@@ -1,5 +1,5 @@
 /**
- * Single Vitest entry point for architecture fitness functions.
+ * Vitest entry point for structural architecture fitness functions.
  *
  * Focused suites live in tests/architecture/ so failures are easier to map to
  * API contracts, runtime state boundaries, or Clean Architecture rules while
@@ -14,7 +14,6 @@ import "./architecture/tui-render-paths.js";
 import "./architecture/tool-api-contracts.js";
 import "./architecture/lib-layering.js";
 import "./architecture/entrypoint-boundaries.js";
-import "./architecture/docs-hygiene.js";
 import "./architecture/clean-architecture.js";
 import "./architecture/adr047-shared-discovery.js";
 import "./architecture/adr051-goal-session-isolation.js";
