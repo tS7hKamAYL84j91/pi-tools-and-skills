@@ -175,6 +175,13 @@ time.sleep(60)
         assert active() == "source"
         duplicate.unlink()
         until(lambda: "> live alpha" in screen(), "watcher did not restore the live row")
+        replacement = registry.with_name("next-agents")
+        replacement.mkdir(mode=0o700)
+        registry.rename(registry.with_name("old-agents"))
+        replacement.rename(registry)
+        until(lambda: "> missing alpha" in screen(), "registry replacement not observed")
+        path.write_text(json.dumps(alpha))
+        until(lambda: "> live alpha" in screen(), "watcher did not follow the replacement registry")
         action("focus-pane-id", f"terminal_{office_id}")
         until(lambda: re.search(rf"^\s*\d+\s+terminal_{office_id}\s", action("list-clients"), re.M), "attached fixture client did not focus Office Leads")
         os.write(master, b"\r")
@@ -199,4 +206,4 @@ if __name__ == "__main__":
     for enabled in (False, True):
         with tempfile.TemporaryDirectory(prefix="office-leads-test-") as temp:
             fixture(Path(temp), enabled)
-    print("Office Leads: opt-out, targeted tiled add, resize, stale/missing/duplicate/foreign refusal, and real tab-jump receipt verified")
+    print("Office Leads: opt-out, targeted tiled add, resize, stale/missing/duplicate/foreign refusal, registry replacement, and real tab-jump receipt verified")

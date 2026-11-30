@@ -113,8 +113,12 @@ export function main(args = process.argv.slice(2)) {
 		// If Hub has not started, watch only for creation of the next path component.
 		for (const [dir, child] of [[registry, null], [piDir, "agents"], [home, ".pi"]]) {
 			try {
-				if (realpathSync(dir) !== dir || !lstatSync(dir).isDirectory()) continue;
-				if (watched === dir) return;
+				if (realpathSync(dir) !== dir) continue;
+				const stat = lstatSync(dir, { bigint: true });
+				if (!stat.isDirectory()) continue;
+				// fs.watch follows the old inode if the directory is replaced at the same path.
+				const key = `${dir}:${stat.dev}:${stat.ino}`;
+				if (watched === key) return;
 				const next = watch(dir, (event, file) => {
 					if (file && (child ? file !== child : !file.endsWith(".json") && !(event === "rename" && file === "agents"))) return;
 					dirty ??= setTimeout(() => { dirty = undefined; if (!abort.signal.aborted) refresh(); }, 100);
@@ -125,7 +129,7 @@ export function main(args = process.argv.slice(2)) {
 				});
 				watcher?.close();
 				watcher = next;
-				watched = dir;
+				watched = key;
 				return;
 			} catch { /* A directory may disappear; try its parent. */ }
 		}
