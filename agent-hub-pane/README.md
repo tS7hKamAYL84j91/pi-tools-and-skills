@@ -113,10 +113,13 @@ Hub section retains its normal controls. With Office Leads selected, Enter check
 the live registry and the current Zellij pane inventory before switching to the
 target's tab by stable ID. Stale, missing, ambiguous and other-session targets
 cannot jump. Jump requires Zellij 0.44.1 and one attached client focused on the
-Hub terminal. It switches tabs only; it neither focuses the target pane nor
-provides inbox, worker or lifecycle controls.
+Hub terminal. These checks are separate snapshots, not an atomic guarantee if
+clients or panes change during the jump. It switches tabs only; it neither
+focuses the target pane nor provides inbox, worker or lifecycle controls.
 
-Disposable acceptance: `python3 agent-hub-pane/test-office-leads-zellij.py`.
+Disposable acceptance: `python3 agent-hub-pane/test-office-leads-zellij.py`
+checks that two attached clients are refused and that a jump succeeds with a
+verified tab receipt after one disconnects.
 
 ## Tab-scoped MCP (opt-in)
 

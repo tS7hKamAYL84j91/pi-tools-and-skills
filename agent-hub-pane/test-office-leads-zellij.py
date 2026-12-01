@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Real Zellij acceptance; uses one uniquely named session and isolated sockets/home."""
+from contextlib import contextmanager
 import errno
 import fcntl
 import json
@@ -10,6 +11,7 @@ import re
 import signal
 import struct
 import subprocess
+import sys
 import tempfile
 import termios
 import threading
@@ -90,26 +92,53 @@ time.sleep(60)
     run("--config", str(config), "attach", "--create-background", session)
     master, slave = pty.openpty()
     resize(slave, 120)
-    def controlling_tty():
-        os.setsid()
-        fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+    def attach(slave_fd):
+        # Set the controlling TTY in a fresh process, not a preexec_fn after
+        # the first client's drain thread has started.
+        command = "import fcntl, os, sys, termios; fcntl.ioctl(0, termios.TIOCSCTTY, 0); os.execvp(sys.argv[1], sys.argv[1:])"
+        return subprocess.Popen([sys.executable, "-c", command, "zellij", "--config", config, "attach", session],
+                                cwd=root, env=env, stdin=slave_fd, stdout=slave_fd, stderr=slave_fd, start_new_session=True)
     client = None
     tail = bytearray()
-    def drain():
+    def drain(fd, buffer):
         try:
-            while chunk := os.read(master, 65536):
-                tail.extend(chunk)
-                del tail[:-1000]
+            while chunk := os.read(fd, 65536):
+                buffer.extend(chunk)
+                del buffer[:-1000]
         except OSError as error:
             if error.errno not in (errno.EIO, errno.EBADF):
                 raise
+
+    def stop_client(process):
+        if process.poll() is None:
+            process.terminate()
+        try:
+            process.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=3)
+
+    @contextmanager
+    def second_client():
+        fd, tty = pty.openpty()
+        try:
+            resize(tty, 120)
+            process = attach(tty)
+            thread = threading.Thread(target=drain, args=(fd, bytearray()), daemon=True)
+            thread.start()
+            try:
+                yield
+            finally:
+                stop_client(process)
+        finally:
+            os.close(tty)
+            os.close(fd)
     try:
         initial = json.loads(action("list-tabs", "--json"))[0]["tab_id"]
         action("new-tab", "--layout", str(layout), "--cwd", str(root))
         action("close-tab-by-id", str(initial))
-        client = subprocess.Popen(["zellij", "--config", config, "attach", session],
-                                  cwd=root, env=env, stdin=slave, stdout=slave, stderr=slave, preexec_fn=controlling_tty)
-        threading.Thread(target=drain, daemon=True).start()
+        client = attach(slave)
+        threading.Thread(target=drain, args=(master, tail), daemon=True).start()
         def inventory():
             return json.loads(action("list-panes", "--all", "--json"))
         def find_hub():
@@ -153,8 +182,8 @@ time.sleep(60)
         key(27)
         until(lambda: "New agent cancelled" in screen(), "scoped New did not cancel")
         desk_id = next(f'terminal_{p["id"]}' for p in source_terminals if p["title"] == "desk")
-        def client_focused(pane):
-            return re.search(rf"^\s*\d+\s+{pane}\s", action("list-clients"), re.M)
+        def client_focused(pane, client_id=r"\d+"):
+            return re.search(rf"^\s*({client_id})\s+{pane}\s", action("list-clients"), re.M)
         until(lambda: client_focused(hub_id), "attached client not focused before scoped Enter")
         os.write(master, b"\r")
         until(lambda: client_focused(desk_id), "scoped Enter did not focus the local agent")
@@ -208,23 +237,29 @@ time.sleep(60)
         until(lambda: "? alpha" in screen(), "registry replacement not observed")
         path.write_text(json.dumps(alpha))
         until(lambda: styled("W alpha", inverted=True), "refresh did not follow the replacement registry")
+        def client_count():
+            return len(re.findall(r"^\s*\d+\s+terminal_\d+\b", action("list-clients"), re.M))
+        resize(master, 120)
+        client.send_signal(signal.SIGWINCH)
         if not client_focused(hub_id):
             action("focus-pane-id", hub_id)
-        until(lambda: client_focused(hub_id), "attached fixture client did not focus the Hub")
+        primary = until(lambda: client_focused(hub_id), "attached fixture client did not focus the Hub").group(1)
+        with second_client():
+            until(lambda: client_count() == 2, "second client did not attach")
+            assert client_focused(hub_id, primary)
+            os.write(master, b"\r")
+            until(lambda: "Focus this pane with one client" in screen(), "two-client jump not refused")
+            assert client_focused(hub_id, primary)
+        until(lambda: client_count() == 1, "second client did not detach")
+        assert client_focused(hub_id, primary) and active() == "source"
         os.write(master, b"\r")
         until(lambda: active() == "target", "the live lead tab was not selected")
-        until(lambda: re.search(r"Tab jump veri", screen()), "in-pane jump receipt missing")
+        until(lambda: "Tab jump verified" in screen(), "in-pane jump receipt missing")
     finally:
         subprocess.run(["zellij", "kill-session", session], cwd=root, env=env, timeout=5,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
         if client is not None:
-            if client.poll() is None:
-                client.terminate()
-            try:
-                client.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                client.kill()
-                client.wait(timeout=3)
+            stop_client(client)
         os.close(slave)
         os.close(master)
 
@@ -233,4 +268,4 @@ if __name__ == "__main__":
     for enabled in (False, True):
         with tempfile.TemporaryDirectory(prefix="office-leads-test-") as temp:
             fixture(Path(temp), enabled)
-    print("Office Leads: opt-out, shared single-terminal layout and styling, scoped controls, narrow resize, refusal cases, registry replacement, and tab-jump receipt verified")
+    print("Office Leads: opt-out, shared single-terminal layout and styling, scoped controls, narrow resize, refusal cases, registry replacement, two-client refusal, and single-client tab-jump receipt verified")
