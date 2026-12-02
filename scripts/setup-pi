@@ -25,8 +25,8 @@ goes to ~/.pi/agent/settings.json; with --project <dir> it goes to
 <dir>/.pi/settings.json for that one project.
 
 With package-name, registers one user-installable extension package
-(pi-agent-hub, pi-boost, pi-goal, pi-matrix, pi-ollama-models, pi-overview,
-pi-subagents, pi-team-workflows).
+(pi-agent-hub, pi-boost, pi-goal, pi-matrix, pi-ollama-models, pi-subagents,
+pi-team-workflows).
 Project-only packages such as pi-kanban and pi-automations must be enabled
 per workspace instead.
 Runtime setup belongs in the workspace or infrastructure repo that uses it.

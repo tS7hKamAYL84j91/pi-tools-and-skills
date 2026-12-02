@@ -21,7 +21,6 @@ USER_INSTALLABLE_PACKAGES = {
     "pi-goal",
     "pi-matrix",
     "pi-ollama-models",
-    "pi-overview",
     "pi-team-workflows",
 }
 
@@ -47,7 +46,7 @@ OWNED_EXTENSION_DIRS = [
     "pi-kanban",
     "pi-matrix",
     "pi-ollama-models",
-    "pi-overview",
+    "pi-overview",  # Retired direct registration; cleanup only.
 ]
 
 
