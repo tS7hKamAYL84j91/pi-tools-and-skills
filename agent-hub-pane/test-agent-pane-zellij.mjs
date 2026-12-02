@@ -17,7 +17,7 @@ import {
 	rmSync,
 	writeFileSync,
 } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
@@ -30,18 +30,19 @@ const load = process.argv.includes("--load") || useTermwright;
 const testMcp = process.argv.includes("--mcp");
 const testAgy = process.argv.includes("--agy");
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const session = testAgy ? `agy-test-${randomUUID().slice(0, 12)}` : `pi-hub-acceptance-${randomUUID()}`;
+const session = `${testAgy ? "agy-test" : "pi-hub-acc"}-${randomUUID().slice(0, 12)}`;
 const dir = mkdtempSync(join(tmpdir(), testAgy ? "agy-hub-" : "pi-hub-acceptance-"));
 // Do not propagate Matrix/provider credentials or the caller's Zellij identity.
 const env = {
 	PATH: process.env.PATH ?? "/usr/bin:/bin",
-	HOME: homedir(),
+	HOME: join(dir, "home"),
+	XDG_RUNTIME_DIR: join(dir, "run"),
+	ZELLIJ_SOCKET_DIR: join(dir, "s"),
 	TERM: "xterm-256color",
 	SHELL: "/bin/sh",
 	PI_AGENTS_PANE_STARTUP_DELAY: "0",
 };
-if (process.env.XDG_RUNTIME_DIR)
-	env.XDG_RUNTIME_DIR = process.env.XDG_RUNTIME_DIR;
+for (const path of [env.HOME, env.XDG_RUNTIME_DIR, env.ZELLIJ_SOCKET_DIR]) mkdirSync(path, { mode: 0o700 });
 const work = testAgy ? join(dir, "work") : dir;
 const descriptorDir = join(dir, "descriptor");
 const descriptor = join(descriptorDir, "descriptor.json");
@@ -49,7 +50,7 @@ const presence = join(descriptorDir, "running.json");
 const soleLeadDir = join(dir, "lead-descriptor");
 const soleLeadDescriptor = join(soleLeadDir, "descriptor.json");
 if (testAgy) {
-	for (const key of ["HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR", "ZELLIJ_SOCKET_DIR"]) {
+	for (const key of ["XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME"]) {
 		env[key] = join(dir, key);
 		mkdirSync(env[key], { mode: 0o700 });
 	}
@@ -107,7 +108,7 @@ async function until(check, label) {
 	while (Date.now() < deadline) {
 		let result;
 		try { result = await check(); }
-		catch (error) { if (!testAgy || !(error instanceof SyntaxError)) throw error; }
+		catch (error) { if (!(error instanceof SyntaxError)) throw error; }
 		if (result) return result;
 		await delay(100);
 	}
@@ -258,17 +259,16 @@ save();setInterval(save,1000);
 	run([
 		"--config",
 		join(dir, "config.kdl"),
-		...(testAgy ? [] : ["--layout", join(dir, "layout.kdl")]),
 		"attach",
 		"--create-background",
 		session,
 	]);
 	started = true;
-	if (testAgy) {
-		const tab = await until(() => panes().find((p) => !p.is_plugin && p.title === "Pane #1"), "background session ready");
-		action("new-tab", "--layout", join(dir, "layout.kdl"), "--cwd", work);
-		action("close-tab", "--tab-id", String(tab.tab_id));
-	}
+	const tab = await until(() => {
+		try { return panes().find((pane) => !pane.is_plugin); } catch { return undefined; }
+	}, "background session ready");
+	action("new-tab", "--layout", join(dir, "layout.kdl"), "--cwd", work);
+	action("close-tab-by-id", String(tab.tab_id));
 	const initial = await until(() => {
 		const rows = panes().filter((p) => !p.is_plugin);
 		return rows.length === (load ? 14 : 3) && rows.every((p) => !p.exited) ? rows : null;
@@ -697,10 +697,13 @@ finally:
 	};
 	}
 } catch (error) {
-	if (!started) throw error;
-	const rows = panes();
-	const view = rows.find((p) => p.title === "hub-view");
-	process.stderr.write(`${JSON.stringify({ queries: load ? readFileSync(join(dir, "pane-queries.jsonl"), "utf8").split("\n").slice(-14) : [], fixtureScreen: view ? action("dump-screen", "--pane-id", `terminal_${view.id}`).slice(0, 4096) : null, panes: rows.map((p) => ({ id: p.id, title: p.title, focused: p.is_focused, floating: p.is_floating, ...(testAgy ? { terminalCommand: p.terminal_command } : {}) })) })}\n`);
+	if (started) {
+		try {
+			const rows = panes();
+			const view = rows.find((p) => p.title === "hub-view");
+			process.stderr.write(`${JSON.stringify({ queries: load ? readFileSync(join(dir, "pane-queries.jsonl"), "utf8").split("\n").slice(-14) : [], fixtureScreen: view ? action("dump-screen", "--pane-id", `terminal_${view.id}`).slice(0, 4096) : null, panes: rows.map((p) => ({ id: p.id, title: p.title, focused: p.is_focused, floating: p.is_floating, ...(testAgy ? { terminalCommand: p.terminal_command } : {}) })) })}\n`);
+		} catch { /* Diagnostics must not replace the original failure. */ }
+	}
 	throw error;
 } finally {
 	await mcpClient?.close().catch(() => undefined);
