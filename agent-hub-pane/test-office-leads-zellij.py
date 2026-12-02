@@ -159,6 +159,8 @@ time.sleep(60)
             return action("dump-screen", "--pane-id", hub_id, *flags)
         def key(*values):
             action("write", "--pane-id", hub_id, *map(str, values))
+        def client_focused(pane, client_id=r"\d+"):
+            return re.search(rf"^\s*({client_id})\s+{pane}\s", action("list-clients"), re.M)
         if roster_mode != 0o600 or roster_dir_mode != 0o700:
             def rejected():
                 pane = next(p for p in inventory() if p["id"] == hub_pane["id"] and not p["is_plugin"])
@@ -172,6 +174,36 @@ time.sleep(60)
         until(lambda: "W desk" in screen(), "scoped Hub row did not render")
         if not enabled:
             assert "Office Leads" not in screen()
+
+            def terminals():
+                return {f'terminal_{p["id"]}': (p["tab_id"], p["title"], p["exited"])
+                        for p in inventory() if not p["is_plugin"]}
+
+            before = terminals()
+            assert sorted((title, exited) for _, title, exited in before.values()) == [
+                ("alpha", False), ("desk", False), ("hub", False), ("stale", False)], before
+            tab_id = hub_pane["tab_id"]
+            action("focus-pane-id", hub_id)
+            primary = until(lambda: client_focused(hub_id), "old sidebar was not focused").group(1)
+            new_id = action("new-pane", "--tab-id", str(tab_id), "--direction", "right",
+                            "--name", "hub-office", "--", str(HERE / "pi-agents-pane"),
+                            "--scope", "desk", "--interval", "0.25", "--roster", str(roster)).strip()
+            assert re.fullmatch(r"terminal_\d+", new_id) and new_id not in before, new_id
+            with_both = {**before, new_id: (tab_id, "hub-office", False)}
+
+            def replacement_visible():
+                view = action("dump-screen", "--pane-id", new_id)
+                return all(text in view for text in ("W desk", "Office Leads", "W alpha"))
+
+            until(replacement_visible, "replacement sidebar did not render both sections")
+            action("focus-pane-id", new_id)
+            until(lambda: client_focused(new_id, primary), "replacement sidebar was not focused")
+            assert terminals() == with_both
+            action("close-pane", "--pane-id", hub_id)
+            del with_both[hub_id]
+            until(lambda: terminals() == with_both, "explicit close did not remove only the old sidebar")
+            until(replacement_visible, "replacement sidebar lost a section after close")
+            assert client_focused(new_id, primary)
             return
         def both():
             view = screen()
@@ -194,8 +226,6 @@ time.sleep(60)
         key(27)
         until(lambda: "New agent cancelled" in screen(), "scoped New did not cancel")
         desk_id = next(f'terminal_{p["id"]}' for p in source_terminals if p["title"] == "desk")
-        def client_focused(pane, client_id=r"\d+"):
-            return re.search(rf"^\s*({client_id})\s+{pane}\s", action("list-clients"), re.M)
         until(lambda: client_focused(hub_id), "attached client not focused before scoped Enter")
         os.write(master, b"\r")
         until(lambda: client_focused(desk_id), "scoped Enter did not focus the local agent")
@@ -281,4 +311,4 @@ if __name__ == "__main__":
                            (True, {"roster_dir_mode": 0o755}), (True, {})):
         with tempfile.TemporaryDirectory(prefix="office-leads-test-") as temp:
             fixture(Path(temp), enabled, **modes)
-    print("Office Leads: opt-out, roster permission refusals, shared single-terminal layout and styling, scoped controls, narrow resize, refusal cases, registry replacement, two-client refusal, and single-client tab-jump receipt verified")
+    print("Office Leads: opt-out, sidebar-only replacement, roster permission refusals, shared single-terminal layout and styling, scoped controls, narrow resize, refusal cases, registry replacement, two-client refusal, and single-client tab-jump receipt verified")

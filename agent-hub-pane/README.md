@@ -117,10 +117,20 @@ Hub terminal. These checks are separate snapshots, not an atomic guarantee if
 clients or panes change during the jump. It switches tabs only; it neither
 focuses the target pane nor provides inbox, worker or lifecycle controls.
 
+For a sidebar-only replacement, rehearse in a disposable session with similar
+geometry. With one attached client focused on the old sidebar, the tested
+Zellij 0.44.1 path uses `new-pane --tab-id <id> --direction right` to start the
+new tiled sidebar alongside it. Without an explicit direction, a disposable
+trial produced one-row panes even though Zellij returned a new pane ID. Verify
+both sections render, the new sidebar is focused in the intended tab, and all
+original panes are still present before using `close-pane --pane-id terminal_<old-id>`.
+Then recheck visibility, focus, and the remaining pane IDs. The rehearsal does
+not cover replacing an MCP-enabled sidebar; two instances cannot share its port.
+
 Disposable acceptance: `python3 agent-hub-pane/test-office-leads-zellij.py`
-checks that non-private roster files and directories are refused at startup,
-that two attached clients cannot jump, and that a jump succeeds with a verified
-tab receipt after one disconnects.
+verifies the replacement, rejects non-private roster files and directories,
+and checks both two-client jump refusal and a verified jump after one client
+disconnects.
 
 ## Tab-scoped MCP (opt-in)
 
