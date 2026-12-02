@@ -5,6 +5,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import * as z from "zod/v4";
 import { MESSAGE_TYPES } from "../lib/message-transport.js";
+import { AdvisoryLockBusyError } from "../lib/file-lock.js";
 import type { FleetConfig } from "./config.js";
 import { FleetError, type FleetGateway } from "./gateway.js";
 
@@ -20,7 +21,9 @@ function success(value: unknown) {
 
 function failure(error: unknown) {
 	const requestId = randomUUID();
-	const fleetError = error instanceof FleetError ? error : new FleetError("INTERNAL");
+	const fleetError = error instanceof FleetError ? error
+		: error instanceof AdvisoryLockBusyError ? new FleetError("STATE_BUSY", true)
+		: new FleetError("INTERNAL");
 	return {
 		isError: true,
 		content: [

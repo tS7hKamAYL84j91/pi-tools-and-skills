@@ -11,9 +11,7 @@
 	"keywords": [
 		"pi-package"
 	],
-	"publishConfig": {
-		"access": "public"
-	},
+	"private": true,
 	"pi": {
 		"extensions": [
 			"./index.ts"

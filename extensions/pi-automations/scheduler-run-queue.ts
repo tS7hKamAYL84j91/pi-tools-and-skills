@@ -19,7 +19,7 @@ export interface RunExecutor {
 export class SchedulerRunQueue {
 	private lastRun = new Map<string, string>();
 	private activeRuns = new Set<string>();
-	private pendingRuns: Promise<unknown>[] = [];
+	private readonly pendingRuns = new Set<Promise<void>>();
 
 	constructor(private readonly slotState?: ScheduleSlotState) {}
 
@@ -28,14 +28,11 @@ export class SchedulerRunQueue {
 	}
 
 	get spawnedRuns(): number {
-		return this.pendingRuns.length;
+		return this.pendingRuns.size;
 	}
 
 	async flush(): Promise<void> {
-		while (this.pendingRuns.length > 0) {
-			const batch = this.pendingRuns.splice(0);
-			await Promise.all(batch);
-		}
+		while (this.pendingRuns.size > 0) await Promise.all(this.pendingRuns);
 	}
 
 	spawn(schedule: ScheduleEntry, key: string, now: Date, executor: RunExecutor): Promise<void> {
@@ -43,7 +40,9 @@ export class SchedulerRunQueue {
 		if (this.lastRun.get(schedule.taskId) === key || this.activeRuns.has(runKey)) return Promise.resolve();
 		const runPromise = this.claimAndExecute(schedule, key, now, runKey, executor);
 		executor.track(runPromise);
-		this.pendingRuns.push(runPromise);
+		this.pendingRuns.add(runPromise);
+		const settled = () => this.pendingRuns.delete(runPromise);
+		void runPromise.then(settled, settled);
 		return runPromise;
 	}
 
@@ -104,6 +103,6 @@ export class SchedulerRunQueue {
 	clear(): void {
 		this.lastRun.clear();
 		this.activeRuns.clear();
-		this.pendingRuns = [];
+		this.pendingRuns.clear();
 	}
 }

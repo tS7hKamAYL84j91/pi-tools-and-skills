@@ -79,7 +79,7 @@ jobs:
           ./gitleaks version
 
       - name: Run gitleaks detect
-        run: ./gitleaks detect --source . --verbose --config .gitleaks.toml --log-level info
+        run: ./gitleaks detect --source . --redact --verbose --config .gitleaks.toml --log-level info
 
   install-smoke:
     name: package install smoke test

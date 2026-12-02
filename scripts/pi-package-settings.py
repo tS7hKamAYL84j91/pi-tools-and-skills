@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import sys
+import tempfile
 from typing import Any
 
 PACKAGE_EXTENSIONS = [
@@ -72,14 +74,34 @@ def load_settings(settings_path: str) -> dict[str, Any]:
 
 
 def save_settings(settings_path: str, settings: dict[str, Any]) -> None:
+    target = os.path.realpath(settings_path)
+    temporary = None
     try:
-        # nosemgrep: tspi-path-traversal-python -- setup-pi supplies this trusted local settings path.
-        with open(settings_path, "w") as handle:
+        try:
+            existing = os.stat(target)
+            if not stat.S_ISREG(existing.st_mode):
+                raise OSError("settings target is not a regular file")
+        except FileNotFoundError:
+            existing = None
+        with tempfile.NamedTemporaryFile(mode="w", dir=os.path.dirname(target), delete=False) as handle:
+            temporary = handle.name
             json.dump(settings, handle, indent=2)
             handle.write("\n")
+            handle.flush()
+            if existing is not None:
+                created = os.fstat(handle.fileno())
+                if (existing.st_uid, existing.st_gid) != (created.st_uid, created.st_gid):
+                    os.fchown(handle.fileno(), existing.st_uid, existing.st_gid)
+                os.fchmod(handle.fileno(), stat.S_IMODE(existing.st_mode))
+            os.fsync(handle.fileno())
+        os.replace(temporary, target)
+        temporary = None
     except OSError as error:
         print(f"Error: cannot write settings {settings_path}: {error}", file=sys.stderr)
         raise SystemExit(1)
+    finally:
+        if temporary is not None:
+            os.unlink(temporary)
 
 
 def set_or_delete_list(settings: dict[str, Any], key: str, values: list[Any]) -> None:

@@ -3,8 +3,9 @@ import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, unlinkSync, rmSync 
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, ExtensionToolContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import fileWatchExtension from "../extensions/pi-file-watch/index.js";
 import { parseFileWatchConfig } from "../extensions/pi-file-watch/config.js";
 import { buildFirewatchUpdate, createRuntimeState, describeWatchedFiles, queueBatchUpdate, startFileWatch, stopFileWatch } from "../extensions/pi-file-watch/watcher.js";
 
@@ -12,6 +13,7 @@ vi.mock("node:fs", async (original) => ({
 	...await original<typeof import("node:fs")>(),
 	readSync: vi.fn((await original<typeof import("node:fs")>()).readSync),
 	openSync: vi.fn((await original<typeof import("node:fs")>()).openSync),
+	watch: vi.fn((await original<typeof import("node:fs")>()).watch),
 }));
 let root: string;
 let cwd: string;
@@ -113,6 +115,34 @@ describe("hash bounds and changing targets", () => {
 		unlinkSync(file.absolutePath);
 		expect(buildFirewatchUpdate(file, "rename")).toMatchObject({ path: "file", event: "rename" });
 		expect(buildFirewatchUpdate(file, "rename").hash).toBeUndefined();
+	});
+
+	it("listing active watches does not discard a pending update", async () => {
+		vi.useFakeTimers();
+		mkdirSync(join(cwd, ".pi"));
+		writeFileSync(join(cwd, ".pi", "file-watch.json"), JSON.stringify({ watch: ["file"], debounceMs: 50, batchWindowMs: 100 }));
+		writeFileSync(join(cwd, "file"), "fixture");
+		const close = vi.fn();
+		vi.mocked(fs.watch).mockReturnValueOnce({ close } as unknown as fs.FSWatcher);
+		const on = vi.fn<(event: string, handler: (event: object, ctx: ExtensionContext) => Promise<void>) => void>();
+		const registerTool = vi.fn<(tool: ToolDefinition) => void>();
+		const sendMessage = vi.fn();
+		const ctx = { cwd } as ExtensionToolContext;
+		fileWatchExtension({ on, registerTool, sendMessage, registerCommand: vi.fn() } as unknown as ExtensionAPI);
+		const start = on.mock.calls.find(([event]) => event === "session_start")?.[1];
+		const stop = on.mock.calls.find(([event]) => event === "session_shutdown")?.[1];
+		const list = registerTool.mock.calls.find(([tool]) => tool.name === "file_watch_list")?.[0];
+		if (!start || !stop || !list) throw new Error("watch tools or lifecycle not registered");
+		await start({}, ctx);
+		try {
+			const listener = vi.mocked(fs.watch).mock.calls[0]?.[1];
+			if (typeof listener !== "function") throw new Error("watch not installed");
+			listener("change", "file");
+			await list.execute("list", {}, undefined, undefined, ctx);
+			expect(close).not.toHaveBeenCalled();
+			vi.runAllTimers();
+			expect(sendMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ customType: "firewatch_batch" }), expect.anything());
+		} finally { await stop({}, ctx); }
 	});
 
 	it("cancels a pending debounce on reload", () => {

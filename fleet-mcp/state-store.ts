@@ -4,6 +4,8 @@ import { assertPrivateFileForRead, assertPrivateFileTarget, auditPrivateDirector
 import { join } from "node:path";
 import * as z from "zod/v4";
 import { writeFileAtomic } from "../lib/file-persistence.js";
+import { withAdvisoryLock } from "../lib/file-lock.js";
+import { isMaildirReference } from "../lib/transports/maildir.js";
 
 export interface SendReceipt {
 	message_id: string;
@@ -23,12 +25,13 @@ export interface BroadcastSnapshot {
 	results: Array<{ recipient_id: string; receipt?: SendReceipt; error?: { code: string; retryable: boolean } }>;
 }
 
-interface FleetState {
+export interface FleetState {
 	registrations: Map<string, Registration>;
 	idempotency: Map<string, { fingerprint: string; receipt: SendReceipt }>;
 	acknowledged: Map<string, Set<string>>;
 	unregistered: Map<string, string>;
 	broadcasts: Map<string, BroadcastSnapshot>;
+	pendingDeliveries: Map<string, { fingerprint: string; reference: string }>;
 }
 
 const receiptSchema = z.strictObject({
@@ -53,6 +56,7 @@ const diskSchema = z.strictObject({
 		key: z.string(), fingerprint: z.string(), targets: z.array(z.string()).max(100),
 		results: z.array(z.strictObject({ recipient_id: z.string(), receipt: receiptSchema.optional(), error: z.strictObject({ code: z.string(), retryable: z.boolean() }).optional() })).max(100),
 	})).default([]),
+	pendingDeliveries: z.array(z.strictObject({ key: z.string(), fingerprint: z.string(), reference: z.string().refine(isMaildirReference) })).default([]),
 });
 const legacySchema = z.strictObject({
 	registrations: z.record(z.string(), z.string()),
@@ -66,16 +70,7 @@ function emptyState(): FleetState {
 		acknowledged: new Map(),
 		unregistered: new Map(),
 		broadcasts: new Map(),
-	};
-}
-
-function cloneState(state: FleetState): FleetState {
-	return {
-		registrations: new Map(state.registrations),
-		idempotency: new Map(state.idempotency),
-		acknowledged: new Map([...state.acknowledged].map(([key, ids]) => [key, new Set(ids)])),
-		unregistered: new Map(state.unregistered),
-		broadcasts: new Map(state.broadcasts),
+		pendingDeliveries: new Map(),
 	};
 }
 
@@ -100,6 +95,7 @@ function decodeState(input: unknown): FleetState {
 			),
 			unregistered: new Map(current.data.unregistered.map(({ principal, agentId }) => [principal, agentId])),
 			broadcasts: new Map(current.data.broadcasts.map(({ key, ...snapshot }) => [key, snapshot])),
+			pendingDeliveries: new Map(current.data.pendingDeliveries.map(({ key, ...intent }) => [key, intent])),
 		};
 		return current.data.version === 1 ? upgradeGenerationKeys(state) : state;
 	}
@@ -152,6 +148,7 @@ function encodeState(state: FleetState): string {
 		})),
 		unregistered: [...state.unregistered].map(([principal, agentId]) => ({ principal, agentId })),
 		broadcasts: [...state.broadcasts].map(([key, snapshot]) => ({ key, ...snapshot })),
+		...(state.pendingDeliveries.size > 0 && { pendingDeliveries: [...state.pendingDeliveries].map(([key, intent]) => ({ key, ...intent })) }),
 	})}\n`;
 }
 
@@ -159,9 +156,8 @@ function isMissingFile(error: unknown): boolean {
 	return (error as NodeJS.ErrnoException).code === "ENOENT";
 }
 
-/** Versioned private state with an in-process serialization boundary for all mutations. */
+/** Versioned private state with lock-held read/modify/write across Fleet processes. */
 export class FleetStateStore {
-	private state = emptyState();
 	private tail: Promise<void> = Promise.resolve();
 	private readonly path: string;
 
@@ -172,24 +168,30 @@ export class FleetStateStore {
 	async init(): Promise<void> {
 		assertPrivateFileTarget(this.path);
 		await mkdir(this.stateDir, { recursive: true, mode: 0o700 });
+		await this.load();
+	}
+
+	private async load(): Promise<FleetState> {
 		if (!auditPrivateDirectory(this.stateDir).ok) throw new Error("Fleet state directory must be private");
+		assertPrivateFileTarget(this.path);
 		try {
 			const file = await open(this.path, constants.O_RDONLY | constants.O_NOFOLLOW);
 			try {
 				assertPrivateFileForRead(this.path);
-				this.state = decodeState(JSON.parse(await file.readFile("utf8")));
+				return decodeState(JSON.parse(await file.readFile("utf8")));
 			} finally { await file.close(); }
 		} catch (error) {
 			if (!isMissingFile(error)) throw error;
+			return emptyState();
 		}
 	}
 
 	async read<T>(reader: (state: Readonly<FleetState>) => T): Promise<T> {
 		await this.tail;
-		return reader(this.state);
+		return reader(await this.load());
 	}
 
-	async update<T>(mutation: (state: FleetState) => T | Promise<T>): Promise<T> {
+	async update<T>(mutation: (state: FleetState, checkpoint: () => Promise<void>) => T | Promise<T>): Promise<T> {
 		const previous = this.tail;
 		let release: () => void = () => {};
 		this.tail = new Promise<void>((resolve) => {
@@ -197,14 +199,17 @@ export class FleetStateStore {
 		});
 		await previous;
 		try {
-			assertPrivateFileTarget(this.path);
 			if (!auditPrivateDirectory(this.stateDir).ok) throw new Error("Fleet state directory must be private");
-			const draft = cloneState(this.state);
-			const result = await mutation(draft);
-			assertPrivateFileTarget(this.path);
-			await writeFileAtomic(this.path, encodeState(draft), { mode: 0o600 });
-			this.state = draft;
-			return result;
+			return await withAdvisoryLock(this.path, async () => {
+				const draft = await this.load();
+				const checkpoint = async () => {
+					assertPrivateFileTarget(this.path);
+					await writeFileAtomic(this.path, encodeState(draft), { mode: 0o600, sync: true });
+				};
+				const result = await mutation(draft, checkpoint);
+				await checkpoint();
+				return result;
+			});
 		} finally {
 			release();
 		}

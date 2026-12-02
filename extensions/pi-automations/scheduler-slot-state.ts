@@ -81,10 +81,14 @@ async function readRecord(store: ConfinedStore, path: string, taskId?: string, s
 async function hasNewerDeliveredSlot(store: ConfinedStore, config: AutomationsConfig, taskId: string, slotKey: string): Promise<boolean> {
 	const root = join(config.automationsHome, "schedule-runs");
 	if (!await store.fileExists(root)) return false;
+	const prefix = `${taskId}.slot-`;
 	for (const entry of await store.readDirectory(root)) {
-		if (!entry.isFile() || !entry.name.startsWith(`${taskId}.slot-`) || !entry.name.endsWith(".json")) continue;
-		const record = await readRecord(store, join(root, entry.name), taskId);
-		if (record?.status === "host_call_returned" && record.slotKey > slotKey) return true;
+		if (!entry.isFile() || !entry.name.startsWith(prefix) || !entry.name.endsWith(".json")) continue;
+		const encoded = entry.name.slice(prefix.length, -".json".length);
+		const candidate = Buffer.from(encoded, "base64url").toString("utf8");
+		if (candidate <= slotKey || Buffer.from(candidate).toString("base64url") !== encoded) continue;
+		const record = await readRecord(store, join(root, entry.name), taskId, candidate);
+		if (record?.status === "host_call_returned") return true;
 	}
 	return false;
 }

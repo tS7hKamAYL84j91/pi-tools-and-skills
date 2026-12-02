@@ -93,8 +93,7 @@ export class MatrixBridgeClient {
 	private notifyFn?: NotifyFn;
 	private readonly seenEventIds = new BoundedRecentSet(MAX_SEEN_EVENT_IDS);
 	private readonly downloadResources: AttachmentDownloadResources;
-	/** Most recent accepted inbound room; only used when no room is configured. */
-	private lastInboundRoomId: string | null = null;
+	private lastReadRoomId: string | null = null;
 	private lifecycleController = new AbortController();
 
 	constructor(
@@ -176,9 +175,6 @@ export class MatrixBridgeClient {
 
 		const msg = await this.buildInboundMessage(event);
 		if (!msg) return;
-		// Replies follow the room of the message being answered (private room or the
-		// shared room), so a shared-room question is answered in the shared room.
-		this.lastInboundRoomId = msg.roomId;
 		try {
 			await this.onInbound?.(msg);
 		} catch {
@@ -245,24 +241,21 @@ export class MatrixBridgeClient {
 	}
 
 	/** Send a text message correlated to a specific inbound event. */
-	async reply(text: string, inReplyTo: string): Promise<{ eventId: string }> {
-		const roomId = this.replyRoomId();
-		if (!roomId) {
-			throw new Error("Matrix room is not configured yet; send the bot a DM first.");
-		}
+	async reply(text: string, roomId: string, inReplyTo: string): Promise<{ eventId: string }> {
 		return this.adapter.sendMessage(roomId, markdownToMatrixContent(text, { inReplyTo }));
 	}
 
-	/** Room a reply belongs to: the room of the message being answered, else the private room. */
+	/** Unthreaded sends prefer the configured private room. */
 	replyRoomId(): string | null {
-		return this.lastInboundRoomId ?? this.config.roomId ?? null;
+		return this.config.roomId ?? (this.config.sharedRoomId ? null : this.lastReadRoomId);
 	}
 
 	/**
 	 * The unread buffer was consumed (message_read). Let the adapter advance the
 	 * durable sync cursor it was holding back while messages were only in memory.
 	 */
-	noteInboundConsumed(): void {
+	noteInboundConsumed(roomId: string): void {
+		this.lastReadRoomId = roomId;
 		void this.adapter.flushCursor?.();
 	}
 
@@ -270,7 +263,9 @@ export class MatrixBridgeClient {
 	async send(text: string): Promise<{ eventId: string }> {
 		const roomId = this.replyRoomId();
 		if (!roomId) {
-			throw new Error("Matrix room is not configured yet; send the bot a DM first.");
+			throw new Error(this.config.sharedRoomId
+				? "A private Matrix room is required for unthreaded sends."
+				: "Matrix room is not configured yet; send the bot a DM first.");
 		}
 		return this.sendTo(roomId, text);
 	}

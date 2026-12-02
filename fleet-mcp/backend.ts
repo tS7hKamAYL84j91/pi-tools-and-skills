@@ -3,7 +3,8 @@ import { realpath } from "node:fs/promises";
 import { join } from "node:path";
 import type { AgentRecord } from "../lib/agent-registry.js";
 import type { MessageMetadata, MessageType } from "../lib/message-transport.js";
-import { createMaildirTransport, inboxPaths } from "../lib/transports/maildir.js";
+import { assertPrivateFileForRead } from "../lib/private-local-mode.js";
+import { createMaildirTransport, inboxPaths, isMaildirReference } from "../lib/transports/maildir.js";
 import {
 	listExternalAgents,
 	registerExternalAgent,
@@ -30,7 +31,8 @@ export interface FleetBackend {
 	register(displayName: string): Promise<AgentRecord>;
 	unregister(agentId: string): Promise<void>;
 	agents(): Promise<AgentRecord[]>;
-	send(sender: AgentRecord, recipient: AgentRecord, text: string, meta?: MessageMetadata): Promise<{ accepted: boolean; reference?: string }>;
+	send(sender: AgentRecord, recipient: AgentRecord, text: string, meta: MessageMetadata, reference: string): Promise<{ accepted: boolean; reference?: string }>;
+	findDelivery(recipient: AgentRecord, reference: string): boolean;
 	inbox(owner: AgentRecord): BackendMessage[];
 	ack(owner: AgentRecord, messageId: string): void;
 	pending(owner: AgentRecord): number;
@@ -94,11 +96,23 @@ export class DirectMaildirBackend implements FleetBackend {
 		sender: AgentRecord,
 		recipient: AgentRecord,
 		text: string,
-		meta?: MessageMetadata,
+		meta: MessageMetadata,
+		reference: string,
 	): Promise<{ accepted: boolean; reference?: string }> {
 		if (recipient.kind !== "external" && !nativeInboxAvailable(recipient)) return { accepted: false };
-		const delivery = await this.transport.send(recipient, sender.name, text, sender.id, meta);
+		const delivery = await this.transport.send(recipient, sender.name, text, sender.id, meta, reference);
 		return { accepted: delivery.accepted, ...(delivery.reference ? { reference: delivery.reference } : {}) };
+	}
+
+	findDelivery(recipient: AgentRecord, reference: string): boolean {
+		if (!isMaildirReference(reference)) return false;
+		const mailboxPath = recipient.kind === "external" ? recipient.mailboxPath : undefined;
+		if (recipient.kind === "external" ? !mailboxPath : !nativeInboxAvailable(recipient)) return false;
+		const paths = inboxPaths(recipient.id, mailboxPath);
+		return [paths.new, paths.cur].some((dir) => {
+			try { assertPrivateFileForRead(join(dir, reference)); return true; }
+			catch { return false; }
+		});
 	}
 
 	inbox(owner: AgentRecord): BackendMessage[] {

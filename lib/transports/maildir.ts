@@ -152,9 +152,14 @@ export function inboxPruneCur(agentId: string, keep = 50, mailboxPath?: string):
 		/* best-effort: cur dir may not exist */
 	}
 }
+export function isMaildirReference(value: string): boolean {
+	return /^\d{1,16}-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.json$/.test(value);
+}
+
 export interface DurableWriteTarget extends MessageMetadata {
 	mailboxPath?: string;
 	senderId?: string;
+	reference?: string;
 }
 
 export function durableWrite(
@@ -177,8 +182,11 @@ export function durableWrite(
 		ensurePrivateDirectory(join(base, "new"));
 		ensurePrivateDirectory(join(base, "cur"));
 		const ts = Date.now();
-		const uuid = randomUUID();
-		const filename = `${ts}-${uuid}.json`;
+		if (options.reference !== undefined && !isMaildirReference(options.reference)) {
+			return { accepted: false, immediate: false, error: "Invalid Maildir reference" };
+		}
+		const filename = options.reference ?? `${ts}-${randomUUID()}.json`;
+		const uuid = filename.slice(filename.indexOf("-") + 1, -".json".length);
 		const tmpPath = join(base, "tmp", filename);
 		assertPrivateFileTarget(tmpPath);
 		const envelope: InboundMessage = { id: uuid, from, text, ts };
@@ -200,6 +208,7 @@ class MaildirTransport implements MessageTransport {
 		message: string,
 		senderId?: string,
 		meta?: MessageMetadata,
+		reference?: string,
 	): Promise<DeliveryResult> {
 		if (peer.kind === "external" && !peer.mailboxPath) {
 			return {
@@ -209,7 +218,7 @@ class MaildirTransport implements MessageTransport {
 			};
 		}
 		const mailboxPath = peer.kind === "external" ? peer.mailboxPath : undefined;
-		return durableWrite(peer.id, from, message, { mailboxPath, senderId, ...meta });
+		return durableWrite(peer.id, from, message, { mailboxPath, senderId, ...meta, reference });
 	}
 	receive(agentId: string, mailboxPath?: string): InboundMessage[] {
 		return inboxReadNew(agentId, mailboxPath).map(({ filename, message }) => ({
@@ -249,7 +258,7 @@ class MaildirTransport implements MessageTransport {
 	}
 }
 /** Create a fresh instance — use for tests and separate-process scripts. */
-export function createMaildirTransport(): MessageTransport {
+export function createMaildirTransport(): MaildirTransport {
 	return new MaildirTransport();
 }
 let shared: MessageTransport | undefined;

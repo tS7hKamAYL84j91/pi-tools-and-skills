@@ -148,16 +148,19 @@ describe("MatrixBridgeClient room scoping", () => {
 		expect(adapter.sent[0]?.roomId).toBe(GM_ROOM);
 	});
 
-	it("falls back to the last accepted inbound room when no room is configured", async () => {
+	it("falls back to the last read room when no room is configured", async () => {
 		const adapter = makeAdapter();
 		const { client, inbound } = await startClient(makeConfig(), adapter);
 
 		await adapter.emitMessage({ roomId: OTHER_ROOM, eventId: "$one:1" });
 		expect(inbound).toHaveLength(1);
+		await expect(client.send("not read yet")).rejects.toThrow("not configured");
+		client.noteInboundConsumed(OTHER_ROOM);
 		await client.send("dm reply");
 		expect(adapter.sent[0]?.roomId).toBe(OTHER_ROOM);
 
 		await adapter.emitMessage({ roomId: GM_ROOM, eventId: "$two:1" });
+		client.noteInboundConsumed(GM_ROOM);
 		await client.send("later reply");
 		expect(adapter.sent[1]?.roomId).toBe(GM_ROOM);
 	});
@@ -173,6 +176,7 @@ describe("MatrixBridgeClient room scoping", () => {
 			sender: `@mallory:${HOME}`,
 		});
 		expect(inbound.map((m) => m.eventId)).toEqual(["$ok:1"]);
+		client.noteInboundConsumed(OTHER_ROOM);
 		await client.send("reply");
 		expect(adapter.sent[0]?.roomId).toBe(OTHER_ROOM);
 	});

@@ -1,10 +1,11 @@
 /** Deterministic ADR-060 slot admission regressions. */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createScheduleSlotState } from "../../extensions/pi-automations/scheduler-slot-state.js";
 import type { AutomationsConfig, ScheduleEntry } from "../../extensions/pi-automations/types.js";
+import { ConfinedStore } from "../../extensions/pi-automations/store.js";
 
 const homes: string[] = [];
 const schedule: ScheduleEntry = {
@@ -47,6 +48,22 @@ describe("ADR-060 scheduler slot admission", () => {
 		expect(await state.admit({ ...claim, token: "stale-token-that-must-not-win" }, new Date())).toBe(false);
 		expect(await state.admit(claim, new Date())).toBe(true);
 		expect(await state.admit(claim, new Date())).toBe(false);
+	});
+
+	it("checks newer slot receipts without opening old slot files", async () => {
+		const { state } = await setup();
+		const now = new Date("2026-09-05T12:02:00Z");
+		const delivered = await state.claim(schedule, "2026-09-05T12:01", now);
+		if (!delivered) throw new Error("fixture claim failed");
+		await state.admit(delivered, now);
+		await state.markHostCalled(delivered, now);
+		await state.markHostCallReturned(delivered, now);
+		const read = vi.spyOn(ConfinedStore.prototype, "readOptionalFile");
+		try {
+			expect(await state.claim(schedule, "2026-09-05T12:02", now)).toBeDefined();
+			expect(read).toHaveBeenCalledTimes(1); // Only the exact slot.
+			expect(await state.claim(schedule, "2026-09-05T12:00", now)).toBeUndefined();
+		} finally { read.mockRestore(); }
 	});
 
 	it("fails closed on malformed records instead of reclaiming them", async () => {

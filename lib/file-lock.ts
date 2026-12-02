@@ -21,6 +21,8 @@ export interface AdvisoryLockOptions {
 	readonly retryDelayMs?: number;
 }
 
+export class AdvisoryLockBusyError extends Error {}
+
 /** Acquire an advisory file lock with atomically published owner metadata. */
 export async function withAdvisoryLock<T>(
 	targetPath: string,
@@ -48,7 +50,7 @@ export async function withAdvisoryLock<T>(
 		if (result.status === "missing") continue;
 		if (retries >= maxRetries) {
 			const diagnostic = result.owner ? ` by pid ${result.owner.pid} (owner ${result.owner.ownerId})` : "";
-			throw new Error(`Failed to acquire advisory lock at ${lockPath}: lock is held${diagnostic}`);
+			throw new AdvisoryLockBusyError(`Failed to acquire advisory lock at ${lockPath}: lock is held${diagnostic}`);
 		}
 		retries += 1;
 		await setTimeout(retryDelayMs);
