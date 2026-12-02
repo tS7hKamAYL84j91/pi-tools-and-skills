@@ -106,10 +106,12 @@ owned `0700` directory, for example:
 
 The roster contains canonical, case-sensitive Hub `declared_name` labels for
 native global roots, not display aliases or tab names. The office section updates
-on the normal Hub refresh. When the terminal is fewer than nine rows tall, only
-Hub is shown. Press Tab to move selection between the sections, or click an
-Office Leads row to select it. Use ↑/↓ or `j`/`k` to move and `q` to quit. The
-Hub section retains its normal controls. With Office Leads selected, Enter checks
+on the normal Hub refresh. Drag the horizontal divider with the left mouse button,
+or press `[` to move it up and `]` to move it down. The split keeps room for both
+headings and a row per list; when the pane is too short for both, only Hub is shown.
+Press Tab to move selection between the sections, or click an Office Leads row to
+select it. Use ↑/↓ or `j`/`k` to move and `q` to quit. The Hub section retains its
+normal controls. With Office Leads selected, Enter checks
 the live registry and the current Zellij pane inventory before switching to the
 target's tab by stable ID. Stale, missing, ambiguous and other-session targets
 cannot jump. Jump requires Zellij 0.44.1 and one attached client focused on the
@@ -128,9 +130,9 @@ Then recheck visibility, focus, and the remaining pane IDs. The rehearsal does
 not cover replacing an MCP-enabled sidebar; two instances cannot share its port.
 
 Disposable acceptance: `python3 agent-hub-pane/test-office-leads-zellij.py`
-verifies the replacement, rejects non-private roster files and directories,
-and checks both two-client jump refusal and a verified jump after one client
-disconnects.
+verifies the replacement, keyboard and client-PTY drag resizing in both
+directions, narrow/short layouts, roster permission refusals, and two-client
+jump refusal followed by a verified jump after one client disconnects.
 
 ## Tab-scoped MCP (opt-in)
 

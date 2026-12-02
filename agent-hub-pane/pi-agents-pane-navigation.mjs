@@ -499,13 +499,15 @@ export function inputParser(sections = false) {
 				} else if (sequence === "A" || sequence === "B")
 					events.push({ type: "move", delta: sequence === "A" ? -1 : 1 });
 				else {
-					const mouse = /^<0;(\d+);(\d+)M$/.exec(sequence);
-					if (mouse)
+					const mouse = /^<(0|32);(\d+);(\d+)M$/.exec(sequence);
+					if (mouse && (sections || mouse[1] === "0"))
 						events.push({
-							type: "click",
-							x: Number(mouse[1]),
-							y: Number(mouse[2]),
+							type: mouse[1] === "0" ? "click" : "drag",
+							x: Number(mouse[2]),
+							y: Number(mouse[3]),
 						});
+					else if (sections && /^<\d+;\d+;\d+m$/.test(sequence))
+						events.push({ type: "release" });
 					else if (
 						!/^<\d+;\d+;\d+[mM]$/.test(sequence) &&
 						!["C", "D", "H", "F", "I", "O", "201~"].includes(sequence)
@@ -520,6 +522,8 @@ export function inputParser(sections = false) {
 			else if (char === "n" || char === "N") events.push({ type: "cancel" });
 			else if (char === "l") events.push({ type: "lead" });
 			else if (sections && char === "\t") events.push({ type: "section" });
+			else if (sections && (char === "[" || char === "]"))
+				events.push({ type: "resize", delta: char === "[" ? -1 : 1 });
 			else if (char === "q") events.push({ type: "quit" });
 			else if (char === "j" || char === "k")
 				events.push({ type: "move", delta: char === "j" ? 1 : -1 });

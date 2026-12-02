@@ -89,8 +89,8 @@ time.sleep(60)
             time.sleep(0.05)
         raise AssertionError((label, bytes(tail)))
 
-    def resize(fd, columns):
-        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, columns, 0, 0))
+    def resize(fd, columns, rows=24):
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
 
     run("--config", str(config), "attach", "--create-background", session)
     master, slave = pty.openpty()
@@ -173,7 +173,7 @@ time.sleep(60)
         registry.mkdir(parents=True, mode=0o700)
         until(lambda: "W desk" in screen(), "scoped Hub row did not render")
         if not enabled:
-            assert "Office Leads" not in screen()
+            assert all(text not in screen() for text in ("Office Leads", "[/] resize"))
 
             def terminals():
                 return {f'terminal_{p["id"]}': (p["tab_id"], p["title"], p["exited"])
@@ -196,7 +196,8 @@ time.sleep(60)
                 return all(text in view for text in ("W desk", "Office Leads", "W alpha"))
 
             until(replacement_visible, "replacement sidebar did not render both sections")
-            action("focus-pane-id", new_id)
+            if not client_focused(new_id, primary):
+                action("focus-pane-id", new_id)
             until(lambda: client_focused(new_id, primary), "replacement sidebar was not focused")
             assert terminals() == with_both
             action("close-pane", "--pane-id", hub_id)
@@ -231,6 +232,33 @@ time.sleep(60)
         until(lambda: client_focused(desk_id), "scoped Enter did not focus the local agent")
         assert active() == "source"
         action("focus-pane-id", hub_id)
+        def divider_row():
+            return next((i for i, line in enumerate(screen().splitlines(), 1) if "[/] resize" in line), 0)
+
+        start = until(divider_row, "resize hint not visible on divider")
+        assert screen().splitlines()[start - 1].startswith("─ [/] resize ─")
+        os.write(master, b"[")
+        until(lambda: divider_row() == start - 1, "keyboard resize did not move divider up")
+        os.write(master, b"]")
+        until(lambda: divider_row() == start, "keyboard resize did not move divider down")
+
+        def mouse(button, row, end="M"):
+            # Send terminal-global coordinates through the real client, not `action write`.
+            return f'\x1b[<{button};{hub_pane["pane_x"] + 3};{hub_pane["pane_y"] + row + 1}{end}'.encode()
+
+        os.write(master, mouse(0, start) + mouse(32, start - 2))
+        until(lambda: divider_row() == start - 2, "client PTY drag did not move divider up")
+        os.write(master, mouse(32, start) + mouse(0, start, "m"))
+        until(lambda: divider_row() == start, "client PTY drag did not move divider down")
+        key(*b"\x1b[<32;2;2M[")
+        until(lambda: divider_row() == start - 1, "unarmed motion moved the divider")
+        key(93)
+        until(lambda: divider_row() == start, "divider did not return to its initial row")
+        key(*f"\x1b[<0;2;{start}M\x1b[<4;2;{start}m\x1b[<32;2;2M[".encode())
+        until(lambda: divider_row() == start - 1, "modifier-bearing release did not disarm the divider")
+        key(93)
+        until(lambda: divider_row() == start, "divider did not reset after modified release")
+
         key(9)
         until(lambda: styled("W alpha", inverted=True) and "Enter:jump" in screen(), "Office selection style did not match Hub")
         key(9)
@@ -244,6 +272,51 @@ time.sleep(60)
         client.send_signal(signal.SIGWINCH)
         until(lambda: next(p["pane_columns"] for p in inventory() if p["id"] == hub_pane["id"]) < original_cols, "pane did not resize")
         until(lambda: all(text in screen() for text in ("W desk", "Office Leads", "W alpha", "Enter:jump")), "narrow redraw lost a section")
+
+        def hub_geometry():
+            return next(p for p in inventory() if p["id"] == hub_pane["id"] and not p["is_plugin"])
+
+        resize(master, 27, 18)
+        client.send_signal(signal.SIGWINCH)
+        until(lambda: hub_geometry()["pane_rows"] < hub_pane["pane_rows"], "sidebar did not become shorter")
+        short = hub_geometry()
+        # Each wrapped list needs a heading, two row lines, and a footer.
+        upper, lower = 5, short["pane_content_rows"] - 1 - 4
+        assert upper < lower, short
+
+        def short_split(row):
+            view = screen().splitlines()
+            return len(view) > row and "[/] resize" in view[row - 1] and "Office Leads" in view[row] and all(
+                any(text in line for line in view) for text in ("lead: desk", "W desk", "W alpha"))
+
+        os.write(master, b"[" * 24)
+        until(lambda: short_split(upper), "short upper clamp lost a heading or row")
+        os.write(master, b"]" * 24)
+        until(lambda: short_split(lower), "short lower clamp lost a heading or row")
+        assert styled("W alpha", inverted=True)
+        resize(master, 27, 17)
+        client.send_signal(signal.SIGWINCH)
+        until(lambda: hub_geometry()["pane_content_rows"] == 10 and short_split(5),
+              "minimum ten-row split did not preserve both lists")
+        key(9)
+        until(lambda: styled("W desk", inverted=True), "Tab did not return to Hub in the minimum split")
+        key(99)
+        until(lambda: "Close #" in screen() and short_split(5), "close prompt hid a row in the minimum split")
+        key(110)
+        until(lambda: "Close cancelled" in screen() and short_split(5), "close cancellation hid a row")
+        resize(master, 27, 12)
+        client.send_signal(signal.SIGWINCH)
+        until(lambda: hub_geometry()["pane_rows"] < short["pane_rows"] and "W desk" in screen() and not divider_row(),
+              "too-short layout did not fall back to Hub")
+        assert "Office Leads" not in screen()
+        print(f'Divider rows: keyboard {start}→{start - 1}→{start}; PTY drag {start}→{start - 2}→{start}; '
+              f'narrow {short["pane_content_columns"]}x{short["pane_content_rows"]} clamps to {upper}–{lower}; '
+              f'confirmation keeps both rows at 10; Hub only at {hub_geometry()["pane_content_rows"]} content rows.')
+        resize(master, 27)
+        client.send_signal(signal.SIGWINCH)
+        until(lambda: divider_row() and "W alpha" in screen(), "restoring height did not recover both sections")
+        key(9)
+        until(lambda: styled("W alpha", inverted=True), "Tab did not restore Office selection after resize")
         key(106)
         until(lambda: any("S stale" in line and "\x1b[7m" in line for line in screen("--ansi").splitlines()), "stale row not selected")
         key(13)

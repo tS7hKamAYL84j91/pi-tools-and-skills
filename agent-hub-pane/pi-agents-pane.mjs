@@ -540,20 +540,21 @@ export function render(
 		if (view.skipped || view.truncated)
 			lines.push({ rowId: null, text: `skipped ${view.skipped}${view.truncated ? " / scan capped" : ""}` });
 	}
-	const available = Math.max(1, height - 1 - (interaction.notice ? 1 : 0));
+	const notice = interaction.noticeInFooter ? undefined : interaction.notice;
+	const available = Math.max(1, height - 1 - (notice ? 1 : 0));
 	const shown = lines.slice(0, available);
 	if (lines.length > available) {
 		shown[available - 1] = { rowId: null, text: `... ${lines.length - available + 1} lines hidden` };
 		roles.set(available - 1, "dim");
 	}
-	if (interaction.notice && shown.length < height - 1) {
+	if (notice && shown.length < height - 1) {
 		roles.set(shown.length, "warning");
-		shown.push({ rowId: null, text: safeText(interaction.notice) });
+		shown.push({ rowId: null, text: safeText(notice) });
 	}
-	roles.set(shown.length, "dim");
+	roles.set(shown.length, interaction.noticeInFooter ? "warning" : "dim");
 	shown.push({
 		rowId: null,
-		text: interaction.footer ?? (interaction.enabled
+		text: (interaction.noticeInFooter ? safeText(interaction.notice) : interaction.footer) ?? (interaction.enabled
 			? width >= 27
 				? "n:new c:close l:lead q:quit"
 				: "n+ c- l:lead q:quit"
@@ -726,7 +727,9 @@ export function main(args = process.argv.slice(2)) {
 		// modal arming revalidates identity and focus before using the live pane.
 		context = identity ? { own: { id: identity.paneId, is_focused: false } } : null;
 	let lastFrame, lastWidth, lastHeight;
-	let office = [], officeActive = false, officeIndex = 0, officeOffset = 0, officeLines = [], hubHeight = 0;
+	let office = [], officeActive = false, officeIndex = 0, officeOffset = 0, officeLines = [];
+	let dividerY = 0, draggingDivider = false, requestedHubHeight, minHubHeight, maxHubHeight;
+	const clampHub = (height) => Math.max(minHubHeight, Math.min(maxHubHeight, height));
 	let mcp, paneLimit = 32, mutationsInhibited = false;
 	const actionView = () => designateLead(
 		snapshot(options.registry, options.scope, undefined, true), chosenLeadId,
@@ -734,9 +737,10 @@ export function main(args = process.argv.slice(2)) {
 	const setMouse = (active) => {
 		if (active === mouse || !input || outputBroken) return;
 		mouse = active;
-		process.stdout.write(
-			active ? "\x1b[?1000h\x1b[?1006h" : "\x1b[?1000l\x1b[?1006l",
-		);
+		if (!active) draggingDivider = false;
+		const mode = leads ? 1002 : 1000; // Button motion only when the divider is enabled.
+		const flag = active ? "h" : "l";
+		process.stdout.write(`\x1b[?${mode}${flag}\x1b[?1006${flag}`);
 	};
 	const draw = (rescan = true) => {
 		if (stopped || outputBroken || process.stdout.writableNeedDrain) return;
@@ -783,16 +787,30 @@ export function main(args = process.argv.slice(2)) {
 		index = Math.max(0, index);
 		const height = Math.max(1, (process.stdout.rows || 40) - 1);
 		const width = Math.max(1, (process.stdout.columns || 80) - 1);
-		// Stack the sections so both keep the full width of a narrow sidebar.
-		const officeHeight = leads && height >= 8
-			? Math.min(Math.floor(height / 2), office.reduce((n, row) => n + rowLines(row, width).length, 2))
-			: 0;
-		if (!officeHeight) officeActive = false;
-		hubHeight = height - officeHeight;
-		const capacity = Math.max(
-			0,
-			hubHeight - 2 - (notice ? 1 : 0) - (view.skipped || view.truncated ? 1 : 0),
-		);
+		let reserved = (notice ? 1 : 0) + (view.skipped || view.truncated ? 1 : 0);
+		let hubHeight = height, noticeInFooter = false;
+		dividerY = 0;
+		if (leads) {
+			const minHub = 2 + (rows[index] ? rowLines(rows[index], width).length : 1);
+			const minOffice = 2 + rowLines(office[officeIndex], width).length;
+			maxHubHeight = height - 1 - minOffice;
+			// In a tight split, let feedback replace the Hub key legend, not a row.
+			const foldNotice = Boolean(notice) && minHub + reserved > maxHubHeight;
+			const requiredHub = minHub + reserved - Number(foldNotice);
+			if (maxHubHeight >= requiredHub) {
+				noticeInFooter = foldNotice;
+				reserved -= Number(foldNotice);
+				minHubHeight = requiredHub;
+				const officeContent = office.reduce((n, row) => n + rowLines(row, width).length, 2);
+				const defaultOffice = Math.min(Math.floor((height - 1) / 2), officeContent);
+				hubHeight = clampHub(requestedHubHeight ?? height - 1 - defaultOffice);
+				dividerY = hubHeight + 1;
+			} else {
+				officeActive = false;
+				draggingDivider = false;
+			}
+		}
+		const capacity = Math.max(0, hubHeight - 2 - reserved);
 		if (index < offset) offset = index;
 		if (capacity > 0 && index >= offset + capacity)
 			offset = index - capacity + 1;
@@ -805,15 +823,19 @@ export function main(args = process.argv.slice(2)) {
 			enabled,
 			selectedId: officeActive ? undefined : selectedId,
 			notice,
+			noticeInFooter,
 			chosenLeadName: chosenLeadId ? rows.find((row) => row.id === chosenLeadId)?.name : undefined,
 		});
 		officeLines = [];
-		if (officeHeight) {
+		if (dividerY) {
+			const officeHeight = height - dividerY;
 			const officeId = office[officeIndex].id;
 			const paging = pageRows(office, officeId, officeOffset, officeHeight - 2, width);
 			officeOffset = paging.offset;
 			officeLines = paging.lines;
 			frame += "\n".repeat(hubHeight - (frame.split("\n").length - 1));
+			const divider = `─ [/] resize ${"─".repeat(width)}`.slice(0, width);
+			frame += `${color ? `\x1b[38;2;${DARK_COLORS.muted.join(";")}m${divider}\x1b[0m` : divider}\n`;
 			frame += render({ heading: "Office Leads", records: paging.page }, width, officeHeight, color, {
 				enabled: enabled && officeActive,
 				selectedId: officeId,
@@ -882,6 +904,7 @@ export function main(args = process.argv.slice(2)) {
 			return { status: "refused", reason: notice };
 		}
 		const ticket = { controller: new AbortController(), dispatched: false };
+		draggingDivider = false;
 		operation = ticket;
 		const cancel = () => { if (!ticket.dispatched) ticket.controller.abort(); };
 		signal?.addEventListener("abort", cancel, { once: true });
@@ -947,9 +970,9 @@ export function main(args = process.argv.slice(2)) {
 		if (stopped) return;
 		const raw = data.toString();
 		const events = newAgentName === undefined && !optionsEditor ? parseInput(data) : [];
-		// Releases, partial CSI sequences and bracketed-paste payloads are not
-		// new actions and must not invalidate an awaiting input batch or repaint.
-		if (newAgentName === undefined && !optionsEditor && !events.length && !(creation && raw === "e")) return;
+		// Partial input and unarmed motion/releases cannot interrupt pending actions.
+		if (newAgentName === undefined && !optionsEditor && !(creation && raw === "e") &&
+			!events.some((event) => draggingDivider || (event.type !== "drag" && event.type !== "release"))) return;
 		const revision = ++inputRevision;
 		if (operation) {
 			if (events.some((event) => event.type === "quit")) { stop(); return; }
@@ -1102,6 +1125,25 @@ export function main(args = process.argv.slice(2)) {
 				return;
 			}
 			if (!enabled) continue;
+			if (event.type === "drag") {
+				if (draggingDivider && dividerY) {
+					requestedHubHeight = clampHub(event.y - 1);
+					draw(false);
+				}
+				continue;
+			}
+			draggingDivider = false;
+			if (event.type === "release") continue;
+			if (!confirmation && dividerY && event.type === "resize") {
+				requestedHubHeight = clampHub(dividerY - 1 + event.delta);
+				draw(false);
+				continue;
+			}
+			if (!confirmation && dividerY && event.type === "click" && event.y === dividerY &&
+				event.x >= 1 && event.x < (process.stdout.columns || 80)) {
+				draggingDivider = true;
+				continue;
+			}
 			if (!confirmation && event.type === "section" && raw === "\t" && officeLines.length) {
 				officeActive = !officeActive;
 				notice = "";
@@ -1109,7 +1151,7 @@ export function main(args = process.argv.slice(2)) {
 				continue;
 			}
 			if (event.type === "click" && officeLines.length && event.x >= 1 && event.x < (process.stdout.columns || 80)) {
-				const officeId = officeLines[event.y - hubHeight - 2];
+				const officeId = officeLines[event.y - dividerY - 2];
 				if (officeId) {
 					confirmation = undefined;
 					officeActive = true;
