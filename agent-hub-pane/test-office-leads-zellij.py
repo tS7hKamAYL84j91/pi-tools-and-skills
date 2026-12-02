@@ -103,10 +103,15 @@ time.sleep(60)
                                 cwd=root, env=env, stdin=slave_fd, stdout=slave_fd, stderr=slave_fd, start_new_session=True)
     client = None
     tail = bytearray()
+    client_rendered = threading.Event()
+
     def drain(fd, buffer):
         try:
             while chunk := os.read(fd, 65536):
                 buffer.extend(chunk)
+                # Server-side focus and dump-screen can succeed while the client is still loading.
+                if fd == master and b"waiting" in buffer:
+                    client_rendered.set()
                 del buffer[:-1000]
         except OSError as error:
             if error.errno not in (errno.EIO, errno.EBADF):
@@ -172,6 +177,7 @@ time.sleep(60)
             return
         registry.mkdir(parents=True, mode=0o700)
         until(lambda: "W desk" in screen(), "scoped Hub row did not render")
+        desk_id = next(f'terminal_{p["id"]}' for p in source_terminals if p["title"] == "desk")
         if not enabled:
             assert all(text not in screen() for text in ("Office Leads", "[/] resize"))
 
@@ -185,6 +191,12 @@ time.sleep(60)
             tab_id = hub_pane["tab_id"]
             action("focus-pane-id", hub_id)
             primary = until(lambda: client_focused(hub_id), "old sidebar was not focused").group(1)
+            assert client_rendered.wait(10), "the attached client did not render the agent row"
+            os.write(master, b"\r")
+            until(lambda: client_focused(desk_id, primary), "no-roster Enter did not focus the local agent")
+            assert active() == "source"
+            action("focus-pane-id", hub_id)
+            until(lambda: client_focused(hub_id, primary), "old sidebar was not refocused for replacement")
             new_id = action("new-pane", "--tab-id", str(tab_id), "--direction", "right",
                             "--name", "hub-office", "--", str(HERE / "pi-agents-pane"),
                             "--scope", "desk", "--interval", "0.25", "--roster", str(roster)).strip()
@@ -226,7 +238,6 @@ time.sleep(60)
         until(lambda: "Name:" in screen(), "scoped New did not open")
         key(27)
         until(lambda: "New agent cancelled" in screen(), "scoped New did not cancel")
-        desk_id = next(f'terminal_{p["id"]}' for p in source_terminals if p["title"] == "desk")
         until(lambda: client_focused(hub_id), "attached client not focused before scoped Enter")
         os.write(master, b"\r")
         until(lambda: client_focused(desk_id), "scoped Enter did not focus the local agent")
@@ -384,4 +395,4 @@ if __name__ == "__main__":
                            (True, {"roster_dir_mode": 0o755}), (True, {})):
         with tempfile.TemporaryDirectory(prefix="office-leads-test-") as temp:
             fixture(Path(temp), enabled, **modes)
-    print("Office Leads: opt-out, sidebar-only replacement, roster permission refusals, shared single-terminal layout and styling, scoped controls, narrow resize, refusal cases, registry replacement, two-client refusal, and single-client tab-jump receipt verified")
+    print("Office Leads: no-roster Enter focus, sidebar-only replacement, roster permission refusals, shared single-terminal layout and styling, scoped controls, narrow resize, refusal cases, registry replacement, two-client refusal, and single-client tab-jump receipt verified")

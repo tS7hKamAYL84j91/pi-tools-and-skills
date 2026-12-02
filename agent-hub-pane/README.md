@@ -130,9 +130,10 @@ Then recheck visibility, focus, and the remaining pane IDs. The rehearsal does
 not cover replacing an MCP-enabled sidebar; two instances cannot share its port.
 
 Disposable acceptance: `python3 agent-hub-pane/test-office-leads-zellij.py`
-verifies the replacement, keyboard and client-PTY drag resizing in both
-directions, narrow/short layouts, roster permission refusals, and two-client
-jump refusal followed by a verified jump after one client disconnects.
+verifies Enter focusing the local agent without a roster, sidebar replacement,
+keyboard and client-PTY drag resizing in both directions, narrow/short layouts,
+roster permission refusals, and two-client jump refusal followed by a verified
+jump after one client disconnects.
 
 ## Tab-scoped MCP (opt-in)
 
