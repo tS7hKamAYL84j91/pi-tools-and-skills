@@ -118,8 +118,9 @@ clients or panes change during the jump. It switches tabs only; it neither
 focuses the target pane nor provides inbox, worker or lifecycle controls.
 
 Disposable acceptance: `python3 agent-hub-pane/test-office-leads-zellij.py`
-checks that two attached clients are refused and that a jump succeeds with a
-verified tab receipt after one disconnects.
+checks that non-private roster files and directories are refused at startup,
+that two attached clients cannot jump, and that a jump succeeds with a verified
+tab receipt after one disconnects.
 
 ## Tab-scoped MCP (opt-in)
 

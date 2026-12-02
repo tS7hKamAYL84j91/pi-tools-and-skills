@@ -21,7 +21,7 @@ import uuid
 HERE = Path(__file__).resolve().parent
 
 
-def fixture(root, enabled):
+def fixture(root, enabled, *, roster_mode=0o600, roster_dir_mode=0o700):
     session = f"office-leads-test-{uuid.uuid4().hex[:12]}"
     env = {"PATH": os.environ["PATH"], "TERM": "xterm-256color", "SHELL": "/bin/sh",
            "PI_AGENTS_PANE_STARTUP_DELAY": "0"}
@@ -30,9 +30,12 @@ def fixture(root, enabled):
         path.mkdir(mode=0o700)
         env[key] = str(path)
     registry = Path(env["HOME"]) / ".pi/agents"
-    roster = root / "leads.json"
+    roster_dir = root / "roster"
+    roster_dir.mkdir()
+    roster_dir.chmod(roster_dir_mode)
+    roster = roster_dir / "leads.json"
     roster.write_text(json.dumps({"version": 1, "leads": ["alpha", "stale", "missing"]}))
-    roster.chmod(0o600)
+    roster.chmod(roster_mode)
     config = root / "config.kdl"
     config.write_text("session_serialization false\nshow_release_notes false\nshow_startup_tips false\n")
     agent = root / "lead.py"
@@ -156,6 +159,15 @@ time.sleep(60)
             return action("dump-screen", "--pane-id", hub_id, *flags)
         def key(*values):
             action("write", "--pane-id", hub_id, *map(str, values))
+        if roster_mode != 0o600 or roster_dir_mode != 0o700:
+            def rejected():
+                pane = next(p for p in inventory() if p["id"] == hub_pane["id"] and not p["is_plugin"])
+                return pane if pane["exited"] else None
+            exited = until(rejected, "sidebar did not exit with a non-private roster")
+            assert exited["exit_status"] == 2, exited
+            until(lambda: "requires an interactive Zellij sidebar and --roster" in screen(),
+                  "missing non-private roster diagnostic")
+            return
         registry.mkdir(parents=True, mode=0o700)
         until(lambda: "W desk" in screen(), "scoped Hub row did not render")
         if not enabled:
@@ -265,7 +277,8 @@ time.sleep(60)
 
 
 if __name__ == "__main__":
-    for enabled in (False, True):
+    for enabled, modes in ((False, {}), (True, {"roster_mode": 0o644}),
+                           (True, {"roster_dir_mode": 0o755}), (True, {})):
         with tempfile.TemporaryDirectory(prefix="office-leads-test-") as temp:
-            fixture(Path(temp), enabled)
-    print("Office Leads: opt-out, shared single-terminal layout and styling, scoped controls, narrow resize, refusal cases, registry replacement, two-client refusal, and single-client tab-jump receipt verified")
+            fixture(Path(temp), enabled, **modes)
+    print("Office Leads: opt-out, roster permission refusals, shared single-terminal layout and styling, scoped controls, narrow resize, refusal cases, registry replacement, two-client refusal, and single-client tab-jump receipt verified")
