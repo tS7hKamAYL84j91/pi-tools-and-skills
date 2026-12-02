@@ -225,7 +225,11 @@ def clean(args: list[str]) -> None:
 def clean_package(args: list[str]) -> None:
     settings_path, package_dir, _skills_dir, _ext_dir, _prompts_dir, package_name = args
     settings = load_settings(settings_path)
-    source = package_path(package_dir, package_name)
+    # Older setup-pi versions registered pi-overview as a standalone package.
+    if package_name == "pi-overview":
+        source = os.path.join(package_dir, "extensions", package_name)
+    else:
+        source = package_path(package_dir, package_name)
     removed_packages = remove_owned_package_entries(settings, source)
     save_settings(settings_path, settings)
     print(f"  Removed packages: {removed_packages}")
