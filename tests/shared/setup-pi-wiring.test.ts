@@ -215,6 +215,7 @@ describeIfPython("setup-pi package wiring", () => {
 						join(extensionsDir, "pi-team-workflows"),
 						join(extensionsDir, "pi-kanban"),
 						join(extensionsDir, "pi-automations"),
+						join(extensionsDir, "pi-overview"),
 						"/external/extension",
 					],
 					packages: [
@@ -337,6 +338,25 @@ describeIfPython("setup-pi settings scope", () => {
 				extensions: GLOBAL_EXTENSION_ALLOWLIST,
 			},
 		]);
+	});
+
+	it("does not offer or select the retired pi-overview package", () => {
+		const home = join(tmpDir, "home-retired");
+		const agentDir = join(home, ".pi", "agent");
+		mkdirSync(agentDir, { recursive: true });
+		const path = join(agentDir, "settings.json");
+		const original = '{"packages":[{"source":"/external/package"}]}\n';
+		writeFileSync(path, original);
+
+		for (const script of [SETUP_PI_SCRIPT, SETUP_PI_CLEAN_SCRIPT]) {
+			const help = runScript(script, ["--help"], home);
+			expect(help.status).toBe(0);
+			expect(help.stdout).not.toContain("pi-overview");
+			const result = runScript(script, ["pi-overview"], home);
+			expect(result.status).toBe(1);
+			expect(result.stderr).toContain("Unknown or non-user-installable package: pi-overview");
+			expect(readFileSync(path, "utf8")).toBe(original);
+		}
 	});
 
 	it("rejects a project directory that does not exist", () => {

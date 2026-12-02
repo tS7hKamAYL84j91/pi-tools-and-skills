@@ -20,8 +20,7 @@
 		"test:watch": "vitest",
 		"benchmark:teams:live": "node benchmarks/team-live-benchmark.mjs",
 		"benchmark:goal": "python3 -B benchmarks/goal-benchmark.py",
-		"knip": "knip",
-		"test:tui": "vitest run --config vitest.termwright.config.ts"
+		"knip": "knip"
 	},
 	"repository": {
 		"type": "git",

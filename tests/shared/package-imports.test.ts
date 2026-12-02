@@ -61,8 +61,10 @@ it.each([
 		const commands = receipt.data.commands
 			.filter(({ sourceInfo }) => sourceInfo?.origin === "package" && sourceInfo.baseDir === source)
 			.map(({ name }) => name);
-		if (packagePath === ".") expect(commands).toEqual(expect.arrayContaining(expected));
-		else expect(commands.sort()).toEqual(expected);
+		if (packagePath === ".") {
+			expect(commands).toEqual(expect.arrayContaining(expected));
+			expect(commands).not.toContain("overview");
+		} else expect(commands.sort()).toEqual(expected);
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}
