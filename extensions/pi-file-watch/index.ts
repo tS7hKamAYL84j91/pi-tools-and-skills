@@ -27,16 +27,11 @@ export default function fileWatchExtension(pi: ExtensionAPI): void {
 	pi.registerTool({
 		name: "file_watch_list",
 		label: "File Watch List",
-		description: "List explicitly configured watched files and whether they are active, missing, external, or invalid.",
+		description: "List current watched-file status without restarting watchers.",
 		promptSnippet: "List configured file watch files",
 		parameters: Type.Object({}),
-		async execute(_id, _params, _signal, _onUpdate, ctx): Promise<ToolResult> {
-			try {
-				await reload(ctx);
-				return ok(formatWatchList(state.files), { count: state.files.length, files: state.files });
-			} catch (error) {
-				return fail(error instanceof Error ? error.message : String(error));
-			}
+		async execute(): Promise<ToolResult> {
+			return ok(formatWatchList(state.files), { count: state.files.length, files: state.files });
 		},
 	});
 

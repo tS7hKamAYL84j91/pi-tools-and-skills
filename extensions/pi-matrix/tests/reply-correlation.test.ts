@@ -7,7 +7,7 @@
  * the agent never saw (dropped by ingress limits) is never replied to.
  */
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type {
 	MatrixAdapterCallbacks,
@@ -23,12 +23,15 @@ const HOME = "matrix.example.net";
 const JIM = `@jim:${HOME}`;
 const BOT = `@coas-bot:${HOME}`;
 const ROOM = "!gm-one:matrix.example.net";
+const SHARED = "!shared:matrix.example.net";
 
 function makeConfig(): MatrixConfig {
 	return {
 		homeserver: `https://${HOME}`,
 		userId: BOT,
 		roomId: ROOM,
+		sharedRoomId: SHARED,
+		mentionNames: ["gm-one"],
 		accessToken: "dummy-fixture-token",
 		storagePath: "/tmp/fake-sync",
 		attachmentCachePath: "/tmp/fake-attachments",
@@ -74,8 +77,8 @@ function makeAdapter() {
 
 type Adapter = ReturnType<typeof makeAdapter>;
 
-async function start(adapter: Adapter) {
-	const client = new MatrixBridgeClient(makeConfig(), adapter as unknown as MatrixClientAdapter);
+async function start(adapter: Adapter, config = makeConfig()) {
+	const client = new MatrixBridgeClient(config, adapter as unknown as MatrixClientAdapter);
 	const transport = new MatrixTransport(client, "matrix", { maxBuffer: 1, overflowPolicy: "drop-newest" });
 	await client.start((msg) => transport.pushInbound(msg));
 	return transport;
@@ -109,13 +112,48 @@ describe("matrix reply correlation", () => {
 		const transport = await start(adapter);
 
 		await adapter.emit({ roomId: ROOM, eventId: "$kept:1" });
-		await adapter.emit({ roomId: ROOM, eventId: "$dropped:2" }); // buffer full: dropped
+		await adapter.emit({ roomId: SHARED, eventId: "$dropped:2", content: { msgtype: "m.text", body: "@gm-one question" } });
+		expect(transport.limiterCounters().overflowed).toBe(1);
 		expect(transport.receive("gm-one").map((m) => m.id)).toEqual(["$kept:1"]);
+		await adapter.emit({ roomId: SHARED, eventId: "$unread:3", content: { msgtype: "m.text", body: "@gm-one new question" } });
 
 		await transport.send(PEER, "gm-one", "answer");
+		expect(adapter.sent[0]?.roomId).toBe(ROOM);
 		expect(adapter.sent[0]?.content).toMatchObject({
 			"m.relates_to": { "m.in_reply_to": { event_id: "$kept:1" } },
 		});
+	});
+
+	it("claims a shared-room reply target only once across overlapping sends", async () => {
+		const adapter = makeAdapter();
+		const send = adapter.sendMessage;
+		let release = () => {};
+		const held = new Promise<void>((resolve) => { release = resolve; });
+		vi.spyOn(adapter, "sendMessage").mockImplementationOnce(async (...args) => {
+			await held;
+			return send(...args);
+		});
+		const transport = await start(adapter);
+		await adapter.emit({ roomId: SHARED, eventId: "$question", content: { msgtype: "m.text", body: "@gm-one question" } });
+		expect(transport.receive("gm-one").map((m) => m.id)).toEqual(["$question"]);
+		const first = transport.send(PEER, "gm-one", "shared answer");
+		const second = transport.send(PEER, "gm-one", "private update");
+		release();
+		expect((await Promise.all([first, second])).every((receipt) => receipt.accepted)).toBe(true);
+		expect(adapter.sent.find(({ roomId }) => roomId === ROOM)?.content).toMatchObject({ body: "private update" });
+		expect(adapter.sent.find(({ roomId }) => roomId === SHARED)?.content).toMatchObject({
+			body: "shared answer", "m.relates_to": { "m.in_reply_to": { event_id: "$question" } },
+		});
+	});
+
+	it("refuses an unthreaded send when only a shared room is configured", async () => {
+		const adapter = makeAdapter();
+		const transport = await start(adapter, { ...makeConfig(), roomId: undefined });
+		await adapter.emit({ roomId: SHARED, eventId: "$question", content: { msgtype: "m.text", body: "@gm-one question" } });
+		expect(transport.receive("gm-one").map((m) => m.id)).toEqual(["$question"]);
+		expect(await transport.send(PEER, "gm-one", "shared answer")).toMatchObject({ accepted: true });
+		expect(await transport.send(PEER, "gm-one", "private update")).toMatchObject({ accepted: false, error: expect.stringContaining("private Matrix room") });
+		expect(adapter.sent.map(({ roomId }) => roomId)).toEqual([SHARED]);
 	});
 
 	it("keeps the plain text content intact alongside the relation", () => {

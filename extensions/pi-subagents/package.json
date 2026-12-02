@@ -10,7 +10,7 @@
 		"directory": "extensions/pi-subagents"
 	},
 	"keywords": ["pi-package"],
-	"publishConfig": { "access": "public" },
+	"private": true,
 	"pi": { "extensions": ["./index.ts"] },
 	"peerDependencies": {
 		"@earendil-works/pi-coding-agent": "*",

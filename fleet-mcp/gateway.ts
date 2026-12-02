@@ -1,4 +1,5 @@
 import { Buffer } from "node:buffer";
+import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { externalMailboxPath } from "../extensions/pi-agent-hub/registry/external-mailbox.js";
 import type { AgentRecord } from "../lib/agent-registry.js";
@@ -8,7 +9,7 @@ import { auditPrivateDirectory } from "../lib/private-local-mode.js";
 import { inboxPaths } from "../lib/transports/maildir.js";
 import { DirectMaildirBackend, type FleetBackend } from "./backend.js";
 import type { FleetConfig } from "./config.js";
-import { FleetStateStore, type Registration, type SendReceipt, type BroadcastSnapshot } from "./state-store.js";
+import { FleetStateStore, type FleetState, type Registration, type SendReceipt, type BroadcastSnapshot } from "./state-store.js";
 
 export class FleetError extends Error {
 	constructor(
@@ -188,7 +189,7 @@ export class FleetGateway {
 		}
 		if (!idempotencyKey || idempotencyKey.length > 256) throw new FleetError("INVALID_ARGUMENT");
 
-		return this.state.update(async (state) => {
+		return this.state.update(async (state, checkpoint) => {
 			const ownerId = this.ownerId(state.registrations);
 			const key = registrationKey(this.config.principal, ownerId, idempotencyKey);
 			const meta = typeof metaOrCorrelation === "string" || metaOrCorrelation === undefined
@@ -230,27 +231,45 @@ export class FleetGateway {
 				return prior.receipt;
 			}
 
-			const receipt = await this.deliver(ownerId, recipientId, text, meta);
+			const receipt = await this.deliver(state.pendingDeliveries, checkpoint, { key, fingerprint, ownerId, recipientId, text, meta });
 			state.idempotency.set(key, { fingerprint, receipt });
 			return receipt;
 		});
 	}
 
 	private async deliver(
-		ownerId: string,
-		recipientId: string,
-		text: string,
-		meta: MessageMetadata = {},
+		pending: FleetState["pendingDeliveries"],
+		checkpoint: () => Promise<void>,
+		{ key, fingerprint, ownerId, recipientId, text, meta = {} }: {
+			key: string; fingerprint: string; ownerId: string; recipientId: string; text: string; meta?: MessageMetadata;
+		},
 	): Promise<SendReceipt> {
+		const intent = pending.get(key);
+		if (intent && intent.fingerprint !== fingerprint) throw new FleetError("CONFLICT");
 		const agents = await this.backendAgents();
 		const owner = requireExternalOwner(agents, ownerId, this.config);
 		const recipient = agents.find((agent) => agent.id === recipientId);
-		if (!recipient) throw new FleetError("NOT_FOUND");
-		let delivery: { accepted: boolean; reference?: string };
-		try { delivery = await this.backend.send(owner, recipient, text, meta); }
-		catch { throw new FleetError("BACKEND_UNAVAILABLE", true); }
-		if (!delivery.accepted || !delivery.reference) throw new FleetError("BACKEND_UNAVAILABLE", true);
-		return { message_id: delivery.reference, accepted_at: Date.now(), state: "accepted", ...(meta.correlationId ? { correlation_id: meta.correlationId } : {}) };
+		const reference = intent?.reference ?? `${Date.now()}-${randomUUID()}.json`;
+		if (intent) {
+			// Absence is not proof of no send: a reader may already have pruned it.
+			if (!recipient || !this.backend.findDelivery(recipient, reference)) throw new FleetError("DELIVERY_UNCERTAIN");
+		} else {
+			if (!recipient) throw new FleetError("NOT_FOUND");
+			pending.set(key, { fingerprint, reference });
+			try { await checkpoint(); }
+			catch (error) { pending.delete(key); throw error; }
+			let delivery: { accepted: boolean; reference?: string };
+			try { delivery = await this.backend.send(owner, recipient, text, meta, reference); }
+			catch { throw new FleetError("DELIVERY_UNCERTAIN"); }
+			if (!delivery.accepted) {
+				pending.delete(key);
+				await checkpoint();
+				throw new FleetError("BACKEND_UNAVAILABLE", true);
+			}
+			if (delivery.reference !== reference) throw new FleetError("DELIVERY_UNCERTAIN");
+		}
+		pending.delete(key);
+		return { message_id: reference, accepted_at: Date.now(), state: "accepted", ...(meta.correlationId ? { correlation_id: meta.correlationId } : {}) };
 	}
 
 	async broadcast(workspace: string, text: string, idempotencyKey: string, filter?: string) {
@@ -274,13 +293,17 @@ export class FleetGateway {
 		});
 		let snapshot = initial.snapshot;
 		for (const recipientId of snapshot.targets) {
-			snapshot = await this.state.update(async (state) => {
+			snapshot = await this.state.update(async (state, checkpoint) => {
 				if (this.ownerId(state.registrations) !== initial.ownerId) throw new FleetError("UNAUTHENTICATED");
 				const current = state.broadcasts.get(initial.key);
 				if (!current) throw new FleetError("INTERNAL");
 				if (current.results.some((result) => result.recipient_id === recipientId && result.receipt)) return current;
 				let result: BroadcastSnapshot["results"][number];
-				try { result = { recipient_id: recipientId, receipt: await this.deliver(initial.ownerId, recipientId, text) }; }
+				try {
+					const key = JSON.stringify([initial.key, recipientId]);
+					const receipt = await this.deliver(state.pendingDeliveries, checkpoint, { key, fingerprint, ownerId: initial.ownerId, recipientId, text });
+					result = { recipient_id: recipientId, receipt };
+				}
 				catch (error) {
 					const failure = error instanceof FleetError ? error : new FleetError("INTERNAL");
 					result = { recipient_id: recipientId, error: { code: failure.code, retryable: failure.retryable } };

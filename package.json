@@ -94,7 +94,5 @@
 	"engines": {
 		"node": ">=22.19"
 	},
-	"publishConfig": {
-		"access": "public"
-	}
+	"private": true
 }

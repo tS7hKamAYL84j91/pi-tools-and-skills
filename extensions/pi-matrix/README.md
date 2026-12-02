@@ -72,7 +72,9 @@ The footer distinguishes `not configured`, `token unavailable`, `connecting`, `c
 
 ## Room scope
 
-The bot listens to messages from **all rooms** the bot has joined, not just `roomId`. The `trustedSenders` filter is the access-control boundary. An empty `trustedSenders` list denies inbound messages by default; set `allowAnySender: true` only for auditable dev/test use. Invites to the configured `roomId` may be joined as an approved-room mechanism, but message ingestion still requires a trusted sender or explicit `allowAnySender`.
+The bot accepts messages from trusted senders in `roomId` and, when configured, addressed messages in the shared room. Other joined rooms do not feed a room-bound agent. An empty `trustedSenders` list denies inbound messages by default; set `allowAnySender: true` only for auditable dev/test use.
+
+The next reply uses the room and event ID of the last message returned by `message_read`. Unread or dropped messages cannot redirect it. Unthreaded sends use the configured private room, and are refused on a shared-only connection.
 
 ## Outbound rich-text formatting
 
