@@ -319,23 +319,30 @@ describeIfPython("setup-pi settings scope", () => {
 		]);
 	});
 
-	it("does not offer or select the retired pi-overview package", () => {
+	it("rejects installing the retired pi-overview package but can remove its local registration", () => {
 		const home = join(tmpDir, "home-retired");
 		const agentDir = join(home, ".pi", "agent");
 		mkdirSync(agentDir, { recursive: true });
 		const path = join(agentDir, "settings.json");
-		const original = '{"packages":[{"source":"/external/package"}]}\n';
+		const retired = join(realpathSync(process.cwd()), "extensions", "pi-overview");
+		const kept = [
+			{ source: "/external/extensions/pi-overview" },
+			{ source: join(SHIPPED_EXTENSIONS_DIR, "pi-goal") },
+		];
+		const original = JSON.stringify({ packages: [{ source: retired }, ...kept, retired] });
 		writeFileSync(path, original);
 
-		for (const script of [SETUP_PI_SCRIPT, SETUP_PI_CLEAN_SCRIPT]) {
-			const help = runScript(script, ["--help"], home);
-			expect(help.status).toBe(0);
-			expect(help.stdout).not.toContain("pi-overview");
-			const result = runScript(script, ["pi-overview"], home);
-			expect(result.status).toBe(1);
-			expect(result.stderr).toContain("Unknown or non-user-installable package: pi-overview");
-			expect(readFileSync(path, "utf8")).toBe(original);
-		}
+		const help = runScript(SETUP_PI_SCRIPT, ["--help"], home);
+		expect(help.status).toBe(0);
+		expect(help.stdout).not.toContain("pi-overview");
+		const install = runScript(SETUP_PI_SCRIPT, ["pi-overview"], home);
+		expect(install.status).toBe(1);
+		expect(install.stderr).toContain("Unknown or non-user-installable package: pi-overview");
+		expect(readFileSync(path, "utf8")).toBe(original);
+
+		const clean = runScript(SETUP_PI_CLEAN_SCRIPT, ["pi-overview"], home);
+		expect(clean.status, clean.stderr).toBe(0);
+		expect(readJson(path)).toEqual({ packages: kept });
 	});
 
 	it("rejects a project directory that does not exist", () => {
