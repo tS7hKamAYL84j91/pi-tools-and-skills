@@ -395,6 +395,23 @@ process.stdout.write(JSON.stringify(nav.check(row,[row],context,1001,{tabId:${JS
 `)).toBe(expected);
 });
 
+it("only decodes divider resize and mouse motion in Office Leads mode", () => {
+	expect(probe(String.raw`
+const input='[]\x1b[<0;2;8M\x1b[<32;2;6M\x1b[<0;2;6m\x1b[<4;2;6m';
+process.stdout.write(JSON.stringify([inputParser(true)(input),inputParser()(input)]));
+`)).toEqual([
+		[
+			{ type: "resize", delta: -1 },
+			{ type: "resize", delta: 1 },
+			{ type: "click", x: 2, y: 8 },
+			{ type: "drag", x: 2, y: 6 },
+			{ type: "release" },
+			{ type: "release" },
+		],
+		[{ type: "click", x: 2, y: 8 }],
+	]);
+});
+
 it("incrementally parses arrows, mouse press/release and keyboard controls", () => {
 	expect(
 		probe(
