@@ -139,13 +139,12 @@ class MatrixIngressLimiter {
 }
 
 export class MatrixTransport implements MessageTransport {
-	private buffer: InboundMessage[] = [];
+	private buffer: Array<{ roomId: string; message: InboundMessage }> = [];
 	private channelLabel: string;
 	private client: MatrixBridgeClient;
 	private limiter: MatrixIngressLimiter;
 	private policy: Required<MatrixIngressConfig>;
-	/** Most recent buffered inbound event; the next reply is correlated to it. */
-	private pendingReplyTo: string | null = null;
+	private pendingReplyTo: { roomId: string; eventId: string } | undefined;
 
 	constructor(
 		client: MatrixBridgeClient,
@@ -174,29 +173,25 @@ export class MatrixTransport implements MessageTransport {
 		}
 
 		this.buffer.push({
-			id: msg.eventId,
-			from: `${this.channelLabel}:${mxidLocalpart(msg.senderMxid)}`,
-			text: msg.body,
-			ts: msg.timestampMs,
-			attachments: msg.attachments,
+			roomId: msg.roomId,
+			message: {
+				id: msg.eventId,
+				from: `${this.channelLabel}:${mxidLocalpart(msg.senderMxid)}`,
+				text: msg.body,
+				ts: msg.timestampMs,
+				attachments: msg.attachments,
+			},
 		});
-		// Only a message that actually reached the buffer can be replied to.
-		this.pendingReplyTo = msg.eventId;
 	}
 
 	async send(_peer: AgentRecord, _from: string, message: string): Promise<DeliveryResult> {
 		try {
-			// The client owns reply-room resolution (bound room, else last accepted
-			// inbound room) so a dropped/foreign room can never redirect a reply.
-			// The Matrix reply relation points at the most recent message that was
-			// actually buffered for this agent (its message_read id), then clears so
-			// a later proactive send is not falsely threaded. Correlation is
-			// descriptive: it grants nothing.
 			const replyTo = this.pendingReplyTo;
+			// Claim before awaiting the provider. A failed request may already have sent.
+			this.pendingReplyTo = undefined;
 			const { eventId } = replyTo
-				? await this.client.reply(message, replyTo)
+				? await this.client.reply(message, replyTo.roomId, replyTo.eventId)
 				: await this.client.send(message);
-			this.pendingReplyTo = null;
 			return { accepted: true, immediate: true, reference: eventId };
 		} catch (err) {
 			return { accepted: false, immediate: false, error: err instanceof Error ? err.message : String(err) };
@@ -205,13 +200,13 @@ export class MatrixTransport implements MessageTransport {
 
 	receive(_agentId: string): InboundMessage[] {
 		this.limiter.flushDiagnostic();
-		const messages = [...this.buffer];
-		this.buffer.length = 0;
-		// Everything received so far is now in the model's context: let the client
-		// persist the newest cursor it was holding back during the busy turn.
-		// Optional call: transports are also exercised against stub clients.
-		if (messages.length > 0) this.client.noteInboundConsumed?.();
-		return messages;
+		const buffered = this.buffer.splice(0);
+		const latest = buffered.at(-1);
+		if (latest) {
+			this.pendingReplyTo = { roomId: latest.roomId, eventId: latest.message.id };
+			this.client.noteInboundConsumed?.(latest.roomId);
+		}
+		return buffered.map(({ message }) => message);
 	}
 
 	ack(_agentId: string, _messageId: string): void { /* no-op: in-memory buffer */ }

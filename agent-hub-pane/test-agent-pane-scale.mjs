@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { execFile, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -17,13 +17,13 @@ import { createNavigator } from "./pi-agents-pane-navigation.mjs";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const counts = [10, 1, 2, 3, 4, 5, 1, 2, 3, 4, 5];
 const groups = counts.map((count, i) => ({ scope: `group-${String(i).padStart(2, "0")}`, count }));
-const session = `pi-hub-scale-${randomUUID()}`;
+const session = `pi-hub-scale-${randomUUID().slice(0, 12)}`;
 const dir = mkdtempSync(join(tmpdir(), "pi-hub-scale-"));
 const registry = join(dir, "agents"), bin = join(dir, "bin");
 mkdirSync(registry); mkdirSync(bin);
 // Deliberate allowlist: no provider/Matrix credentials or caller's Zellij identity.
-const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: homedir(), TERM: "xterm-256color", SHELL: "/bin/sh", PI_AGENTS_PANE_STARTUP_DELAY: "0" };
-if (process.env.XDG_RUNTIME_DIR) env.XDG_RUNTIME_DIR = process.env.XDG_RUNTIME_DIR;
+const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: join(dir, "home"), XDG_RUNTIME_DIR: join(dir, "run"), ZELLIJ_SOCKET_DIR: join(dir, "s"), TERM: "xterm-256color", SHELL: "/bin/sh", PI_AGENTS_PANE_STARTUP_DELAY: "0" };
+for (const path of [env.HOME, env.XDG_RUNTIME_DIR, env.ZELLIJ_SOCKET_DIR]) mkdirSync(path, { mode: 0o700 });
 const zellij = spawnSync("which", ["zellij"], { env, encoding: "utf8" }).stdout.trim();
 assert(zellij, "zellij executable required");
 env.PATH = `${bin}:${env.PATH}`;
@@ -68,7 +68,7 @@ let terminal, summary, created = false;
 const ownedPids = [];
 try {
 	const version = (await run(["--version"])).trim();
-	writeFileSync(join(dir, "config.kdl"), "session_serialization false\n");
+	writeFileSync(join(dir, "config.kdl"), "session_serialization false\nshow_release_notes false\nshow_startup_tips false\n");
 	writeFileSync(queryLog, "");
 	// Instrument only fixture Hub CLI calls; don't save command output or process argv.
 	const shellQuote = (value) => `'${value.replaceAll("'", "'\\''")}'`;
@@ -88,7 +88,7 @@ for tick in range(600):
         record['heartbeat'] = int(time.time()*1000)
         temporary = path.with_suffix('.tmp')
         temporary.write_text(json.dumps(record)); temporary.replace(path)
-    print('fixture ' + name + ' tick ' + str(tick), flush=True)
+    print('@' + name.removeprefix('group-') + '#' + str(tick), flush=True)
     time.sleep(0.25)
 `);
 	writeFileSync(hub, `import {writeFileSync} from 'node:fs';import {join} from 'node:path';import {main} from ${JSON.stringify(pathToFileURL(join(root, "agent-hub-pane/pi-agents-pane.mjs")).href)};
@@ -103,7 +103,13 @@ const scope=process.argv[2];writeFileSync(join(${JSON.stringify(dir)},scope+'.pi
 	writeFileSync(join(dir, "layout.kdl"), `layout {\n${tabs}\n}\n`);
 	const started = performance.now();
 	created = true;
-	await run(["--config", join(dir, "config.kdl"), "--layout", join(dir, "layout.kdl"), "attach", "--create-background", session]);
+	await run(["--config", join(dir, "config.kdl"), "attach", "--create-background", session]);
+	const initialTab = await until(async () => {
+		try { return (await list()).find((pane) => !pane.is_plugin); } catch { return undefined; }
+	}, "background session ready");
+	// Zellij 0.44.1 starts the background session with its default layout.
+	await action("new-tab", "--layout", join(dir, "layout.kdl"), "--cwd", dir);
+	await action("close-tab-by-id", String(initialTab.tab_id));
 	terminal = await launchTerminal({ command: [zellij, "--config", join(dir, "config.kdl"), "attach", session], cwd: dir, columns: 120, rows: 40, envMode: "replace", env });
 	const records = await until(() => {
 		const rows = readdirSync(registry).filter((name) => name.endsWith(".json")).map((name) => {
@@ -143,14 +149,15 @@ const scope=process.argv[2];writeFileSync(join(${JSON.stringify(dir)},scope+'.pi
 		await action("focus-pane-id", `terminal_${group.hub.id}`);
 		await until(async () => !(await floatingVisible(group.hub.tab_id)), "Hub layer visible");
 		await terminal.waitUntil(({ screen }) => screen.text(), {
-			until: (text) => text.includes(`${group.scope} · hub`) && text.includes("l:lead q:quit") && !text.includes("fixture group-"),
+			until: (text) => text.includes(`${group.scope} · hub`) && text.includes("l:lead q:quit") && !/@\d{2}(?:-a\d{2})?#/.test(text),
 			description: `unobscured ${group.scope} Hub`,
 		});
 	}
 	async function focused(row) {
 		// Observe the display first: polling expensive metadata during the action
 		// would itself create contention and distort the latency measurement.
-		await terminal.waitForText(`fixture ${row.name} tick`);
+		// Keep the unique display receipt within the narrow floating pane's width.
+		await terminal.waitForText(`@${row.name.slice("group-".length)}#`);
 		const displayedAt = performance.now();
 		const pane = (await list()).find((p) => !p.is_plugin && p.id === row.zellij.paneId);
 		assert(pane?.is_focused && await floatingVisible(pane.tab_id), `visible focus receipt ${row.name}`);

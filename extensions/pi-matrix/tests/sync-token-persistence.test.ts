@@ -240,7 +240,7 @@ describe("MatrixTransport drain signal", () => {
 		});
 		const messages = transport.receive("");
 		expect(messages).toHaveLength(1);
-		expect(noteInboundConsumed).toHaveBeenCalledTimes(1);
+		expect(noteInboundConsumed).toHaveBeenCalledExactlyOnceWith("!room:example.org");
 	});
 
 	it("does not signal a flush when there was nothing buffered", () => {
@@ -257,7 +257,7 @@ describe("MatrixTransport drain signal", () => {
 			config(),
 			{ flushCursor } as unknown as MatrixClientAdapter,
 		);
-		bridge.noteInboundConsumed();
+		bridge.noteInboundConsumed("!room:example.org");
 		await vi.waitFor(() => expect(flushCursor).toHaveBeenCalledTimes(1));
 	});
 });

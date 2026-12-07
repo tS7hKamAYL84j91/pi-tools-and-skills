@@ -4,6 +4,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PiScheduler } from "../../extensions/pi-automations/pi-scheduler.js";
+import { SchedulerRunQueue } from "../../extensions/pi-automations/scheduler-run-queue.js";
 import { PANOPTICON_SPAWN_NAME_ENV } from "../../lib/agent-registry.js";
 
 interface SentPrompt {
@@ -84,6 +85,15 @@ describe("PiScheduler spawn-don't-await + catchup", () => {
 		tempDirs.push(dir);
 		return dir;
 	}
+
+	it("forgets settled attempts without an explicit flush", async () => {
+		const queue = new SchedulerRunQueue();
+		const schedule = { taskId: "task", taskName: "Task", roomId: "room", workspaceId: "workspace", cronExpr: "* * * * *", enabled: true, promptFile: "prompt" };
+		const executor = { track: vi.fn(), execute: vi.fn().mockResolvedValue(false).mockRejectedValueOnce(new Error("fixture")) };
+		await expect(queue.spawn(schedule, "first", new Date(), executor)).rejects.toThrow("fixture");
+		await queue.spawn(schedule, "second", new Date(), executor);
+		expect(queue.spawnedRuns).toBe(0);
+	});
 
 	it("a parked approval does not delay a sibling due schedule", async () => {
 		process.env[AUTOMATIONS_WORKSPACE_ID_ENV] = "room-a";

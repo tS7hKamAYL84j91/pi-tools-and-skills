@@ -269,6 +269,27 @@ describeIfPython("setup-pi package classification", () => {
 });
 
 describeIfPython("setup-pi settings scope", () => {
+	it.runIf(process.platform !== "win32")("preserves project settings when the replacement write fails", () => {
+		const dir = join(tmpDir, ".pi");
+		mkdirSync(dir);
+		const path = join(dir, "settings.json");
+		const original = '{"keep":"original"}\n';
+		writeFileSync(path, original, { mode: 0o600 });
+		const result = spawnSync("python3", ["-c", [
+			"import os, resource, signal, sys",
+			"signal.signal(signal.SIGXFSZ, signal.SIG_IGN)",
+			"resource.setrlimit(resource.RLIMIT_FSIZE, (40, 40))",
+			"os.execv(sys.argv[1], sys.argv[1:])",
+		].join("\n"), SETUP_PI_SCRIPT, "--project", tmpDir], {
+			encoding: "utf8",
+			env: { HOME: tmpDir, PATH: process.env.PATH },
+		});
+		expect(result.status).toBe(1);
+		expect(result.stderr).toContain("cannot write settings");
+		expect(readFileSync(path, "utf8")).toBe(original);
+		expect(readdirSync(dir)).toEqual(["settings.json"]);
+	});
+
 	function runScript(
 		script: string,
 		args: string[],

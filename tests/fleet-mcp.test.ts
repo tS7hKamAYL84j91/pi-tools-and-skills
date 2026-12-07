@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { parseFleetConfig, type FleetConfig } from "../fleet-mcp/config.js";
 import { FleetError, FleetGateway } from "../fleet-mcp/gateway.js";
 import { createMcpServer, startHttp } from "../fleet-mcp/server.js";
+import { withAdvisoryLock } from "../lib/file-lock.js";
 
 const dirs: string[] = [];
 
@@ -174,6 +175,25 @@ describe("fleet MCP architecture", () => {
 			await server.close();
 		}
 	});
+
+	it("reports a busy state lock as retryable through MCP", async () => {
+		const shared = await workspace();
+		const config = shared.config("owner");
+		const server = createMcpServer(config, await gateway(config));
+		const client = new Client({ name: "fleet-test", version: "1.0.0" });
+		const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+		await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+		const register = () => client.callTool({ name: "fleet_register_external", arguments: { workspace: "test", display_name: "owner" } });
+		try {
+			const busy = await withAdvisoryLock(join(config.stateDir, "state.json"), register);
+			expect(busy).toMatchObject({ isError: true, content: [{ type: "text", text: expect.stringContaining('"code":"STATE_BUSY","retryable":true') }] });
+			const response = await register();
+			expect(response.structuredContent).toHaveProperty("result.agent_id");
+		} finally {
+			await client.close();
+			await server.close();
+		}
+	}, 10_000);
 
 	it("enforces loopback HTTP auth, methods, parsing, health and readiness", async () => {
 		const shared = await workspace();

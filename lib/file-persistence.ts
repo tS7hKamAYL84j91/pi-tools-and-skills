@@ -8,6 +8,7 @@ export type FileData = string | Buffer | Uint8Array;
 export interface WriteFileAtomicOptions {
 	readonly encoding?: BufferEncoding;
 	readonly mode?: number;
+	readonly sync?: boolean;
 }
 
 export interface AppendLogLineOptions {
@@ -41,10 +42,15 @@ export async function writeFileAtomic(
 			} else {
 				await file.writeFile(data);
 			}
+			if (options.sync) await file.sync();
 		} finally {
 			await file.close();
 		}
 		await rename(tmpPath, path);
+		if (options.sync) {
+			const directory = await open(dirname(path), "r");
+			try { await directory.sync(); } finally { await directory.close(); }
+		}
 	} catch (error) {
 		await rm(tmpPath, { force: true }).catch(() => {});
 		throw error;

@@ -26,7 +26,7 @@ describe("Fleet broadcast", () => {
 			const charlie = alpha.forPrincipal("charlie");
 			const c = await charlie.register("test", "charlie");
 			const deliver = backend.send.bind(backend);
-			const send = vi.spyOn(backend, "send").mockImplementation(async (owner, recipient, text) => recipient.id === b.agent_id ? { accepted: false } : deliver(owner, recipient, text));
+			const send = vi.spyOn(backend, "send").mockImplementation(async (...args) => args[1].id === b.agent_id ? { accepted: false } : deliver(...args));
 			const first = await alpha.broadcast("test", "synthetic broadcast", "batch-1");
 			expect(first.state).toBe("partial");
 			expect(first.targets.sort()).toEqual([b.agent_id, c.agent_id].sort());

@@ -33,7 +33,8 @@ jobs:
         run: npm run build:fleet-mcp
 
       - name: Run tests
-        run: npm test
+        # The offline Pi package-load smoke test needs a worker without competing test files.
+        run: npm test -- --maxWorkers=1
 
   security:
     name: audit and secret scan
@@ -79,7 +80,7 @@ jobs:
           ./gitleaks version
 
       - name: Run gitleaks detect
-        run: ./gitleaks detect --source . --verbose --config .gitleaks.toml --log-level info
+        run: ./gitleaks detect --source . --redact --verbose --config .gitleaks.toml --log-level info
 
   install-smoke:
     name: package install smoke test

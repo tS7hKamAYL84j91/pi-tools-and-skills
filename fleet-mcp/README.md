@@ -56,7 +56,7 @@ HTTP exposes `POST /mcp`, `GET /healthz`, and `GET /readyz`. `/mcp` requires an 
 
 Caller identity never comes from tool arguments. Stdio uses the configured fixed `principal`. HTTP uses either the legacy fixed principal/token or the operator-provisioned `httpPrincipals` credential map. Each HTTP request selects a principal-bound gateway only after authentication; all share one serialized state store. The tools do not accept `client_key` or sender overrides. Provision credentials through the deployment secret boundary, never through tool arguments or shell command lines.
 
-State schema version 2 stores registrations, generation-scoped send receipts and acknowledgement tombstones, unregister tombstones, and broadcast snapshots as entry arrays. Mutations are serialized in-process and persisted atomically. Unversioned and version 1 state are upgraded on the next mutation; unknown or corrupt versions fail closed without rewriting. Run only one gateway process per state directory. Stop the old writer before upgrading; version 2 state is not readable by the old binary, so retain an operator-approved backup before promotion. Deregistration retains mailbox history; re-registering creates a new agent ID and deduplication generation.
+State schema version 2 stores registrations, generation-scoped send receipts and acknowledgement tombstones, unregister tombstones, broadcast snapshots, and outstanding send intents. Mutations reload state under `state.json.lock` and replace it atomically. If a process dies holding the lock, verify all writers have stopped before removing the lock; do not remove state or mailbox files. Unknown or corrupt versions fail closed. Unversioned and version 1 state are upgraded on the next mutation. Stop older writers before upgrading: they do not take this lock and may not read newer state. Deregistration retains mailbox history; re-registering creates a new agent ID and deduplication generation.
 
 For an operator-managed mailbox, register it first, then pass the exact returned
 ID as `boundExternalId` in a private, local stdio launch. Stop any gateway that
@@ -128,7 +128,9 @@ A container with only external mailbox/workspace mounts is **not native-integrat
 
 Successful responses place the value under `structuredContent.result` and mirror it as JSON text. Errors expose only stable code, retryability, and an opaque request ID.
 
-Broadcast freezes at most 100 visible recipient IDs, excluding the sender. An optional case-insensitive name substring filters the initial snapshot. Each recipient gets a persisted receipt or failure. Retrying the same key/payload reuses successful receipts, retries remaining targets under current authorization, and never adds newly registered peers. Conflicting payloads fail with `CONFLICT`; results explicitly distinguish `complete` from `partial`.
+Send and each broadcast recipient hold an intent with the exact Maildir filename before publishing. Retrying the same key can recover a receipt if that file is still new or acknowledged. If delivery cannot be confirmed (for example, the recipient already pruned the file), `DELIVERY_UNCERTAIN` blocks republication. Check with the recipient before deciding whether to send again under a new key.
+
+Broadcast freezes at most 100 visible recipient IDs, excluding the sender. An optional case-insensitive name substring filters the initial snapshot. Retrying the same key/payload reuses successful receipts, retries known failures under current authorization, and never adds newly registered peers. Conflicting payloads fail with `CONFLICT`; results explicitly distinguish `complete` from `partial`.
 
 ## Validation
 
