@@ -179,11 +179,11 @@ describeIfPython("setup-pi package wiring", () => {
 		expect(result.stderr).toContain("Unknown or non-user-installable package");
 	});
 
-	it("rejects project-only packages for global individual install", () => {
-		const result = runSettingsHelperResult("register-package", "pi-kanban");
+	it.each(["pi-kanban", "pi-abbs"])("rejects %s for global individual install", (name) => {
+		const result = runSettingsHelperResult("register-package", name);
 
 		expect(result.status).toBe(1);
-		expect(result.stderr).toContain("pi-kanban is project-specific");
+		expect(result.stderr).toContain(`${name} is project-specific`);
 	});
 
 	it("cleans an individual user-installable package registration", () => {

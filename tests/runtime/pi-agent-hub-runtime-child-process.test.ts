@@ -53,6 +53,17 @@ describe("spawnRuntimeChildProcess", () => {
 		expect(result.exitCode).toBe(0);
 	});
 
+	it("reports early stdin closure without an unhandled stream error", async () => {
+		const result = await spawnRuntimeChildProcess({
+			label: "child closes without reading",
+			command: execPath,
+			args: ["-e", "process.exit(0)"],
+			cwd: process.cwd(),
+			stdin: "x".repeat(1024 * 1024),
+		});
+		expect(result).toMatchObject({ ok: false, error: "child stdin write failed" });
+	});
+
 	it("does not spawn a child for a pre-aborted request", async () => {
 		const directory = await mkdtemp(join(tmpdir(), "runtime-child-pre-abort-"));
 		const marker = join(directory, "spawned");

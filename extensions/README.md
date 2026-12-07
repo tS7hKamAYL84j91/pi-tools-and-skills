@@ -11,6 +11,7 @@ make setup-package PACKAGE=<package>
 
 | Package | Responsibility |
 | --- | --- |
+| [`pi-abbs`](pi-abbs/README.md) | Opt-in fleet board context and notices |
 | [`pi-agent-hub`](pi-agent-hub/README.md) | Peer discovery, messaging and health |
 | [`pi-subagents`](pi-subagents/README.md) | Local RPC workers and child lifecycle |
 | [`pi-automations`](pi-automations/README.md) | Pi-hosted scheduling and workspace context |
