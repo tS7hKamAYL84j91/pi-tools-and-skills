@@ -26,6 +26,7 @@ USER_INSTALLABLE_PACKAGES = {
 }
 
 PROJECT_ONLY_PACKAGES = {
+    "pi-abbs",
     "pi-agentmail",
     "pi-automations",
     "pi-file-watch",
