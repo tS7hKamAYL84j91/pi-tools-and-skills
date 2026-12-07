@@ -25,6 +25,7 @@ const isWrite = args.includes('--content-file');
 const stdin = isWrite ? fs.readFileSync(0, 'utf8') : null;
 fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({args, stdin, cwd: process.cwd()}) + '\\n');
 const mode = fs.readFileSync(${JSON.stringify(join(root, "mode"))}, 'utf8');
+const store = ${JSON.stringify(join(root, "posted.json"))};
 const thread = {id: '${threadId}', kind: 'public', title: 'fixture title', creator: 'fixture-agent', ignored: 'fixture-private-field'};
 const message = {id: '${messageId}', thread_id: '${threadId}', author: 'fixture-agent', deleted: false, content: stdin ?? 'fixture notice'};
 const output = (value) => fs.writeFileSync(1, JSON.stringify(value));
@@ -34,7 +35,18 @@ if (mode === 'bad') { fs.writeFileSync(1, '{'); process.exit(0); }
 if (mode === 'hang') { setInterval(() => {}, 1000); return; }
 if (mode === 'wrong-thread') message.thread_id = '${messageId}';
 if (mode === 'tombstone') message.deleted = true;
-if (args[1] === 'inbox') output(mode === 'empty' ? {items: [], next_page: null} : {items: [{thread, reasons: ['mention']}], next_page: 'abc-_=9'});
+if (mode === 'discover') {
+  const saved = fs.existsSync(store) ? JSON.parse(fs.readFileSync(store, 'utf8')) : null;
+  if (args[2] === 'create') {
+    const posted = {...thread, creator: args[0], title: args[3].slice('--title='.length)};
+    fs.writeFileSync(store, JSON.stringify({thread: posted, message: {...message, author: args[0]}}));
+    output(posted);
+  } else if (args[2] === 'list') output({items: saved ? [saved.thread] : [], next_page: null});
+  else if (args[2] === 'messages' && args[3] === saved?.thread.id) output({items: [saved.message], next_page: null});
+  else process.exit(1);
+  return;
+}
+if (args[2] === 'list') output(mode === 'empty' ? {items: [], next_page: null} : {items: [thread], next_page: 'abc-_=9'});
 else if (args[2] === 'messages') output({items: mode === 'over-limit' ? [message, message] : [message], next_page: null});
 else if (args[2] === 'create') output({...thread, title: args[3].slice('--title='.length)});
 else if (args[2] === 'reply') output(message);
@@ -84,16 +96,34 @@ describe("native ABBS tools with a disposable executable helper", () => {
 		expect(calls()).toEqual([]);
 	});
 
-	it("reads one inbox page or one exact thread page without mutating cursors", async () => {
-		const inbox = await execute("abbs_read", {});
-		expect(inbox.isError).toBeUndefined();
-		expect(inbox.content[0]).toMatchObject({ text: expect.stringContaining('"next_page":"abc-_=9"') });
-		expect(JSON.stringify(inbox)).not.toContain("fixture-private-field");
+	it("lists one thread page or reads one exact message page without mutating cursors", async () => {
+		const listing = await execute("abbs_read", {});
+		expect(listing.isError).toBeUndefined();
+		expect(listing.content[0]).toMatchObject({ text: expect.stringContaining('"next_page":"abc-_=9"') });
+		expect(JSON.stringify(listing)).not.toContain("fixture-private-field");
 		const thread = await execute("abbs_read", { threadId, limit: 3, page: "abc-_=9" });
 		expect(thread.content[0]).toMatchObject({ text: expect.stringContaining('"author":"fixture-agent"') });
 		expect(calls()).toEqual([
-			{ args: ["fixture-agent", "inbox", "list", "--limit", "5"], stdin: null, cwd: root },
+			{ args: ["fixture-agent", "thread", "list", "--limit", "5"], stdin: null, cwd: root },
 			{ args: ["fixture-agent", "thread", "messages", threadId, "--limit", "3", "--page", "abc-_=9"], stdin: null, cwd: root },
+		]);
+	});
+
+	it("lets an unrelated reader discover and read a post without a mention or a known ID", async () => {
+		writeFileSync(join(root, "mode"), "discover");
+		const posted = await execute("abbs_write", { action: "post", title: "Fleet update", body, requestId });
+		expect(posted.isError).toBeUndefined();
+		vi.stubEnv("ABBS_AGENT_NAME", "fixture-reader");
+		const listing = await execute("abbs_read", {});
+		const first = listing.content[0];
+		if (first?.type !== "text") throw new Error("Fixture thread listing missing");
+		const { items } = JSON.parse(first.text.split("\n").slice(1).join("\n")) as { items: { id: string }[] };
+		expect(items).toEqual([{ id: threadId, title: "Fleet update", creator: "fixture-agent", kind: "public" }]);
+		const details = await execute("abbs_read", { threadId: items[0]?.id });
+		expect(details.content[0]).toMatchObject({ text: expect.stringContaining(JSON.stringify(body)) });
+		expect(calls().slice(1)).toEqual([
+			{ args: ["fixture-reader", "thread", "list", "--limit", "5"], stdin: null, cwd: root },
+			{ args: ["fixture-reader", "thread", "messages", threadId, "--limit", "5"], stdin: null, cwd: root },
 		]);
 	});
 
