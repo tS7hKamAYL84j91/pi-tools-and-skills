@@ -48,7 +48,6 @@ Each package README documents its commands, settings, install scope, and limits.
 | [Matrix](extensions/pi-matrix/README.md)                 | Human-facing Matrix transport                  |
 | [AgentMail](extensions/pi-agentmail/README.md)           | Email via Agent Hub, with opt-in sending      |
 | [File Watch](extensions/pi-file-watch/README.md)         | Explicit, bounded file notifications           |
-| [Overview](extensions/pi-overview/README.md)             | Read-only project overview (`/overview`)       |
 | [Ollama Models](extensions/pi-ollama-models/README.md)   | Local Ollama model discovery                   |
 
 ## Standalone tools

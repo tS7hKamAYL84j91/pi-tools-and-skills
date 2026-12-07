@@ -24,7 +24,7 @@ ifneq ($(strip $(PROJECT)),)
 SETUP_SCOPE_ARGS := --project "$(strip $(PROJECT))"
 endif
 
-.PHONY: help setup setup-package setup-clean setup-package-clean ci doctor check typecheck lint knip type-coverage secret-scan semgrep-scan audit build test test-watch test-coverage test-tui check-package-imports clean-mailboxes
+.PHONY: help setup setup-package setup-clean setup-package-clean ci doctor check typecheck lint knip type-coverage secret-scan semgrep-scan audit build test test-watch test-coverage check-package-imports clean-mailboxes
 
 ##@ General
 help: ## Show available make targets
@@ -34,14 +34,14 @@ help: ## Show available make targets
 setup: ## Enable this repo in Pi settings (user default, or PROJECT=<dir> for one project)
 	"$(ROOT_DIR)/scripts/setup-pi" $(SETUP_SCOPE_ARGS)
 
-setup-package: ## Enable one extension in user Pi settings (PACKAGE=pi-agent-hub|pi-boost|pi-goal|pi-matrix|pi-ollama-models|pi-overview|pi-subagents|pi-team-workflows)
+setup-package: ## Enable one extension in user Pi settings (PACKAGE=pi-agent-hub|pi-boost|pi-goal|pi-matrix|pi-ollama-models|pi-subagents|pi-team-workflows)
 	@test -n "$${PACKAGE:-}" || { echo "Usage: make setup-package PACKAGE=<name>; see 'make help'"; exit 2; }
 	"$(ROOT_DIR)/scripts/setup-pi" "$$PACKAGE"
 
 setup-clean: ## Remove this repo from Pi settings (user default, or PROJECT=<dir>)
 	"$(ROOT_DIR)/scripts/setup-pi-clean" $(SETUP_SCOPE_ARGS)
 
-setup-package-clean: ## Remove one extension from user Pi settings (PACKAGE=pi-agent-hub|pi-boost|pi-goal|pi-matrix|pi-ollama-models|pi-overview|pi-subagents|pi-team-workflows)
+setup-package-clean: ## Remove one extension from user Pi settings (PACKAGE=pi-agent-hub|pi-boost|pi-goal|pi-matrix|pi-ollama-models|pi-subagents|pi-team-workflows)
 	@test -n "$${PACKAGE:-}" || { echo "Usage: make setup-package-clean PACKAGE=<name>; see 'make help'"; exit 2; }
 	"$(ROOT_DIR)/scripts/setup-pi-clean" "$$PACKAGE"
 
@@ -103,9 +103,6 @@ test-coverage: ## Run tests with coverage
 
 check-package-imports: ## Resolve one package's entrypoints without running it (PACKAGE=path, default .)
 	cd "$(ROOT_DIR)" && node scripts/check-package-imports.mjs "$(if $(PACKAGE),$(PACKAGE),.)"
-
-test-tui: ## Run real-terminal acceptance tests (PTY; needs a trusted local pi checkout)
-	$(NPM) run test:tui
 
 ##@ Maintenance
 clean-mailboxes: ## Clean stale agent mailboxes (set DRY_RUN=1 to preview)

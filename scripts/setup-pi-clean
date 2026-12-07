@@ -24,8 +24,8 @@ Removes pi-tools-and-skills package and legacy direct registrations. Without
 <dir>/.pi/settings.json for that one project.
 
 With package-name, removes one user-installable extension package registration
-(pi-agent-hub, pi-boost, pi-goal, pi-matrix, pi-ollama-models, pi-overview,
-pi-subagents, pi-team-workflows).
+(pi-agent-hub, pi-boost, pi-goal, pi-matrix, pi-ollama-models, pi-subagents,
+pi-team-workflows). The retired pi-overview package is accepted for cleanup only.
 Runtime cleanup belongs in the workspace or infrastructure repo that uses it.
 HELP
 }
