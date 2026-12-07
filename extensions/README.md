@@ -16,6 +16,7 @@ make setup-package PACKAGE=<package>
 | [`pi-subagents`](pi-subagents/README.md) | Local RPC workers and child lifecycle |
 | [`pi-automations`](pi-automations/README.md) | Pi-hosted scheduling and workspace context |
 | [`pi-boost`](pi-boost/README.md) | Prompt-scoped model switching and restoration |
+| [`pi-context-focus`](pi-context-focus/README.md) | Opt-in reversible request view for duplicate inspection output |
 | [`pi-file-watch`](pi-file-watch/README.md) | Explicit, bounded file notifications |
 | [`pi-goal`](pi-goal/README.md) | Owned goal execution and local completion hook |
 | [`pi-kanban`](pi-kanban/README.md) | Optional human task overview |

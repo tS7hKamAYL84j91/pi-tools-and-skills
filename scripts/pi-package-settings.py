@@ -30,6 +30,7 @@ PROJECT_ONLY_PACKAGES = {
     "pi-abbs",
     "pi-agentmail",
     "pi-automations",
+    "pi-context-focus",
     "pi-file-watch",
     "pi-kanban",
 }

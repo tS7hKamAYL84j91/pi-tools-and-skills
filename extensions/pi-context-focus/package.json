@@ -1,0 +1,19 @@
+{
+	"name": "@solo-visual/pi-context-focus",
+	"version": "1.2.0",
+	"description": "Reversible focus for duplicate Pi inspection output",
+	"license": "MIT",
+	"private": true,
+	"type": "module",
+	"main": "index.ts",
+	"pi": {
+		"extensions": ["./index.ts"]
+	},
+	"peerDependencies": {
+		"@earendil-works/pi-coding-agent": "*",
+		"typebox": "*"
+	},
+	"engines": {
+		"node": ">=22.19"
+	}
+}

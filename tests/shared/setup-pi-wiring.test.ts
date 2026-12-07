@@ -179,7 +179,7 @@ describeIfPython("setup-pi package wiring", () => {
 		expect(result.stderr).toContain("Unknown or non-user-installable package");
 	});
 
-	it.each(["pi-kanban", "pi-abbs"])("rejects %s for global individual install", (name) => {
+	it.each(["pi-kanban", "pi-abbs", "pi-context-focus"])("rejects %s for global individual install", (name) => {
 		const result = runSettingsHelperResult("register-package", name);
 
 		expect(result.status).toBe(1);
