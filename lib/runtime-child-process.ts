@@ -147,6 +147,7 @@ export function spawnRuntimeChildProcess(
 		const stderr: BoundedOutput = { chunks: [], bytes: 0, truncated: false };
 		let settled = false;
 		let cancelled = false;
+		let stdinFailed = false;
 		const finish = (ok: boolean, exitCode: number | null, error?: string) => {
 			if (settled) return;
 			settled = true;
@@ -182,9 +183,11 @@ export function spawnRuntimeChildProcess(
 				finish(false, null, "cancelled");
 			}
 		});
+		child.stdin?.on("error", () => { stdinFailed = true; });
 		child.on("close", (code) => {
 			if (!cancelled) {
-				finish(code === 0, code, code === 0 ? undefined : `${request.label} exited with code ${code}`);
+				if (stdinFailed) finish(false, code, "child stdin write failed");
+				else finish(code === 0, code, code === 0 ? undefined : `${request.label} exited with code ${code}`);
 			}
 		});
 		request.signal?.addEventListener("abort", abort, { once: true });
