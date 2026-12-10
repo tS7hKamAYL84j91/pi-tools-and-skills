@@ -16,7 +16,7 @@ import {
 } from "@earendil-works/pi-tui";
 import { formatAge, sortRecords, STATUS_SYMBOL } from "../registry/record-utils.js";
 import type { AgentRecord } from "../types.js";
-import { agentDisplayName } from "./display-name.js";
+import { agentDisplayName } from "../../../lib/agent-names.js";
 import { filterAgentList } from "../registry/visibility.js";
 import { accentBorder, renderStatusWidget } from "./ui-format.js";
 import type { AgentOverlayDeps } from "./agent-overlay-types.js";

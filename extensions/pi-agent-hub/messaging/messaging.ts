@@ -337,7 +337,7 @@ export function createMessaging(config: MessagingConfig) {
 			pokePending() {
 				// agent_end is a turn boundary too.
 				core.noteTurnBoundary();
-				core.pokeNow(false);
+				core.pokeNow();
 			},
 			async drainAll() {
 				const messages = await core.drainAllChannels(true);

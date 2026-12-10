@@ -16,6 +16,14 @@ export interface MatrixIngressConfig {
 	overflowPolicy?: "drop-newest" | "drop-oldest";
 }
 
+export const DEFAULT_INGRESS: Readonly<Required<MatrixIngressConfig>> = {
+	maxBuffer: 200,
+	globalBurstLimit: 1000,
+	perSenderBurstLimit: 100,
+	rateWindowMs: 10_000,
+	overflowPolicy: "drop-newest",
+};
+
 /** Resolved configuration for the matrix extension. */
 export interface MatrixConfig {
 	/** Homeserver base URL */
@@ -40,8 +48,6 @@ export interface MatrixConfig {
 	mentionAll?: boolean;
 	/** Explicit own MXIDs for exact native mention matching; absent means none. */
 	mentionUserIds?: string[];
-	/** Dedicated Matrix token reference; never falls back to the shared token. */
-	tokenSecret?: string;
 	/** Require whoami == userId before starting sync or joining rooms. */
 	verifyIdentity?: boolean;
 	/** Bearer access token (resolved from env or the secret store at runtime) */

@@ -1,6 +1,6 @@
 /** Child launch arguments, environment, and temporary system-prompt files. */
 
-import { chmodSync, mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -58,15 +58,6 @@ export function prepareSystemPromptTempDir(
 	const promptPath = join(tempDir, "system-prompt.md");
 	writeNewPrivateFileSync(promptPath, systemPrompt);
 	return { tempDir, args: ["--append-system-prompt", promptPath] };
-}
-
-export function cleanupTempDir(tempDir: string | undefined): void {
-	if (!tempDir) return;
-	try {
-		rmSync(tempDir, { recursive: true, force: true });
-	} catch {
-		/* best-effort cleanup */
-	}
 }
 
 /**

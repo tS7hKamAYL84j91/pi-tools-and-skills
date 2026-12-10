@@ -261,11 +261,13 @@ export async function parseBoard(): Promise<BoardState> {
 		}
 		totalEvents++;
 		const tid = event.task_id;
-		if (!tasks.has(tid)) {
-			tasks.set(tid, newTask(tid, event.ts));
+		let task = tasks.get(tid);
+		if (!task) {
+			task = newTask(tid, event.ts);
+			tasks.set(tid, task);
 			order.push(tid);
 		}
-		applyEvent(tasks.get(tid) as TaskState, event);
+		applyEvent(task, event);
 	}
 
 	return { tasks, order, totalEvents, skippedEvents };

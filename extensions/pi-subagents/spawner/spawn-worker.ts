@@ -9,9 +9,9 @@ import { renderBriefAsPrompt } from "../../../lib/task-brief.js";
 import { fail, ok, type ToolResult } from "../../../lib/tool-result.js";
 import { resolveSubagentConfig, resolveSubagentRoute, THINKING_LEVELS, type ThinkingLevel } from "./config.js";
 import { createWorkerSession, readWorkerSession } from "../lib/session-lineage.js";
-import { buildSpawnEnv, buildSystemPrompt, cleanupTempDir, parentNamespaceAnchor, prepareSystemPromptTempDir } from "./spawner-launch.js";
+import { buildSpawnEnv, buildSystemPrompt, parentNamespaceAnchor, prepareSystemPromptTempDir } from "./spawner-launch.js";
 import { WORKER_RECORD_TYPE, type SpawnAgentParams, type SpawnerContext, type WorkerRecord } from "./spawner-types.js";
-import { buildArgList, defaultSubagentSessionDir, gracefulKill, isChildActive, spawnChild, type SpawnedAgent } from "./spawn-service.js";
+import { buildArgList, cleanupTempDir, defaultSubagentSessionDir, gracefulKill, isChildActive, spawnChild, type SpawnedAgent } from "./spawn-service.js";
 import { rpcCall, rpcWrite } from "./spawn-rpc.js";
 
 function processMayExist(pid: number): boolean {

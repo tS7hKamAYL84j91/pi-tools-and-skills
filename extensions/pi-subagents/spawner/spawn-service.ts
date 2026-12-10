@@ -176,6 +176,15 @@ function childEnv(env: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv {
 	return child;
 }
 
+export function cleanupTempDir(tempDir: string | undefined): void {
+	if (!tempDir) return;
+	try {
+		rmSync(tempDir, { recursive: true, force: true });
+	} catch {
+		/* best-effort cleanup */
+	}
+}
+
 interface SpawnOpts {
 	name: string;
 	cwd: string;
@@ -247,22 +256,13 @@ export function spawnChild(opts: SpawnOpts): SpawnedAgent {
 		retainSpawnEvent(agent, `[stderr] ${text}${chunk.length > MAX_STDERR_CHUNK_BYTES ? " [truncated]" : ""}`);
 	});
 
-	const cleanTemp = () => {
-		if (tempDir)
-			try {
-				rmSync(tempDir, { recursive: true, force: true });
-			} catch {
-				/* best-effort */
-			}
-	};
-
 	proc.on("close", (code: number | null) => {
 		agent.done = true;
 		agent.closed = true;
 		buf = Buffer.alloc(0);
 		retainSpawnEvent(agent, `[process exited with code ${code}]`);
 		agent.emitter.emit("line", JSON.stringify({ type: "process_exit", code }));
-		cleanTemp();
+		cleanupTempDir(tempDir);
 	});
 
 	proc.on("error", (err: Error) => {
@@ -273,7 +273,7 @@ export function spawnChild(opts: SpawnOpts): SpawnedAgent {
 			"line",
 			JSON.stringify({ type: "process_error", message: err.message }),
 		);
-		cleanTemp();
+		cleanupTempDir(tempDir);
 	});
 
 	proc.unref();

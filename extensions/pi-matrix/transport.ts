@@ -17,16 +17,8 @@ import type {
 	MessageTransport,
 } from "../../lib/message-transport.js";
 import type { MatrixBridgeClient, InboundMessage as MatrixInboundMessage } from "./client.js";
-import type { MatrixIngressConfig } from "./types.js";
+import { DEFAULT_INGRESS, type MatrixIngressConfig } from "./types.js";
 import { mxidLocalpart } from "./bridge.js";
-
-const DEFAULT_INGRESS: Required<MatrixIngressConfig> = {
-	maxBuffer: 200,
-	globalBurstLimit: 1000,
-	perSenderBurstLimit: 100,
-	rateWindowMs: 10_000,
-	overflowPolicy: "drop-newest",
-};
 
 /** Normalise optional ingress settings into a complete policy. */
 function resolveIngressPolicy(policy?: MatrixIngressConfig): Required<MatrixIngressConfig> {

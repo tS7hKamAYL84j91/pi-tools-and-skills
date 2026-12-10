@@ -41,7 +41,6 @@ export interface WatcherRuntimeState {
 	batchChanges: Map<string, { file: WatchedFileDescription; eventType: string; changeCount: number }>;
 	files: WatchedFileDescription[];
 	config: FileWatchConfig | undefined;
-	lastEventAt: number | undefined;
 	eventCount: number;
 	overflowEvents: number;
 }

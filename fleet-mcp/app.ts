@@ -19,13 +19,12 @@ function closeHttp(server: HttpServer): Promise<void> {
 export async function startFleet(config: FleetConfig): Promise<FleetRuntime> {
 	const gateway = new FleetGateway(config);
 	await gateway.init();
-	const mcpServers: McpServer[] = [];
+	let stdioServer: McpServer | undefined;
 	let httpServer: HttpServer | undefined;
 
 	if (config.transport === "stdio" || config.transport === "both") {
-		const server = createMcpServer(config, gateway);
-		await server.connect(new StdioServerTransport());
-		mcpServers.push(server);
+		stdioServer = createMcpServer(config, gateway);
+		await stdioServer.connect(new StdioServerTransport());
 	}
 	if (config.transport === "http" || config.transport === "both") {
 		httpServer = await startHttp(config, gateway);
@@ -34,7 +33,7 @@ export async function startFleet(config: FleetConfig): Promise<FleetRuntime> {
 	return {
 		async close() {
 			if (httpServer) await closeHttp(httpServer);
-			await Promise.all(mcpServers.map((server) => server.close()));
+			await stdioServer?.close();
 		},
 	};
 }

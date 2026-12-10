@@ -1,34 +1,9 @@
 #!/usr/bin/env node
 /** Resolve checkout package imports without executing lifecycle hooks or tools. */
-import { readFileSync, readdirSync } from "node:fs";
-import { join, relative, resolve, sep } from "node:path";
+import { globSync, readFileSync, readdirSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import ts from "typescript";
-
-const SKIP = new Set(["node_modules", ".git", "dist", "dist-npm", "coverage"]);
-
-function listFiles(dir, base = dir, out = []) {
-	for (const entry of readdirSync(dir, { withFileTypes: true })) {
-		if (SKIP.has(entry.name)) continue;
-		const full = join(dir, entry.name);
-		if (entry.isDirectory()) listFiles(full, base, out);
-		else out.push(relative(base, full).split(sep).join("/"));
-	}
-	return out;
-}
-
-/** Expand simple `*`/`**` manifest globs; a plain path passes through. */
-function expandGlobs(packageDir, patterns) {
-	const out = [];
-	for (const pattern of patterns) {
-		const normalized = pattern.replace(/^\.\//, "");
-		if (!normalized.includes("*")) { out.push(normalized); continue; }
-		const source = normalized.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*\*/g, "@@STAR@@").replace(/\*/g, "[^/]*").replace(/@@STAR@@/g, ".*");
-		const regex = new RegExp(`^${source}$`);
-		for (const file of listFiles(packageDir)) if (regex.test(file)) out.push(file);
-	}
-	return out;
-}
 
 function discoverExtensions(packageDir) {
 	try {
@@ -42,7 +17,12 @@ function discoverExtensions(packageDir) {
 
 export function checkPackageImports(packageDir) {
 	const manifest = JSON.parse(readFileSync(join(packageDir, "package.json"), "utf8"));
-	const entrypoints = expandGlobs(packageDir, manifest.pi?.extensions ?? discoverExtensions(packageDir));
+	const patterns = manifest.pi?.extensions ?? discoverExtensions(packageDir);
+	const entrypoints = patterns.flatMap((pattern) => {
+		const files = globSync(pattern, { cwd: packageDir, exclude: ["**/node_modules/**", "**/dist/**", "**/dist-npm/**", "**/coverage/**"] });
+		if (!files.length) throw new Error(`No entrypoints matched ${pattern} in ${packageDir}`);
+		return files;
+	});
 	const visited = new Set();
 	const options = { module: ts.ModuleKind.NodeNext, moduleResolution: ts.ModuleResolutionKind.NodeNext, allowJs: true };
 	function visit(file) {

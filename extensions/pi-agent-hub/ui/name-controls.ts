@@ -79,14 +79,6 @@ export function registerNameControls(pi: ExtensionAPI, registry: Registry): void
 				if (!name) {
 					return fail("Name cannot be empty.", { reason: "empty_name" });
 				}
-				// A prefix is not authority: refuse to shadow another live agent's
-					// name (impersonation/DoS) before the session name is committed.
-				if (!registry.canClaimName(name)) {
-					return fail(
-						`Name "${name}" is already used by another live agent. Pick a different name.`,
-						{ reason: "name_taken", name },
-					);
-				}
 				if (!setName(pi, registry, name)) {
 					return fail(
 						`Name "${name}" is already used by another live agent. Pick a different name.`,

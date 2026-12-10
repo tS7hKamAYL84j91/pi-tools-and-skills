@@ -1,9 +1,6 @@
-/** Agent Hub extension entrypoint and explicit host-injection factory. */
+/** Agent Hub extension entrypoint. */
 
-import type {
-	ExtensionAPI,
-	ExtensionFactory,
-} from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { BEFORE_AGENT_CHANNEL_SHUTDOWN, type AgentChannelShutdown } from "../../lib/agent-shutdown.js";
 import { resumeAgentApproval } from "../../lib/automations-approval-inbox.js";
 import { resolveAutomationsConfig } from "../../lib/automations-config.js";
@@ -29,15 +26,7 @@ import type {
 import { createAgentListModeStore } from "./ui/list-mode.js";
 import { setupUI } from "./ui/ui.js";
 
-/** Create the extension with an explicit host capability; normal loading passes none. */
-export function createPanopticonExtension(): ExtensionFactory {
-	return (pi) => setupPanopticon(pi);
-}
-
-const defaultExtension = createPanopticonExtension();
-export default defaultExtension;
-
-function setupPanopticon(pi: ExtensionAPI): void {
+export default function setupPanopticon(pi: ExtensionAPI): void {
 	const selfId = `${process.pid}-${Date.now().toString(36)}`;
 	const registry = new Registry(selfId, () => pi.getSessionName());
 	const externalPeers = setupExternalPeerSource(pi, registry);

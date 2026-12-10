@@ -54,16 +54,10 @@ export function inboxReadNew(
 			.sort()
 			.flatMap((f) => {
 				try {
-					return [
-						{
-							filename: f,
-							message: (() => {
-								const messagePath = join(newDir, f);
-								ensurePrivateFileForRead(messagePath);
-								return normalizeStoredMessage(JSON.parse(readFileSync(messagePath, "utf-8")));
-							})(),
-						},
-					];
+					const path = join(newDir, f);
+					ensurePrivateFileForRead(path);
+					const message = normalizeStoredMessage(JSON.parse(readFileSync(path, "utf-8")));
+					return [{ filename: f, message }];
 				} catch {
 					/* skip unreadable/corrupt message */
 					return [];

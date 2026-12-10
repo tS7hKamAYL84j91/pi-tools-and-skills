@@ -11,7 +11,7 @@ import {
 	matchesKey,
 	Text,
 } from "@earendil-works/pi-tui";
-import { findAgentByDisplayName } from "./display-name.js";
+import { findAgentByDisplayName } from "../../../lib/agent-names.js";
 import type { AgentOverlayDeps } from "./agent-overlay-types.js";
 import type { AgentRecord } from "../types.js";
 import { visibleRecords } from "../registry/visibility.js";

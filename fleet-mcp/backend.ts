@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import { join } from "node:path";
 import type { AgentRecord } from "../lib/agent-registry.js";
-import type { MessageMetadata, MessageType } from "../lib/message-transport.js";
+import type { InboundMessage, MessageMetadata } from "../lib/message-transport.js";
 import { assertPrivateFileForRead } from "../lib/private-local-mode.js";
 import { createMaildirTransport, inboxPaths, isMaildirReference } from "../lib/transports/maildir.js";
 import {
@@ -13,17 +13,6 @@ import {
 import type { FleetConfig } from "./config.js";
 import { nativeInboxAvailable, visibleNativePeers, workspaceNativePeers } from "./native-peers.js";
 
-export interface BackendMessage {
-	id: string;
-	from: string;
-	senderId?: string;
-	text: string;
-	ts: number;
-	type?: MessageType;
-	inReplyTo?: string;
-	correlationId?: string;
-}
-
 /** Whether an operator-configured native grant can be resolved right now. */
 export type NativeAvailability = "unconfigured" | "available" | "unavailable";
 
@@ -33,7 +22,7 @@ export interface FleetBackend {
 	agents(): Promise<AgentRecord[]>;
 	send(sender: AgentRecord, recipient: AgentRecord, text: string, meta: MessageMetadata, reference: string): Promise<{ accepted: boolean; reference?: string }>;
 	findDelivery(recipient: AgentRecord, reference: string): boolean;
-	inbox(owner: AgentRecord): BackendMessage[];
+	inbox(owner: AgentRecord): InboundMessage[];
 	ack(owner: AgentRecord, messageId: string): void;
 	pending(owner: AgentRecord): number;
 	nativeAvailability(): Promise<NativeAvailability>;
@@ -115,7 +104,7 @@ export class DirectMaildirBackend implements FleetBackend {
 		});
 	}
 
-	inbox(owner: AgentRecord): BackendMessage[] {
+	inbox(owner: AgentRecord): InboundMessage[] {
 		return this.transport.receive(owner.id, owner.mailboxPath);
 	}
 

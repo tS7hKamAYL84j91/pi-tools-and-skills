@@ -169,11 +169,12 @@ export function registerRpcSendTool(pi: ExtensionAPI, ctx: SpawnerContext): void
 			const received = await rpcCall(agent, cmd, { waitForAgent, timeoutMs, signal });
 			const { events, outcome, settled } = received;
 			const response = received.response ? redactToolData(received.response) : null;
-			if (["timeout", "cancelled", "write_failed", "exited", "protocol_unavailable"].includes(outcome)) {
+			if (outcome !== "response" && outcome !== "settled") {
 				return fail(`Worker RPC ${outcome}; no final completion receipt. Inspect before retrying a prompt.`, { code: outcome, accepted: response?.success === true, settled });
 			}
-			if (response?.success === false) return fail("Worker rejected the RPC command", { code: "rpc_rejected", response });
-			if (params.command === "get_entries" && response) {
+			if (!response) return fail("Missing correlated worker RPC response", { code: "protocol" });
+			if (response.success === false) return fail("Worker rejected the RPC command", { code: "rpc_rejected", response });
+			if (params.command === "get_entries") {
 				const data = response.data as { entries?: unknown[]; leafId?: unknown } | undefined;
 				if (!Array.isArray(data?.entries)) return fail("Invalid native entry response", { code: "protocol" });
 				const entries = data.entries.slice(0, params.entryLimit ?? 20);
@@ -184,20 +185,7 @@ export function registerRpcSendTool(pi: ExtensionAPI, ctx: SpawnerContext): void
 				return ok(text, page);
 			}
 
-			if (!response && events.length === 0) {
-				return fail(`Failed to communicate with agent "${params.name}".`, {
-					error: "write_failed",
-					code: "timeout",
-					retryable: true,
-					action: "Retry RPC call or check agent status",
-					schemaVersion: 1,
-					envelope: createResultEnvelope({ tool: "rpc_send", params, result: { code: "write_failed" }, startedAt, success: false, error: "write_failed" }),
-				});
-			}
-
-			const responseSummary = response
-				? JSON.stringify(response, null, 2).slice(0, 2000)
-				: "(no response received — may have timed out)";
+			const responseSummary = JSON.stringify(response, null, 2).slice(0, 2000);
 
 			const agentOutput = waitForAgent
 				? events.map((line) => {
@@ -230,7 +218,7 @@ export function registerRpcSendTool(pi: ExtensionAPI, ctx: SpawnerContext): void
 				envelope: createResultEnvelope({
 					tool: "rpc_send",
 					params,
-					result: { response: response ?? {}, eventCount: events.length, waited: waitForAgent },
+					result: { response, eventCount: events.length, waited: waitForAgent },
 					startedAt,
 					success: true,
 				}),

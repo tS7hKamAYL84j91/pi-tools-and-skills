@@ -36,19 +36,9 @@ PROJECT_ONLY_PACKAGES = {
     "pi-kanban",
 }
 
-OWNED_EXTENSION_DIRS = {
-    "pi-subagents",
-    "pi-agent-hub",
-    "pi-agentmail",
+OWNED_EXTENSION_DIRS = USER_INSTALLABLE_PACKAGES | PROJECT_ONLY_PACKAGES | {
     "pi-panopticon",  # Legacy direct registration; cleanup only.
     "council",
-    "pi-automations",
-    "pi-boost",
-    "pi-file-watch",
-    "pi-goal",
-    "pi-kanban",
-    "pi-matrix",
-    "pi-ollama-models",
 }
 
 

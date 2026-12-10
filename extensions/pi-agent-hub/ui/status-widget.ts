@@ -12,7 +12,6 @@ import { summarizeAgentStatus } from "./status-view-model.js";
 export interface UIModule {
 	start(ctx: ExtensionContext): void;
 	stop(): void;
-	refresh(ctx: ExtensionContext): void;
 }
 
 export function createAgentStatusWidget(
@@ -65,10 +64,6 @@ export function createAgentStatusWidget(
 				clearInterval(widgetTimer);
 				widgetTimer = null;
 			}
-		},
-
-		refresh(ctx: ExtensionContext): void {
-			refreshWidget(ctx);
 		},
 	};
 }

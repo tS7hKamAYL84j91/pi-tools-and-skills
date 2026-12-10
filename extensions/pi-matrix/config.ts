@@ -8,7 +8,7 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { PI_SETTINGS_PATH, readPiSettingsKey } from "../../lib/pi-settings.js";
-import type { MatrixConfig, MatrixIngressConfig } from "./types.js";
+import { DEFAULT_INGRESS, type MatrixConfig, type MatrixIngressConfig } from "./types.js";
 import { resolveSecretToken } from "./secret-token.js";
 
 const DEFAULT_STORAGE_ROOT = join(homedir(), ".pi", "agent", "matrix-sync");
@@ -184,7 +184,6 @@ export function loadMatrixConfig(
 		mentionNames,
 		mentionAll,
 		mentionUserIds,
-		tokenSecret,
 		verifyIdentity,
 		accessToken,
 		storagePath,
@@ -199,24 +198,17 @@ export function loadMatrixConfig(
 }
 
 function resolveIngress(raw: unknown): MatrixIngressConfig {
-	const defaults: Required<MatrixIngressConfig> = {
-		maxBuffer: 200,
-		globalBurstLimit: 1000,
-		perSenderBurstLimit: 100,
-		rateWindowMs: 10_000,
-		overflowPolicy: "drop-newest",
-	};
-	if (raw === undefined || raw === null) return defaults;
+	if (raw === undefined || raw === null) return { ...DEFAULT_INGRESS };
 	if (typeof raw !== "object" || Array.isArray(raw)) {
 		throw new Error("matrix config: ingress must be an object when provided");
 	}
 	const value = raw as Record<string, unknown>;
 	return {
-		maxBuffer: optionalPositiveInteger(value.maxBuffer, "matrix.ingress.maxBuffer") ?? defaults.maxBuffer,
-		globalBurstLimit: optionalPositiveInteger(value.globalBurstLimit, "matrix.ingress.globalBurstLimit") ?? defaults.globalBurstLimit,
-		perSenderBurstLimit: optionalPositiveInteger(value.perSenderBurstLimit, "matrix.ingress.perSenderBurstLimit") ?? defaults.perSenderBurstLimit,
-		rateWindowMs: optionalPositiveInteger(value.rateWindowMs, "matrix.ingress.rateWindowMs") ?? defaults.rateWindowMs,
-		overflowPolicy: optionalOverflowPolicy(value.overflowPolicy) ?? defaults.overflowPolicy,
+		maxBuffer: optionalPositiveInteger(value.maxBuffer, "matrix.ingress.maxBuffer") ?? DEFAULT_INGRESS.maxBuffer,
+		globalBurstLimit: optionalPositiveInteger(value.globalBurstLimit, "matrix.ingress.globalBurstLimit") ?? DEFAULT_INGRESS.globalBurstLimit,
+		perSenderBurstLimit: optionalPositiveInteger(value.perSenderBurstLimit, "matrix.ingress.perSenderBurstLimit") ?? DEFAULT_INGRESS.perSenderBurstLimit,
+		rateWindowMs: optionalPositiveInteger(value.rateWindowMs, "matrix.ingress.rateWindowMs") ?? DEFAULT_INGRESS.rateWindowMs,
+		overflowPolicy: optionalOverflowPolicy(value.overflowPolicy) ?? DEFAULT_INGRESS.overflowPolicy,
 	};
 }
 

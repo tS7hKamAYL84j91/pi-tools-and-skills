@@ -483,10 +483,6 @@ function rowLines(row, width) {
 	return [line1, line2];
 }
 
-export function compactRow(row, width) {
-	return rowLines(row, width)[0];
-}
-
 export function pageRows(rows, selectedId, offset, capacity, width) {
 	const selected = rows.findIndex((row) => row.id === selectedId);
 	if (selected >= 0 && selected < offset) offset = selected;
@@ -563,8 +559,7 @@ export function render(
 	return `${shown
 		.slice(0, height)
 		.map((entry, index) => {
-			const rawText = typeof entry === "string" ? entry : entry.text;
-			const text = clip(rawText, width);
+			const text = clip(entry.text, width);
 			const selected =
 				interaction.enabled &&
 				entry.rowId &&

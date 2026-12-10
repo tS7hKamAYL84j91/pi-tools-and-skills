@@ -349,11 +349,11 @@ impl View {
         if self.selected.is_none() {
             self.selected = rows.first().map(|r| r.id.clone());
         }
-        if let Some(index) = self
+        let selected = self
             .selected
             .as_ref()
-            .and_then(|id| rows.iter().position(|r| &r.id == id))
-        {
+            .and_then(|id| rows.iter().position(|r| &r.id == id));
+        if let Some(index) = selected {
             if index < self.offset {
                 self.offset = index;
             }
@@ -362,10 +362,6 @@ impl View {
             }
         }
         self.offset = self.offset.min(rows.len().saturating_sub(1));
-        let selected = self
-            .selected
-            .as_ref()
-            .and_then(|id| rows.iter().position(|r| &r.id == id));
         if let Some(selected) = selected {
             while self.offset < selected
                 && rows[self.offset..=selected]

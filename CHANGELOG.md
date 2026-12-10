@@ -49,6 +49,7 @@ structure and [Semantic Versioning](https://semver.org/spec/v2.0.0.html) apply.
 
 ### Changed
 
+- The messaging soak test now exercises 100 real Maildir writes and acknowledgements in an isolated directory instead of reporting simulated delivery and latency. Package import checks now reject unmatched entrypoint patterns.
 - Shortened the remaining prompt templates: give the model the intent, hard constraints, and required checks without prescribing every step (Freehand).
 - Local RPC workers move from Agent Hub into independently loadable [`pi-subagents`](extensions/pi-subagents/README.md); `spawn_agent`, `rpc_send`, `list_spawned`, and `kill_agent` schemas are unchanged. Enable both extensions for the previous combined surface; live settings are not migrated. Optional private, bounded identity reads and a shutdown barrier preserve namespaces and child-before-transport teardown.
 - Make targets mirror `package.json` and CI: `ci`, `build`, `semgrep-scan`, `audit`, `test-coverage`, `check-package-imports`. `make setup`/`make setup-clean` accept `PROJECT=<dir>` to read and write `<dir>/.pi/settings.json` (default global `~/.pi/agent/settings.json`; a missing directory fails instead of creating one). `pi-boost` is user-installable, pinned by tests that require every `extensions/*/package.json` to be classified and the make help to advertise the helper's list.

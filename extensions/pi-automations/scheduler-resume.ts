@@ -17,7 +17,6 @@ interface ActiveScheduledRun {
 
 export interface ResumeContext {
 	pi: ExtensionAPI;
-	config: AutomationsConfig | undefined;
 	workAccepting: () => boolean;
 	metrics: {
 		queuedCount: number;
@@ -51,7 +50,6 @@ export async function resumeApprovedRunTracked(ctx: ResumeContext, config: Autom
 		// this point must remain blocked rather than replaying the prompt.
 		if (!await ctx.slotState.markHostCalled(claim, new Date())) return false;
 	}
-	ctx.config = config;
 	const startedAt = state.startedAt;
 	await saveRunState(config, schedule.taskId, { ...state, requestId, status: "running", lastUpdatedAt: isoUtc() });
 	ctx.activeScheduledRuns.set(state.runId, { taskId: schedule.taskId, runId: state.runId, startedAt, approvalRequestId: requestId });

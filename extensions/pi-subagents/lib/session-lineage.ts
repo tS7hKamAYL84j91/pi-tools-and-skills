@@ -86,7 +86,6 @@ export function createWorkerSession(options: {
 		const detached = SessionManager.inMemory(parent.getCwd(), {}, [sourceHeader, ...snapshot]);
 		detached.createBranchedSession(leaf);
 		entries = detached.getEntries();
-		inheritedLeafId = entries.at(-1)?.id;
 	}
 	const child = SessionManager.create(resolve(options.cwd), dir, {
 		parentSession: options.fork ? parent?.getSessionFile() : undefined,

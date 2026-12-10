@@ -5,7 +5,6 @@ import { randomUUID } from "node:crypto";
 import { findCurrentAgentIdentity } from "../../lib/agent-identity.js";
 import { BEFORE_AGENT_CHANNEL_SHUTDOWN, type AgentChannelShutdown } from "../../lib/agent-shutdown.js";
 import { normalizeNamespace, PANOPTICON_NAMESPACE_ENV } from "../../lib/agent-registry.js";
-import { setupMissingDoneNotice } from "./spawner/missing-done-notice.js";
 import { setupSpawner } from "./spawner/spawner.js";
 import { setupParentChannel } from "./parent-channel.js";
 
@@ -18,7 +17,6 @@ export default function subagents(pi: ExtensionAPI): void {
 		name: "",
 		namespace: normalizeNamespace(process.env[PANOPTICON_NAMESPACE_ENV]),
 	});
-	setupMissingDoneNotice(pi, spawner);
 	let shutdown: Promise<void> | undefined;
 	const shutdownAll = () => (shutdown ??= spawner.shutdownAll());
 	const unsubscribe = pi.events.on(BEFORE_AGENT_CHANNEL_SHUTDOWN, (data) => {

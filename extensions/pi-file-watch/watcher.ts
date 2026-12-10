@@ -10,7 +10,7 @@ export { buildFirewatchUpdate, describeWatchedFiles } from "./file-metadata.js";
 /** Aggregate cap across debounce timers and retained batch paths. */
 const MAX_PENDING_PATHS = 256;
 export function createRuntimeState(): WatcherRuntimeState {
-	return { watchers: [], timers: new Map(), batchTimer: undefined, batchWindowStart: undefined, batchChanges: new Map(), files: [], config: undefined, lastEventAt: undefined, eventCount: 0, overflowEvents: 0 };
+	return { watchers: [], timers: new Map(), batchTimer: undefined, batchWindowStart: undefined, batchChanges: new Map(), files: [], config: undefined, eventCount: 0, overflowEvents: 0 };
 }
 
 export function renderStatus(config: FileWatchConfig, files: readonly WatchedFileDescription[], state: WatcherRuntimeState): string {
@@ -92,7 +92,6 @@ function sendBatchUpdate(pi: ExtensionAPI, state: WatcherRuntimeState): void {
 	state.batchChanges.clear();
 	state.batchTimer = undefined;
 	state.batchWindowStart = undefined;
-	state.lastEventAt = Date.now();
 	state.eventCount += changes.length;
 	pi.sendMessage({ customType: "firewatch_batch", content: formatBatchMessage(batch), display: false, details: batch }, { triggerTurn: state.config.triggerTurn });
 }

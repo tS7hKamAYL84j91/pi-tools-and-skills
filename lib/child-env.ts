@@ -2,13 +2,8 @@
  * Credential boundary for spawned child processes. AgentMail is also
  * lead-only; ordinary helpers don't inherit AGENTMAIL_API_KEY.
  *
- * Matrix credentials a child is never handed by default: supporting agents
- * and team-member one-shots are Matrix-suppressed (PI_PANOPTICON_PARENT_ID,
- * PI_MATRIX_DISABLED) and resolve their own secrets through the dedicated
- * tokenSecret path, so an inherited live credential is pure gratuitous
- * exposure. Key names only — no value inspection, so no regex ever touches
- * secret values. The tab-control capability HUB_SIDEBAR_TOKEN is also stripped:
- * creating a helper must not implicitly delegate autonomous sidebar controls.
+ * Supporting agents do not inherit Matrix credentials, the sidebar token,
+ * or their parent's reply capability. Filtering uses names, never values.
  *
  * Scope, stated exactly: this is not an OS boundary between same-UID
  * processes (a hostile child can still read /proc/<parent>/environ). The

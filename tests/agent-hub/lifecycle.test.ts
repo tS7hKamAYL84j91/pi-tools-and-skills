@@ -88,7 +88,7 @@ vi.mock("../../extensions/pi-agent-hub/ui/ui.js", () => ({
 
 const mockShutdownAll = vi.fn(async () => {});
 vi.mock("../../extensions/pi-subagents/spawner/spawner.js", () => ({
-	setupSpawner: vi.fn(() => ({ shutdownAll: mockShutdownAll, onMissingDone: vi.fn() })),
+	setupSpawner: vi.fn(() => ({ shutdownAll: mockShutdownAll })),
 }));
 
 import piAgents from "../../extensions/pi-agent-hub/index.js";

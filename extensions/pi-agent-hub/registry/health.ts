@@ -12,7 +12,7 @@ import { REGISTRY_DIR, isPidAlive } from "../../../lib/agent-registry.js";
 import { readSessionLog } from "../../../lib/session-log.js";
 import type { Registry } from "../types.js";
 import type { AgentListModeStore } from "../ui/list-mode.js";
-import { agentBaseName } from "../ui/display-name.js";
+import { agentBaseName } from "../../../lib/agent-names.js";
 import { ok } from "../types.js";
 import { resolvePeer, peerNames } from "./peers.js";
 import { filterAgentList } from "./visibility.js";
@@ -281,19 +281,11 @@ export function formatHealthTable(healths: AgentHealth[]): string {
 
 // ── Module setup ────────────────────────────────────────────────
 
-/** @public */
-export interface HealthModule {
-	/** Assess health of a single agent by record. */
-	assess(record: AgentRecord, threshold?: number): AgentHealth;
-	/** Assess all peer agents. */
-	assessAll(threshold?: number): AgentHealth[];
-}
-
 export function setupHealth(
 	pi: ExtensionAPI,
 	registry: Registry,
 	listMode: AgentListModeStore,
-): HealthModule {
+): void {
 	const stallTracker = new Map<string, StallState>();
 
 	// ── T-135: agent_status tool ───────────────────────────────
@@ -347,20 +339,4 @@ export function setupHealth(
 			return ok(formatHealthTable(healths), { agents: healths, summary: summarizeHealth(healths) });
 		},
 	});
-
-	// ── Module handle ──────────────────────────────────────────
-
-	const module: HealthModule = {
-		assess(record, threshold = DEFAULT_STALL_THRESHOLD) {
-			return assessHealth(record, stallTracker, threshold);
-		},
-		assessAll(threshold = DEFAULT_STALL_THRESHOLD) {
-			const self = registry.getRecord();
-			return filterAgentList(self, registry.readAllPeers(), listMode.get(self))
-				.filter((r) => !self || r.id !== self.id)
-				.map((r) => assessHealth(r, stallTracker, threshold));
-		},
-	};
-
-	return module;
 }

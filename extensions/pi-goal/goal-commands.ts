@@ -10,6 +10,7 @@ import { createFileGoal, createTextGoal, loadGoal } from "./goal-persist.js";
 import type { GoalRuntime } from "./goal-runtime.js";
 import { cancelContinuationPending, refreshUi, stopLocalRun } from "./goal-runtime.js";
 import { runGoalLoop } from "./goal-run-loop.js";
+import type { GoalState } from "./goal-types.js";
 import { clearBoundGoal, commitGoal, pauseAfterSteeringFailure, showGoalHelp as sendGoalHelp } from "./goal-command-state.js";
 import { goalScopeForContext, goalStoppedMessage, parseCommand, parseFileGoal, parseTurns, requireGoal, stripRunMode, UNBOUNDED_TURN_BUDGET } from "./goal-helpers.js";
 
@@ -65,15 +66,7 @@ export function registerGoalCommands(pi: ExtensionAPI, runtime: GoalRuntime): vo
 		const saved = await saveGoalHook(ctx.cwd, value, expected);
 		ctx.ui.notify(saved.command ? "Completion hook saved locally; runs on goal_complete." : "Hook unconfigured; start/stop still available.", "info");
 	}
-	async function handleFile(ctx: ExtensionCommandContext, rest: string): Promise<void> {
-		const file = parseFileGoal(rest);
-		if (!file.path) {
-			ctx.ui.notify("Usage: /goal file <path>", "warning");
-			return;
-		}
-		if (!(await startAllowed(ctx))) return;
-		runtime.stopRequested = false;
-		const state = await createFileGoal(ctx.cwd, file.path, scopeFor(ctx));
+	async function startNewGoal(ctx: ExtensionCommandContext, state: GoalState): Promise<void> {
 		const next = startRun(state, UNBOUNDED_TURN_BUDGET, "continuous");
 		const persisted = await commitGoal(ctx, scopeFor(ctx), "absent", next);
 		await ensureRuntimeIgnored(ctx.cwd);
@@ -87,21 +80,23 @@ export function registerGoalCommands(pi: ExtensionAPI, runtime: GoalRuntime): vo
 		await runGoalLoop(pi, runtime, ctx, persisted);
 	}
 
+	async function handleFile(ctx: ExtensionCommandContext, rest: string): Promise<void> {
+		const file = parseFileGoal(rest);
+		if (!file.path) {
+			ctx.ui.notify("Usage: /goal file <path>", "warning");
+			return;
+		}
+		if (!(await startAllowed(ctx))) return;
+		runtime.stopRequested = false;
+		const state = await createFileGoal(ctx.cwd, file.path, scopeFor(ctx));
+		await startNewGoal(ctx, state);
+	}
+
 	async function handleGoal(ctx: ExtensionCommandContext, rest: string): Promise<void> {
 		if (!(await startAllowed(ctx))) return;
 		runtime.stopRequested = false;
 		const state = await createTextGoal(ctx.cwd, stripRunMode(rest), scopeFor(ctx));
-		const next = startRun(state, UNBOUNDED_TURN_BUDGET, "continuous");
-		const persisted = await commitGoal(ctx, scopeFor(ctx), "absent", next);
-		await ensureRuntimeIgnored(ctx.cwd);
-		try {
-			await appendGoalBinding(scopeFor(ctx), persisted.goalId);
-		} catch (error) {
-			ctx.ui.notify(`Goal committed but session binding failed: ${formatGoalDiagnostic(error)}. Recover with explicit operator review.`, "error");
-			throw error;
-		}
-		await refreshUi(ctx, runtime, persisted);
-		await runGoalLoop(pi, runtime, ctx, persisted);
+		await startNewGoal(ctx, state);
 	}
 
 	async function handleEdit(ctx: ExtensionCommandContext, rest: string): Promise<void> {

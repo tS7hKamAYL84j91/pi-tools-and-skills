@@ -54,11 +54,6 @@ interface PiModel {
 	compat?: Record<string, unknown>;
 }
 
-interface SyncOptions {
-	modelsPath?: string;
-	dryRun?: boolean;
-}
-
 interface SyncToolParams {
 	modelsPath?: string;
 	ollamaCommand?: string;
@@ -189,20 +184,20 @@ export function modelIdsChanged(existing: PiModelConfig, models: PiModel[]): boo
 	return previous.length !== next.length || previous.some((id, index) => id !== next[index]);
 }
 
-async function syncOllamaModels(options: SyncOptions = {}): Promise<ToolResult> {
-	const modelsPath = options.modelsPath ?? process.env.PI_OLLAMA_MODELS_PATH ?? DEFAULT_MODELS_PATH;
+async function syncOllamaModels(dryRun = false): Promise<ToolResult> {
+	const modelsPath = process.env.PI_OLLAMA_MODELS_PATH ?? DEFAULT_MODELS_PATH;
 	const command = await resolveOllamaCommand();
 	const models = await discoverOllamaModels(command);
 	const mergeAndSave = async () => {
 		const existing = await readExistingConfig(modelsPath);
 		const changed = modelIdsChanged(existing, models);
 		const config = mergeOllamaModelsConfig(existing, models);
-		if (options.dryRun !== true) {
+		if (!dryRun) {
 			await writeFileAtomic(modelsPath, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
 		}
-		return ok(JSON.stringify({ dryRun: options.dryRun === true, modelsPath, modelCount: models.length, changed, models: models.map((model) => model.id) }, null, 2), { dryRun: options.dryRun === true, modelsPath, modelCount: models.length, changed });
+		return ok(JSON.stringify({ dryRun, modelsPath, modelCount: models.length, changed, models: models.map((model) => model.id) }, null, 2), { dryRun, modelsPath, modelCount: models.length, changed });
 	};
-	return options.dryRun === true ? mergeAndSave() : withAdvisoryLock(modelsPath, mergeAndSave);
+	return dryRun ? mergeAndSave() : withAdvisoryLock(modelsPath, mergeAndSave);
 }
 
 export default function piOllamaModelsExtension(pi: ExtensionAPI): void {
@@ -246,7 +241,7 @@ export default function piOllamaModelsExtension(pi: ExtensionAPI): void {
 			dryRun: Type.Optional(Type.Boolean({ description: "Discover and report without writing models.json." })),
 		}, { additionalProperties: false }),
 		async execute(_id, params: SyncToolParams): Promise<ToolResult> {
-			return syncOllamaModels({ dryRun: params.dryRun });
+			return syncOllamaModels(params.dryRun === true);
 		},
 	});
 }

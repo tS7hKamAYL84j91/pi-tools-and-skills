@@ -176,4 +176,4 @@ acceptance receipt; the disposable fixture uses an MCP SDK client instead.
 
 ## Explicit limits
 
-No deployment logic, Tailscale configuration, credential provisioning, cursor pagination, or cross-process state locking. Maildir publication and gateway receipt persistence are not one transaction: a crash between them can duplicate a retried send/broadcast. Registration and acknowledgement have analogous cross-store crash windows. No exactly-once guarantee is made. Automations owns mounts, secret injection, private ingress, supervision, and approved live smoke tests.
+No deployment logic, Tailscale configuration, credential provisioning, or cursor pagination. The state lock does not make registration, delivery, or acknowledgement atomic across the state store and Maildir. No exactly-once guarantee is made. Automations owns mounts, secret injection, private ingress, supervision, and approved live smoke tests.

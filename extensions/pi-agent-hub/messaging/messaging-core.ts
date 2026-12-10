@@ -123,9 +123,9 @@ export class MessagingCore {
 		return typeof this.extensionCtx.isIdle === "function" ? this.extensionCtx.isIdle() : true;
 	}
 
-	pokeNow(force = false): void {
+	pokeNow(): void {
 		if (!this.extensionCtx) return;
-		if (!force && !this.isIdle()) {
+		if (!this.isIdle()) {
 			// Never queue a count-bearing prompt into a running turn: message_read can
 			// drain the same mail before the follow-up lands, which is the phantom
 			// "N new messages" prompt (issue 57). Re-evaluate at the next boundary.
@@ -140,7 +140,7 @@ export class MessagingCore {
 		// One outstanding notification is enough. It is either consumed by
 		// message_read, or retried while it never reached a turn (failed
 		// injection), or superseded once a turn ran and newer mail arrived.
-		if (!force && this.notifiedCount > 0) {
+		if (this.notifiedCount > 0) {
 			const elapsed = Date.now() - this.lastPokeAt;
 			if (this.turnSincePoke) {
 				if (count <= this.notifiedCount) {

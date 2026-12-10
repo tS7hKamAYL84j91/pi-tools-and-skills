@@ -10,12 +10,6 @@ import { observeCompletionSignal, shouldNotifyMissingDone } from "./spawn-events
 import { WORKER_RECORD_TYPE, type SpawnerContext, type WorkerRecord } from "./spawner-types.js";
 import { registerSpawnAgentTool, registerRpcSendTool, registerListSpawnedTool, registerKillAgentTool } from "./spawner-tools.js";
 
-type MissingDoneCallback = (agentName: string, pid: number, exitCode: number | null, durationMs: number) => void;
-interface SpawnerModule {
-	shutdownAll(): Promise<void>;
-	onMissingDone(cb: MissingDoneCallback): () => void;
-}
-
 function restoredRecord(raw: unknown): WorkerRecord | undefined {
 	if (!raw || typeof raw !== "object") return;
 	const value = raw as Record<string, unknown>;
@@ -34,14 +28,13 @@ function restoredRecord(raw: unknown): WorkerRecord | undefined {
 	return { ...value, systemPrompt: undefined } as unknown as WorkerRecord;
 }
 
-export function setupSpawner(pi: ExtensionAPI, getParentIdentity: () => AgentIdentity): SpawnerModule {
+export function setupSpawner(pi: ExtensionAPI, getParentIdentity: () => AgentIdentity) {
 	const agents = new Map<string, SpawnedAgent>();
 	const records = new Map<string, WorkerRecord>();
 	const parentRequests = createParentRequestBridge(pi, agents);
 	const launching = new Set<string>();
 	const signalledAgents = new WeakSet<SpawnedAgent>();
 	const notifiedExits = new WeakSet<SpawnedAgent>();
-	const missingDoneListeners = new Set<MissingDoneCallback>();
 	let stopped = false;
 
 	function onAgentExit(agent: SpawnedAgent): void {
@@ -49,9 +42,14 @@ export function setupSpawner(pi: ExtensionAPI, getParentIdentity: () => AgentIde
 		notifiedExits.add(agent);
 		parentRequests.forget(agent);
 		if (agent.starting || !shouldNotifyMissingDone(agent, signalledAgents)) return;
-		for (const cb of missingDoneListeners) {
-			try { cb(agent.name, agent.pid, agent.proc.exitCode ?? null, Date.now() - agent.startedAt); } catch { /* best effort */ }
-		}
+		const minutes = Math.round((Date.now() - agent.startedAt) / 60_000);
+		try {
+			pi.sendUserMessage(
+				`⚠️ Agent "${agent.name}" (pid ${agent.pid}) exited (code ${agent.proc.exitCode ?? "unknown"}) after ${minutes}m without sending a completion signal (DONE/BLOCKED/FAILED). ` +
+					"Check its output with list_spawned. If it completed work, reconcile its results manually.",
+				{ deliverAs: "followUp" },
+			);
+		} catch { /* best effort */ }
 	}
 	const ctx: SpawnerContext = {
 		agents, records, launching, getParentIdentity, parentRequests,
@@ -101,6 +99,5 @@ export function setupSpawner(pi: ExtensionAPI, getParentIdentity: () => AgentIde
 				return gracefulKill(agent, (child) => rpcWrite(child, { type: "abort" }));
 			}));
 		},
-		onMissingDone(cb) { missingDoneListeners.add(cb); return () => { missingDoneListeners.delete(cb); }; },
 	};
 }

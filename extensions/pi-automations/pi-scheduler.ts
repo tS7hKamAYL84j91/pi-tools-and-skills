@@ -134,7 +134,6 @@ export class PiScheduler {
 	private get resumeContext(): ResumeContext {
 		return {
 			pi: this.pi,
-			config: this.config,
 			workAccepting: () => this.work.accepting,
 			metrics: this.metrics,
 			activeScheduledRuns: this.activeScheduledRuns,

@@ -15,6 +15,8 @@ describe("checkout package import smoke", () => {
 			for (const dir of [root, join(root, "extensions/pi-goal")]) {
 				expect(execFileSync(process.execPath, [script, dir], { encoding: "utf8" })).toContain("Package imports resolved:");
 			}
+			writeFileSync(join(root, "package.json"), JSON.stringify({ pi: { extensions: ["missing/*/index.ts"] } }));
+			expect(() => execFileSync(process.execPath, [script, root], { stdio: "pipe" })).toThrow();
 			writeFileSync(join(root, "extensions/pi-goal/index.ts"), 'import "../../lib/missing-smoke-module.js";');
 			expect(() => execFileSync(process.execPath, [script, join(root, "extensions/pi-goal")], { stdio: "pipe" })).toThrow();
 		} finally {

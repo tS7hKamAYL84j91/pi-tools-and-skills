@@ -15,7 +15,7 @@ import { formatAge, STATUS_SYMBOL } from "./record-utils.js";
 import {
 	agentDisplayName,
 	findAgentByDisplayName,
-} from "../ui/display-name.js";
+} from "../../../lib/agent-names.js";
 import { filterAgentList, visibleRecords } from "./visibility.js";
 
 // ── Setup ───────────────────────────────────────────────────────

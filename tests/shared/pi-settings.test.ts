@@ -23,18 +23,19 @@ describe("pi-settings helper", () => {
 	it("reads a key from an existing settings file", async () => {
 		await writeFile(
 			settingsPath,
-			JSON.stringify({ testKey: "testValue", num: 42 }),
+			JSON.stringify({ testKey: { active: true }, paths: ["/a", "/b"], num: 42, cleared: null }),
 		);
-		expect(readPiSettingsKey("testKey", settingsPath)).toBe("testValue");
+		expect(readPiSettingsKey("testKey", settingsPath)).toEqual({ active: true });
+		expect(readPiSettingsKey("paths", settingsPath)).toEqual(["/a", "/b"]);
+		expect(readPiSettingsKey("cleared", settingsPath)).toBeNull();
 		expect(readPiSettingsKey("num", settingsPath)).toBe(42);
 		expect(readPiSettingsKey("missing", settingsPath)).toBeUndefined();
 	});
 
-	it("returns undefined for missing or malformed files", () => {
-		expect(
-			readPiSettingsKey("key", join(tempDir, "nonexistent.json")),
-		).toBeUndefined();
-		expect(readPiSettingsKey("key", join(tempDir, "not-settings.txt"))).toBeUndefined();
+	it("returns undefined for missing or malformed files", async () => {
+		expect(readPiSettingsKey("key", settingsPath)).toBeUndefined();
+		await writeFile(settingsPath, "{not valid json");
+		expect(readPiSettingsKey("key", settingsPath)).toBeUndefined();
 	});
 
 	it("creates a new settings file and persists a namespace block", async () => {
