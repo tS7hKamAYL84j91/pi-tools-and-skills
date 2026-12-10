@@ -12,4 +12,5 @@ Pi discovers these through the root package manifest (`"skills"` in
 | `tui-design` | Terminal UI design |
 
 [Kanban](../extensions/pi-kanban/skills/pi-kanban/SKILL.md) bundles its own skill.
-The [Pi Fleet skill](../fleet-mcp/agy/skills/pi-fleet/SKILL.md) belongs to the separate Antigravity plugin.
+The [Pi Fleet skill](../fleet-mcp/agy/skills/pi-fleet/SKILL.md) belongs to the
+separate Antigravity plugin. Retired skills remain in Git history.

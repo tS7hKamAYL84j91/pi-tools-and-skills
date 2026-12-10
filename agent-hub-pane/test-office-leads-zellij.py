@@ -22,10 +22,16 @@ HERE = Path(__file__).resolve().parent
 
 
 def fixture(root, enabled, *, roster_mode=0o600, roster_dir_mode=0o700):
+    # Keep the Unix socket path short even when the fixture root or TMPDIR is deeply nested.
+    with tempfile.TemporaryDirectory(prefix="office-zj-", dir="/tmp") as sockets:
+        run_fixture(root, enabled, sockets, roster_mode, roster_dir_mode)
+
+
+def run_fixture(root, enabled, sockets, roster_mode, roster_dir_mode):
     session = f"office-leads-test-{uuid.uuid4().hex[:12]}"
     env = {"PATH": os.environ["PATH"], "TERM": "xterm-256color", "SHELL": "/bin/sh",
-           "PI_AGENTS_PANE_STARTUP_DELAY": "0"}
-    for key in ("HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR", "ZELLIJ_SOCKET_DIR"):
+           "PI_AGENTS_PANE_STARTUP_DELAY": "0", "ZELLIJ_SOCKET_DIR": sockets}
+    for key in ("HOME", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR"):
         path = root / key
         path.mkdir(mode=0o700)
         env[key] = str(path)
@@ -92,9 +98,6 @@ time.sleep(60)
     def resize(fd, columns, rows=24):
         fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
 
-    run("--config", str(config), "attach", "--create-background", session)
-    master, slave = pty.openpty()
-    resize(slave, 120)
     def attach(slave_fd):
         # Set the controlling TTY in a fresh process, not a preexec_fn after
         # the first client's drain thread has started.
@@ -141,7 +144,13 @@ time.sleep(60)
         finally:
             os.close(tty)
             os.close(fd)
+    master, slave = pty.openpty()
+    started = False
     try:
+        resize(slave, 120)
+        subprocess.run(["zellij", "--config", str(config), "attach", "--create-background", session],
+                       cwd=root, env=env, timeout=5, stdout=subprocess.DEVNULL, check=True)
+        started = True
         initial = json.loads(action("list-tabs", "--json"))[0]["tab_id"]
         action("new-tab", "--layout", str(layout), "--cwd", str(root))
         action("close-tab-by-id", str(initial))
@@ -382,12 +391,14 @@ time.sleep(60)
         until(lambda: active() == "target", "the live lead tab was not selected")
         until(lambda: "Tab jump verified" in screen(), "in-pane jump receipt missing")
     finally:
-        subprocess.run(["zellij", "kill-session", session], cwd=root, env=env, timeout=5,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-        if client is not None:
-            stop_client(client)
-        os.close(slave)
-        os.close(master)
+        try:
+            subprocess.run(["zellij", "kill-session", session], cwd=root, env=env, timeout=5,
+                           stdout=subprocess.DEVNULL, check=started)
+        finally:
+            os.close(slave)
+            os.close(master)
+            if client is not None:
+                stop_client(client)
 
 
 if __name__ == "__main__":
