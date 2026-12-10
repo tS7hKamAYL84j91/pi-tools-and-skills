@@ -4,6 +4,18 @@ An optional human-facing board backed by an append-only `board.events.jsonl`, wi
 and explicit tools. It is not an agent execution workflow. Follow the project's
 board-access policy; in this repository Gravitas owns the optional overview.
 
+## Decide before changing the board
+
+- If you only need status, use the live view; authorized automation can use
+  `kanban_export_json`. If you don't own board oversight, report the work
+  to the board owner instead of creating or claiming a task.
+- If authorized to claim, confirm the task is in `todo` first. Passing an
+  in-progress ID to `kanban_claim` **reassigns** it; reserve that for deliberate
+  handoffs. The `agent` field is a board label, not proof of identity or permission.
+- To complete, run the required checks and use the current claim label.
+  If ownership, evidence, or the gate rejects completion, re-read the task and
+  resolve the specific failure; do not reassign or edit the log to bypass it.
+
 ## View and compact
 
 | Operation | Surface | Effects |
@@ -134,6 +146,15 @@ Pi settings, with trusted project settings overriding global settings.
 When enabled, follow-ups are idle-gated and cooldown-limited, and self-writes are
 excluded. They recommend the live overlay or read-only JSON export; they do not claim work or
 perform housekeeping. Health monitoring belongs to Agent Hub, not this board.
+
+## Developer entry points
+
+- [Board actions](board-actions.ts) share claim and completion logic between
+  tools and overlay. See the [claim tests](../../tests/kanban/pi-kanban-tools-create-claim.test.ts)
+  and [completion tests](../../tests/kanban/pi-kanban-tools-complete-gate.test.ts).
+- [Board replay](board.ts) and [locked writes](board-transactions.ts): see the
+  [transaction tests](../../tests/kanban/pi-kanban-transactions.test.ts) for
+  competing claims and appends during compaction.
 
 ## What this does NOT do
 

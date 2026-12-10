@@ -32,6 +32,24 @@ Explicit stop/pause and bounded turn counts remain authoritative.
 The root agent owns completion. Workers report DONE/BLOCKED to the root.
 The deprecated `goal_complete.gate_command` input remains inert.
 
+## Decide: repair, complete, or block
+
+1. Read `goal_get` before acting. Audit each requirement against the current files
+   and run the relevant checks. The hook is a final check, not a substitute for
+   that audit.
+2. When ready, call `goal_complete` with concrete evidence. If the check fails,
+   use the reported diagnostic to repair within scope, then retry. If the hook
+   is missing or invalid, configure it only within granted authority; don't
+   change it just to make a failing check pass.
+3. When progress needs missing input, permission, or a resource, call
+   `goal_block` with a concrete `reason` and a checkable `resume_when`. This
+   pauses without completing. The operator checks the condition and uses
+   `/goal resume`; the condition is not evaluated automatically.
+
+Call `goal_complete` or `goal_block` as the **only tool call** in its assistant
+turn. If a check is already running, inspect state rather than launching another;
+an abandoned check requires explicit stop/recovery.
+
 ## Local completion hook
 
 Settings live in **`.pi/goal/settings.json`**, beside the workspace's goal state:
@@ -96,6 +114,16 @@ Workspace configuration is `.pi/goal/settings.json`. Session-bound goals live in
 Legacy state remains readable. File goals keep the original source path without
 copying it; text goals store their objective. Loading/resuming preserves original
 sources and session/run history. Settings edits do not claim or resume a goal.
+
+## Developer entry points
+
+- [Terminal tools](goal-tools.ts), [hook settings](goal-hook.ts), and
+  [completion](goal-completion.ts): see the
+  [completion contract tests](../../tests/goal/pi-goal-completion-contract.test.ts)
+  for fail/repair/pass, cancellation, and stale results.
+- [Driver ownership](goal-ownership.ts) and [turn dispatch](goal-run-loop.ts):
+  see the [process ownership test](../../tests/goal/t-886-process-ownership.test.ts)
+  for competing drivers and explicit revocation.
 
 ## What this does NOT do
 

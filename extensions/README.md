@@ -1,26 +1,29 @@
-# Extensions
+# Find the Pi extension for your task
 
-One directory per Pi feature. Each package owns its `README.md`, `package.json`,
-and `index.ts`, and can be installed on its own.
+Start with the package README for commands, settings, install scope, and limits.
+Use the [root setup guide](../README.md#set-up-pi) to choose user or project scope.
+`make setup` enables only Agent Hub, Subagents, and Goal plus shared prompts and skills.
+AgentMail, Automations, File Watch, and Kanban are project-scoped in the setup helper; use an explicitly trusted project install for them. Installing a transport does not provision a channel.
 
-```bash
-pi install /absolute/path/to/extensions/<package>
-# or from this repository:
-make setup-package PACKAGE=<package>
-```
-
-| Package | Responsibility |
+| I want to… | Package guide |
 | --- | --- |
-| [`pi-agent-hub`](pi-agent-hub/README.md) | Peer discovery, messaging and health |
-| [`pi-subagents`](pi-subagents/README.md) | Local RPC workers and child lifecycle |
-| [`pi-automations`](pi-automations/README.md) | Pi-hosted scheduling and workspace context |
-| [`pi-boost`](pi-boost/README.md) | Prompt-scoped model switching and restoration |
-| [`pi-file-watch`](pi-file-watch/README.md) | Explicit, bounded file notifications |
-| [`pi-goal`](pi-goal/README.md) | Owned goal execution and local completion hook |
-| [`pi-kanban`](pi-kanban/README.md) | Optional human task overview |
-| [`pi-matrix`](pi-matrix/README.md) | Human-facing Matrix transport |
-| [`pi-ollama-models`](pi-ollama-models/README.md) | Local Ollama model discovery |
-| [`pi-team-workflows`](pi-team-workflows/README.md) | Bounded consult, debate and research |
+| Find peers, check their health, or send a peer message | [Agent Hub](pi-agent-hub/README.md) |
+| Delegate a bounded task to a local RPC worker | [Subagents](pi-subagents/README.md) |
+| Run a goal and verify completion with a local hook | [Goal](pi-goal/README.md) |
+| Schedule work or manage workspace context | [Automations](pi-automations/README.md) |
+| Give a human an overview of active tasks | [Kanban](pi-kanban/README.md) |
+| Receive or send messages through a configured Matrix channel | [Matrix](pi-matrix/README.md) |
+| Receive email or enable opt-in replies through Agent Hub | [AgentMail](pi-agentmail/README.md) |
+| Get notified when explicitly watched files change | [File Watch](pi-file-watch/README.md) |
+| Switch models for a prompt and restore the previous model afterward | [Boost](pi-boost/README.md) |
+| Discover local Ollama models in Pi | [Ollama Models](pi-ollama-models/README.md) |
 
-Shared code lives in [`../lib`](../lib/README.md). Extensions must not import
-another extension's internals; use documented tools, commands or session events.
+## Maintain a package
+
+Start with its `package.json` and `index.ts`. For a quick offline import check,
+run `make check-package-imports PACKAGE=extensions/pi-goal` from the repo root,
+substituting your package path. This resolves imports without running hooks; it
+does not verify registration or live integrations. See the [test guide](../tests/README.md)
+for focused tests and the [architecture boundaries](../docs/architecture.md) for
+ownership. Keep shared code in [`lib/`](../lib/README.md); do not import another
+extension's internals.

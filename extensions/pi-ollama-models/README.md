@@ -2,7 +2,9 @@
 
 User-installable extension that refreshes pi's Ollama model registry from the local `ollama` CLI on `session_start` (which also runs after extension reloads).
 
-It mirrors the useful part of Automations Quartermaster/setup behavior: discover `ollama list`, inspect each model with `ollama show`, and write the `ollama` provider entry in `~/.pi/agent/models.json` while preserving other providers.
+For a read-only inventory, call `pi_ollama_sync_models {"dryRun":true}`. The result lists discovered IDs and a count; it does not select a model. Calling with `{}` writes the inventory, removing Ollama IDs no longer installed. Neither call starts Ollama.
+
+**Maintainers:** [index.ts](index.ts) owns discovery, merge, and registration. Run `npm test -- tests/pi-ollama-models` from the repo root; those tests cover metadata parsing and startup without requiring a live model.
 
 ## Behavior
 
@@ -52,8 +54,3 @@ The extension executes Ollama only through an approved absolute path. Set `PI_OL
   the lock (including manual editors) are not serialized.
 - Parse failures throw rather than overwriting the existing config blindly.
 - No credentials are stored; the API key is the placeholder `ollama`.
-
-## Notes
-
-The sync happens at pi session start/reload. Pi 1.0.1 reloads `models.json` when
-`/model` opens; a second extension reload is not required. This extension keeps the registry file current without changing Automations scripts or storing credentials, and keeps routine success feedback in the status slot to avoid startup notification noise.

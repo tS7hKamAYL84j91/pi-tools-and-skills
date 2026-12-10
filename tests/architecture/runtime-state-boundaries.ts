@@ -43,7 +43,6 @@ const STATE_OWNERSHIP_RULES: StateOwnershipRule[] = [
 		label: "Agent Hub registry",
 		patterns: [/\bREGISTRY_DIR\b/],
 	},
-	{ owner: "pi-team-workflows", label: "Team Workflows run state", patterns: [/pi-teams:run\b/] },
 ];
 
 const DIRECT_STATE_WRITE_EXCEPTIONS: DirectWriteException[] = [
@@ -107,20 +106,6 @@ describe("runtime state boundary", () => {
 				vagueReasonPattern.test(exception.reason),
 			).map((exception) => exception.path),
 		).toEqual([]);
-	});
-
-	it("pi-team-workflows must not import node:child_process directly", () => {
-		// The pi-team-workflows child process boundary is zero (ADR-054): team processes
-		// spawn only through the shared lib/runtime-child-process helper, never
-		// through direct node:child_process imports.
-		const childProcessImportPattern = /from\s+["']node:child_process["']/;
-		const violations = listTsFiles("extensions/pi-team-workflows")
-			.map((file) => relative(process.cwd(), file))
-			.filter((file) =>
-				childProcessImportPattern.test(readFileSync(file, "utf8")),
-			);
-
-		expect(violations).toEqual([]);
 	});
 });
 

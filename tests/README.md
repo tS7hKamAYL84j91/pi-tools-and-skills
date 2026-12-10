@@ -11,7 +11,7 @@ npx vitest run tests/<dir>   # one area
 ## Layout
 
 - `agent-hub/`, `automations/`, `boost/`, `goal/`, `kanban/`, `matrix/`,
-  `session/`, `team-workflows/`, `lib/` — behaviour for the matching source area.
+  `session/`, `lib/` — behaviour for the matching source area.
 - `architecture/` — fitness functions for dependencies, state ownership and
   documentation hygiene.
 - `evals/` — offline evaluation contracts and benchmark fixtures.

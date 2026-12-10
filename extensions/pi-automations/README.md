@@ -1,7 +1,7 @@
 # Pi Automations Extension
 
-TypeScript-native pi control surface for Automations workspace, schedule, status, and
-health state under project-local `.pi/automations` when present, otherwise `${AUTOMATIONS_HOME:-${AGENT_HOME:-$HOME}/.pi/automations}`.
+TypeScript-native Pi control surface for Automations workspaces, schedules, and
+runtime health. See [Configuration](#configuration) for how the data root is selected.
 
 This extension does **not** depend on a sibling `~/git/automations` checkout and does
 not shell out to Automations scripts. Schedules are run by an in-process pi-hosted
@@ -11,6 +11,22 @@ scheduler while pi is open; no user crontab is read or modified.
 routines, morning briefs, state capture, and recurring reviews. Those schedules
 may instruct use of `kanban_*` tools, but cron/cadence/policy ownership stays in
 Automations rather than `pi-kanban`.
+
+## Choose the next step
+
+1. Check the runtime with `automations_status`, then use `automations_schedule_list`
+   and `automations_schedule_preview` to inspect schedule state. Use `automations_doctor`
+   for runtime diagnostics. For an enabled task, `automations_schedule_run({ taskId })`
+   previews its prompt and paths; it does not queue work.
+2. Change cadence or delivery only with operator authorization. When adding a draft,
+   pass `disabled: true`: an enabled schedule is eligible as soon as the host reconciles
+   it. Reserve `targetAgent` for operator-approved cross-agent delivery.
+3. If a run is parked, find its request ID with `automations_approval_inbox_list`.
+   `approvalRequired: true` or a sensitive-action prompt match parks the run before
+   delivery. Only the provisioned principal session (`PI_PRINCIPAL=1`) may approve,
+   reject, or defer. Approval is recorded before resume is attempted; if resume fails,
+   inspect the request and scheduler state rather than resubmitting the prompt.
+   A queued prompt is not proof of completion.
 
 ## Stable Tools/Commands
 
@@ -86,9 +102,11 @@ Resolution order:
 2. Project `.pi/settings.json` `automations.automationsHome`.
 3. Nearest project-local `.pi/automations` containing `workspace/`.
 4. User/global settings `automations.automationsHome`.
-5. `${AGENT_HOME:-$HOME}/.pi/automations`.
+5. `<cwd>/.pi/automations` for the current runtime.
 
-The workspace registry directory is `workspace/`.
+The workspace registry directory is `workspace/`. A tool's explicit `cwd` override
+must point to an existing directory and resolve to a configured or discovered data
+root inside that directory; it does not create a fallback runtime.
 
 Optional `.pi/settings.json` override:
 
@@ -159,7 +177,7 @@ The tool returns purely advisory metadata; it never alters the active session mo
 - Does not run schedules while pi is closed.
 - Does not own kanban board mechanics; scheduled prompts may use `kanban_*` tools but cadence/policy stays in Automations.
 - Does not create Matrix rooms or mutate external services.
-- The pi-scheduler tracks ephemeral queue-level telemetry (queued/failed counts and last task timestamps) only while pi is open. It does not correlate agent-turn completion, store long-term metrics, or expose a telemetry tool.
+- The pi-scheduler's queue telemetry (queued/failed counts and last task timestamps) is ephemeral, not a long-term metrics store.
 - Does not store secrets in workspace context.
 
 ## Safety
@@ -173,4 +191,15 @@ The tool returns purely advisory metadata; it never alters the active session mo
 - Workspace context updates use pi's file mutation queue, reject symlinked `CONTEXT.md` files, and archive before compacting oversized active context.
 - Schedule files preserve the existing `.env` + `.prompt` storage format but are written from TypeScript with private permissions.
 - Tool output is truncated before entering model context.
-- The pi-scheduler implements an ADR-0008 delivery guard: it checks the active conversation's workspace identity and spawned-agent scope before injecting a scheduled prompt. Workspace schedules are dropped (and logged) when the active session is a task-scoped spawned agent or belongs to a different workspace, unless the schedule has an explicit `TARGET_AGENT` that matches the active agent. Dropped cycles increment `droppedScheduleRuns` in the scheduler snapshot and TUI status slot.
+- The [ADR-0008 delivery guard](scheduler-delivery.ts) drops and logs a workspace
+  schedule in a task-scoped session or when the known workspace differs. With
+  `TARGET_AGENT`, delivery instead requires an exact active agent-name match.
+
+## Developer entry points
+
+- [Delivery](scheduler-delivery.ts) and [slot admission](scheduler-slot-state.ts):
+  see the [scope tests](../../tests/automations/pi-automations-scheduler-delivery-guard.test.ts)
+  and [slot admission tests](../../tests/automations/pi-automations-scheduler-slot-admission.test.ts).
+- [Approval gate](scheduler-approval.ts) and [resume](scheduler-resume.ts):
+  the [inbox tests](../../tests/automations/pi-automations-approval-inbox.test.ts)
+  cover principal checks, resume failures, and uncertain delivery without replay.

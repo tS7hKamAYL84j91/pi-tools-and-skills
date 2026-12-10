@@ -14,7 +14,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 interface PackageEntry {
@@ -164,12 +164,29 @@ describeIfPython("setup-pi package wiring", () => {
 		expect(readSettings().packages).toEqual([{ source: join(packageDir, "extensions", "pi-subagents") }]);
 	});
 
-	it("registers standalone pi-team-workflows independently", () => {
-		runSettingsHelper("register-package", "pi-team-workflows");
+	it.each(["pi-team-workflows", "pi-teams"])("rejects installing retired %s", (name) => {
+		const result = runSettingsHelperResult("register-package", name);
 
-		const settings = readSettings();
-		expect(settings.extensions).toBeUndefined();
-		expect(settings.packages).toEqual([{ source: join(packageDir, "extensions", "pi-team-workflows") }]);
+		expect(result.status).toBe(1);
+		expect(result.stderr).toContain(`Unknown or non-user-installable package: ${name}`);
+		expect(existsSync(settingsPath)).toBe(false);
+	});
+
+	it.each(["pi-team-workflows", "pi-teams"])("only cleans local registrations for retired %s", (name) => {
+		const source = join(extensionsDir, name);
+		const legacy = join(tmpDir, "tools-and-skills", "extensions", name);
+		const external = `/external/extensions/${name}`;
+		const packages = [{ source: external }, `npm:@solo-visual/${name}`, `${source}-extra`, { source: join(extensionsDir, "pi-goal") }];
+		const extensions = [external, join(external, "index.ts"), join(extensionsDir, "pi-goal")];
+		writeFileSync(settingsPath, JSON.stringify({
+			packages: [source, { source: legacy }, relative(dirname(settingsPath), source), ...packages],
+			extensions: [source, join(legacy, "index.ts"), ...extensions],
+			defaultModel: "keep",
+		}));
+
+		runSettingsHelper("clean-package", name);
+
+		expect(readSettings()).toEqual({ packages, extensions, defaultModel: "keep" });
 	});
 
 	it("rejects pi-research-tools because canonical ownership moved to pi-extension-poc", () => {
@@ -204,7 +221,7 @@ describeIfPython("setup-pi package wiring", () => {
 		expect(settings.packages).toEqual([{ source: "/external/package" }]);
 	});
 
-	it("cleans legacy direct registrations for owned extensions", () => {
+	it("cleans legacy direct and retired standalone registrations for owned extensions", () => {
 		writeFileSync(
 			settingsPath,
 			JSON.stringify(
@@ -213,6 +230,7 @@ describeIfPython("setup-pi package wiring", () => {
 						join(extensionsDir, "pi-agent-hub"),
 						join(extensionsDir, "pi-subagents"),
 						join(extensionsDir, "pi-team-workflows"),
+						join(extensionsDir, "pi-teams", "index.ts"),
 						join(extensionsDir, "pi-kanban"),
 						join(extensionsDir, "pi-automations"),
 						join(extensionsDir, "pi-overview"),
@@ -220,6 +238,9 @@ describeIfPython("setup-pi package wiring", () => {
 					],
 					packages: [
 						{ source: packageDir, extensions: GLOBAL_EXTENSION_ALLOWLIST },
+						{ source: join(extensionsDir, "pi-team-workflows") },
+						join(tmpDir, "tools-and-skills", "extensions", "pi-teams"),
+						"/external/extensions/pi-teams",
 					],
 				},
 				null,
@@ -231,7 +252,7 @@ describeIfPython("setup-pi package wiring", () => {
 
 		const settings = readSettings();
 		expect(settings.extensions).toEqual(["/external/extension"]);
-		expect(settings.packages).toBeUndefined();
+		expect(settings.packages).toEqual(["/external/extensions/pi-teams"]);
 	});
 });
 

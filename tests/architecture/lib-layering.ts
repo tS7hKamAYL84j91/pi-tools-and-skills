@@ -13,12 +13,13 @@ const CORE_LIB_FILES = new Set([
 	"task-brief.ts",
 	"tool-result.ts",
 	"tui-confirmation.ts",
-	"tui-overflow.ts",
 ]);
 
 /** Generic infrastructure kept central for the reasons in lib/README.md. */
 const SINGLE_CONSUMER_PRIMITIVES = new Set([
-	"declarative-discovery.ts", "event-log.ts", "tui-overflow.ts",
+	"agent-api.ts",
+	"event-log.ts",
+	"runtime-child-process.ts",
 	"automations-schedule-target.ts",
 ]);
 

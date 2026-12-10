@@ -19,13 +19,14 @@ usage() {
 	cat <<'HELP'
 Usage: setup-pi-clean [--project <dir>] [package-name]
 
-Removes pi-tools-and-skills package and legacy direct registrations. Without
---project it cleans ~/.pi/agent/settings.json; with --project <dir> it cleans
-<dir>/.pi/settings.json for that one project.
+Removes pi-tools-and-skills package, retired Teams registrations, and legacy
+direct registrations. Cleans ~/.pi/agent/settings.json by default or
+<dir>/.pi/settings.json with --project <dir>.
 
 With package-name, removes one user-installable extension package registration
-(pi-agent-hub, pi-boost, pi-goal, pi-matrix, pi-ollama-models, pi-subagents,
-pi-team-workflows). The retired pi-overview package is accepted for cleanup only.
+(pi-agent-hub, pi-boost, pi-goal, pi-matrix, pi-ollama-models, pi-subagents).
+Retired names pi-team-workflows, pi-teams, and pi-overview are cleanup only.
+Only registrations pointing to this checkout or its legacy path are removed.
 Runtime cleanup belongs in the workspace or infrastructure repo that uses it.
 HELP
 }

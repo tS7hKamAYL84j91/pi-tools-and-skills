@@ -1,12 +1,10 @@
-/** ADR-047 dependency and neutral-shared-library fitness checks. */
+/** ADR-047 Agent Hub and Boost boundary checks. */
 
 import { readFileSync } from "node:fs";
 import { relative } from "node:path";
 import { describe, expect, it } from "vitest";
 import { listTsFiles } from "./helpers.js";
 
-const DISCOVERY_PATH = "lib/declarative-discovery.ts";
-const EXTENSION_IMPORT = /from\s+["'](?:\.\.\/)+extensions\//;
 const PANOPTICON_IMPORT = /from\s+["'][^"']*pi-agent-hub\//;
 const BOOST_IMPORT = /from\s+["'][^"']*pi-boost\//;
 
@@ -14,15 +12,7 @@ function source(path: string): string {
 	return readFileSync(path, "utf8");
 }
 
-describe("ADR-047 shared declarative discovery", () => {
-	it("keeps lib neutral: it has no extension dependency or domain descriptor policy", () => {
-		const discovery = source(DISCOVERY_PATH);
-		expect(discovery).not.toMatch(EXTENSION_IMPORT);
-		expect(discovery).not.toMatch(
-			/pi-agent-hub|pi-boost|team(?:Id)?|enablementId|principalIssuerId|provider|model|lease/i,
-		);
-	});
-
+describe("ADR-047 Agent Hub and Boost boundaries", () => {
 	it("keeps pi-agent-hub and pi-boost free of cross-extension imports", () => {
 		const violations: string[] = [];
 		for (const file of listTsFiles("extensions/pi-agent-hub")) {
@@ -36,10 +26,7 @@ describe("ADR-047 shared declarative discovery", () => {
 		expect(violations).toEqual([]);
 	});
 
-	it("uses the neutral primitive in pi-team-workflows and has no Boost config.json fallback", () => {
-		expect(source("extensions/pi-team-workflows/team-paths.ts")).toContain(
-			"lib/declarative-discovery.js",
-		);
+	it("does not fall back to config.json in Boost", () => {
 		const configFallbacks = listTsFiles("extensions/pi-boost")
 			.filter((file) => /config\.json/.test(source(file)))
 			.map((file) => relative(process.cwd(), file));

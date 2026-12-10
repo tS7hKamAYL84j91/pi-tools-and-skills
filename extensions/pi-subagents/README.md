@@ -13,6 +13,10 @@ alter live settings or model defaults.
 
 ## Tools
 
+Spawn with a bounded `brief` (or a short `task`), then use `rpc_send` or
+`list_spawned` to inspect progress. Use `kill_agent` only for a worker you
+own; use the Hub sidebar for standing agents.
+
 | Tool | Purpose |
 | --- | --- |
 | `spawn_agent` | Start a worker with an optional task/brief, named profile, exact model/thinking override, capsule, explicit fork, or owned-session resume. |
@@ -166,6 +170,15 @@ stderr chunks are capped at 64 KiB. Complete UTF-8 RPC frames are bounded to 8 M
 oversized/unterminated frames terminate the child without forwarding partial data.
 Child history is never deleted. These are local process/context controls, not an
 OS boundary against hostile same-UID processes.
+
+## Development
+
+Start at [`index.ts`](index.ts) for lifecycle wiring,
+[`spawner/spawner-tools.ts`](spawner/spawner-tools.ts) for parent tools, and
+[`parent-channel.ts`](parent-channel.ts) for child-side ask/notify.
+Run `npx vitest run tests/subagents` from the repo root. See
+[decision 074](../../docs/decisions.md) for ownership, native lineage and
+parent coordination.
 
 ## What this does NOT do
 

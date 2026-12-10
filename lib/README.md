@@ -10,16 +10,16 @@ module has multiple independent owners.
 
 | Modules | Consumers / reason to keep central |
 | --- | --- |
-| `agent-api.ts`, `agent-registry.ts`, `agent-names.ts` | Agent lookup/identity shared by Team Workflows, Agent Hub, transports and Fleet; names also serve the shared agent API |
+| `agent-api.ts`, `agent-registry.ts`, `agent-names.ts` | Agent lookup and identity for Agent Hub, Subagents, transports and Fleet |
 | `agent-profiles.ts` | Named specialist Markdown profiles; user/trusted-project discovery shared by Subagents and standing-agent creation |
 | `agy-pane-descriptor.ts` | Private operator declaration shared by the Antigravity launcher and Agent Hub route projection; no runtime or mailbox mutation |
 | `agy-pane-presence.ts` | Read-only Linux process-generation/terminal receipt shared by the launcher and Node Zellij sidebar |
 | `agent-identity.ts` | Read-only, session-matched routing identity for optional Subagents/Agent Hub integration; no messaging transport or registry lifecycle |
 | `agent-shutdown.ts` | Optional event contract: child owners register shutdown work before Hub drains/closes peer messaging; no shared worker state or implementation imports |
-| `message-transport.ts`, `maildir.ts` (under `transports/`) | Matrix, Team Workflows, Agent Hub and Fleet transport contracts/adapters |
+| `message-transport.ts`, `maildir.ts` (under `transports/`) | Agent Hub, AgentMail, Matrix and Fleet transport contracts/adapters |
 | `file-lock.ts`, `file-persistence.ts`, `pi-settings.ts`, `private-local-mode.ts` | Multiple extensions, Fleet applications and shared stores |
 | `confined-store.ts`, `confined-store-security.ts`, `path-inside.ts` | Automations stores and shared path/config primitives; keep the security boundary central, not copied into consumers |
-| `gate-command.ts`, `runtime-child-process.ts`, `child-env.ts` | Goal/Kanban verification and Team Workflows child execution; preserve shared cancellation/output boundaries. `child-env.ts` is the one credential-stripping boundary for spawned children (Subagents spawner and Team Workflows runtime substrate), including `HUB_SIDEBAR_TOKEN`, with the gate-command opt-out explicit |
+| `gate-command.ts`, `runtime-child-process.ts`, `child-env.ts` | Goal/Kanban verification shares bounded child execution and cancellation. `child-env.ts` also strips credentials (including `HUB_SIDEBAR_TOKEN`) for Subagents workers; trusted gate opt-outs remain explicit |
 | `secret-redaction.ts` | Goal diagnostics and trusted-gate output |
 | `tool-result.ts`, `tui-confirmation.ts`, `toggle-command.ts` | Multiple extension tool/UI surfaces |
 | `automations-config.ts`, `automations-types.ts` | Automations and Agent Hub public configuration boundary |
@@ -36,17 +36,9 @@ their tests create a second caller:
 
 - `event-log.ts` — Kanban's transaction consumer (`board-transactions.ts`) delegates generic lock-held
   append behavior to this persistence primitive; the typed codec contract is used by `board-events.ts`.
-- `declarative-discovery.ts` — Team Workflows paths consume generic layered discovery;
-  parsing and execution stay in Team Workflows.
-- `tui-overflow.ts` — Team Workflows rendering uses pure bounded-scroll/count cues.
 - `automations-schedule-target.ts` — one production consumer (the shared approval-inbox
   reader) needs the schedule `TARGET_AGENT` lookup; it stays beside the approval-inbox
   contract rather than being copied into Agent Hub.
-
-Team Workflows' `runtime-agent-messaging.ts` and `runtime-control-plane.ts` instead live
-in `extensions/pi-team-workflows/`: their only production feature consumer is live-agent
-role execution. Their adapter behavior is unchanged; `TeamStateManager` still
-owns persisted runs. No compatibility facade or new state authority was added.
 
 ## Checks
 

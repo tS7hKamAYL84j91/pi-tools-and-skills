@@ -5,7 +5,7 @@ Active reference and retained history for this repository.
 ## Active reference
 
 - [`architecture.md`](architecture.md) — architecture map, state ownership, trust boundaries and validation anchors.
-- [`decisions.md`](decisions.md) — decision log: one SPR line per accepted decision; new decisions append a numbered line there.
+- [`decisions.md`](decisions.md) — historical rationale. For current behavior, use the [extension index](../extensions/README.md) and package guides.
 - [`../TODO.md`](../TODO.md) — current work only.
 - [`../benchmarks/`](../benchmarks/README.md) — evaluation runners and experiment guides.
 - [`images/`](images/) — documentation assets.

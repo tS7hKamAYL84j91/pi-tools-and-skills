@@ -2,6 +2,12 @@
 
 Small configurable watcher for explicitly listed files.
 
+## Using it from an agent
+
+Call `file_watch_list {}` to inspect the active paths. After an authorized config edit, call `file_watch_reload {}`; it restarts the watches and clears pending batches. A `firewatch_batch` names changes, not instructions or file contents. Read a named file only if the task calls for it.
+
+**Maintainers:** [index.ts](index.ts) registers the tools; [watcher.ts](watcher.ts) batches events and [file-metadata.ts](file-metadata.ts) bounds reads. From the repo root, run `npm test -- tests/pi-file-watch`.
+
 ## What it does
 
 - Watches explicitly configured file paths with `node:fs.watch` and `recursive: false`.
@@ -36,7 +42,6 @@ behavior: `/file-watch` reloads and refreshes the status line.
 ## What this does NOT do
 
 - No recursive discovery or scans.
-- No file writes or state files outside the settings overlay's documented config save.
 - No automatic path creation.
 - No shell execution.
 - No file-body injection; agents should use read tools when content is needed.
@@ -54,9 +59,9 @@ Create `.pi/file-watch.json`:
   "watch": [".pi/journal.md"],
   "debounceMs": 500,
   "batchWindowMs": 120000,
-  "triggerTurn": true,
-  "allowExternalPaths": true,
-  "followSymlinks": true
+  "triggerTurn": false,
+  "allowExternalPaths": false,
+  "followSymlinks": false
 }
 ```
 

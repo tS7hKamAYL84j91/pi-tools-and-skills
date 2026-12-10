@@ -7,16 +7,16 @@ import { describe, expect, it } from "vitest";
 
 const script = resolve("scripts/check-package-imports.mjs");
 describe("checkout package import smoke", () => {
-	it("resolves root and standalone Teams in an isolated checkout without running hooks", () => {
+	it("resolves root and standalone Goal in an isolated checkout without running hooks", () => {
 		const root = mkdtempSync(join(tmpdir(), "pi-package-imports-"));
 		try {
 			for (const path of ["extensions", "lib", "package.json"]) cpSync(resolve(path), join(root, path), { recursive: true });
 			symlinkSync(resolve("node_modules"), join(root, "node_modules"), "dir");
-			for (const dir of [root, join(root, "extensions/pi-team-workflows")]) {
+			for (const dir of [root, join(root, "extensions/pi-goal")]) {
 				expect(execFileSync(process.execPath, [script, dir], { encoding: "utf8" })).toContain("Package imports resolved:");
 			}
-			writeFileSync(join(root, "extensions/pi-team-workflows/index.ts"), 'import "../../lib/missing-smoke-module.js";');
-			expect(() => execFileSync(process.execPath, [script, join(root, "extensions/pi-team-workflows")], { stdio: "pipe" })).toThrow();
+			writeFileSync(join(root, "extensions/pi-goal/index.ts"), 'import "../../lib/missing-smoke-module.js";');
+			expect(() => execFileSync(process.execPath, [script, join(root, "extensions/pi-goal")], { stdio: "pipe" })).toThrow();
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}
@@ -25,7 +25,7 @@ describe("checkout package import smoke", () => {
 
 const piCli = resolve("node_modules/@earendil-works/pi-coding-agent/dist/cli.js");
 it.each([
-	{ packagePath: ".", expected: ["agents", "goal", "teams", "catch-up", "skill:fire-review"] },
+	{ packagePath: ".", expected: ["agents", "goal", "commit-and-push", "skill:create-agent"] },
 	{ packagePath: "extensions/pi-goal", expected: ["goal", "goal-clear"] },
 ])("installs and loads the local checkout package $packagePath through Pi", ({ packagePath, expected }) => {
 	const root = mkdtempSync(join(tmpdir(), "pi-package-install-"));

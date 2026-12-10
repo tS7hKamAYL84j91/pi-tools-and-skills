@@ -2,7 +2,6 @@ import { visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
 
 import { agentStopConfirmationView } from "../../extensions/pi-agent-hub/ui/agent-overlay.js";
-import { teamDeleteConfirmationView } from "../../extensions/pi-team-workflows/team-commands.js";
 import type { AgentRecord } from "../../extensions/pi-agent-hub/types.js";
 import {
 	destructiveConfirmationInputResult,
@@ -67,14 +66,6 @@ describe("destructive confirmation overlay", () => {
 		expect(agentStopConfirmationView(record(), true)).toMatchObject({
 			title: "Confirm KILL agent",
 			severity: "error",
-		});
-	});
-
-	it("uses the standard delete view for team deletion", () => {
-		expect(teamDeleteConfirmationView("navigator")).toMatchObject({
-			title: "Delete team?",
-			subject: "Delete/dissolve team \"navigator\"?",
-			severity: "warning",
 		});
 	});
 });

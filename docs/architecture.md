@@ -11,7 +11,6 @@ records decisions. Superseded diagrams and completed reviews remain in Git histo
 | [Agent Hub](../extensions/pi-agent-hub/README.md) | Peer registry, health and Maildir messaging | Messaging is coordination, not authorization |
 | [Subagents](../extensions/pi-subagents/README.md) | Local RPC workers, admission/routes, profiles and owned native-session references | Optional read-only Hub identity; bounded parent-only reply pipe, no peer/human transport ownership |
 | [Hub sidebar](../agent-hub-pane/README.md) | Independent Zellij agent panes; shared keyboard/MCP operations | Optional loopback MCP capability pinned to one startup tab; autonomous New, human-confirmed Close, no fleet supervision |
-| [Team Workflows](../extensions/pi-team-workflows/README.md) | `TeamStateManager`, session run events and private result artifacts | Direct bounded protocols; no parallel lifecycle registry |
 | [Goal](../extensions/pi-goal/README.md) | Session-bound `goal.json`, driver token/generation/revision | `GOAL.md` is a projection; source files and native sessions remain intact |
 | [Automations](../extensions/pi-automations/README.md) | Schedule files, slot admission, approval and workspace context | Runs inside Pi; no independent background scheduler |
 | [Kanban](../extensions/pi-kanban/README.md) | Append-only typed `board.events.jsonl` | Task Markdown is derived; live views and JSON export are read-only |
@@ -42,8 +41,7 @@ flowchart TD
 - `lib/` provides shared contracts and infrastructure, not extension orchestration.
   [Its consumer inventory](../lib/README.md) explains retained single-consumer
   primitives. Tests do not count as production consumers.
-- Extension-private helpers stay beside their owner. Team Workflows live-agent
-  instrumentation lives in Team Workflows; it is not an Agent Hub control plane.
+- Extension-private helpers stay beside their owner.
 - Shared libraries never import extension runtime or tests. Extensions do not
   import another extension's internals; explicitly public `extensions/*/lib/`
   contracts are the permitted cross-extension seam.
@@ -51,10 +49,10 @@ flowchart TD
   pure benchmark helpers; live provider calls require explicit opt-in.
 - Cross-extension state access uses documented APIs, tools or session events,
   not parsing another extension's private state files.
-- Spawned helpers and team-member children receive a sanitized environment
-  (`lib/child-env.ts`) that strips Matrix credentials and ambient sidebar/parent
-  capabilities by default. Only the owning Subagents launcher intentionally
-  provisions its parent reply channel; standing and team launches do not inherit it.
+- Spawned helpers use a sanitized environment (`lib/child-env.ts`) that strips
+  Matrix credentials and ambient sidebar/parent capabilities by default. Only the
+  owning Subagents launcher provisions its parent reply channel; standing launches
+  do not inherit it.
 - `lib/agent-profiles.ts` is the simple shared specialist-file contract.
   `pi-subagents/lib/session-lineage.ts` is the public native-snapshot seam for
   workers and standing bootstrap. Explicit forks retain model-visible context,
@@ -74,9 +72,7 @@ and partial-success reporting.
 requirements; it rejects symlinks and validates deletion batches before mutation.
 External Automations workspaces require explicit authorized-root metadata.
 These are check/use defenses, not kernel-level race-free filesystem guarantees.
-Private registry/Maildir/result state retains its permission and confinement
-checks. Team result artifacts use the configured team root, never an arbitrary
-repository-relative output path.
+Private registry and Maildir state retain their permission and confinement checks.
 
 ## Execution and completion
 
@@ -101,8 +97,6 @@ repository-relative output path.
   references bind history/resume to the exact owning session, never a copied
   ancestor's ownership. Uncertain old PIDs block resume, not trigger takeover.
   Notifications, settlement and queued prompts never prove completed work.
-- **Team Workflows:** one run/status/stop authority; terminal stops do not rewrite history.
-  Results and cancellation retain their bounded, private claim-check semantics.
 - **Boost:** restore on settlement rather than interrupting live work. Settings
   and model/profile defaults are not altered by repository refactors.
 

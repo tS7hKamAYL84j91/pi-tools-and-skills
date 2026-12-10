@@ -1,8 +1,11 @@
 # Pi Matrix Extension
 
-Phone ↔ agent messaging via Matrix.
-
-The user types or attaches files in a Matrix client → message arrives via `MatrixTransport` → panopticon pokes "N new messages" → agent calls `message_read` → replies via `message_send`.
+Phone ↔ agent messaging via Matrix. Enable [Agent Hub](../pi-agent-hub/README.md)
+alongside this extension for count-only notifications and the messaging tools. On a notice, call
+`message_read`; send a concise reply with
+`message_send { channel: "matrix", message }` (use the configured
+`channelLabel` if different). Read supported attachments only when needed;
+never execute them.
 
 ## Architecture
 
@@ -16,21 +19,27 @@ Matrix client → Homeserver → Bot (`matrix-js-sdk`)
                    Channel registry → message_read
 ```
 
-## Files
+## Development
+
+Run `npx vitest run tests/matrix extensions/pi-matrix/tests` from the repo root.
+See [decision 015](../../docs/decisions.md) for the attachment boundary.
 
 | File | Purpose |
 |------|---------|
-| `index.ts` | Extension entry — lifecycle, channel registration, status bar, `/matrix` command |
-| `client.ts` | Matrix bridge policy — sync callbacks, message/media filtering, deduplication |
-| `attachments.ts` | Attachment MIME/size gates, MXC download, encrypted-media helper use, cache writes |
-| `transport.ts` | `MessageTransport` implementation — buffers inbound, wraps send |
-| `config.ts` | Config loader — reads `.pi/settings.json`, reads the configured token env var |
-| `types.ts` | `MatrixConfig` interface |
-| `bridge.ts` | MXID utility — `mxidLocalpart("@jim:server")` → `"jim"` |
+| [`index.ts`](index.ts) | Lifecycle, channel registration and `/matrix` |
+| [`client.ts`](client.ts) | Room and sender policy, sync callbacks and deduplication |
+| [`attachments.ts`](attachments.ts) | Media gates, MXC download and cache |
+| [`transport.ts`](transport.ts) | Inbound buffer, rate limits and reply correlation |
+| [`config.ts`](config.ts) | Settings and credential resolution |
 
 ## Configuration
 
-In your workspace's `.pi/settings.json`:
+Use the `pi-matrix` block in your workspace's `.pi/settings.json`; a project
+block takes precedence over the global block. See [setup](SETUP.md) for
+provisioning. `PI_MATRIX_DISABLED=1` or a launch with
+`PI_PANOPTICON_PARENT_ID` suppresses the connection.
+
+Example:
 
 ```json
 {
@@ -53,13 +62,16 @@ In your workspace's `.pi/settings.json`:
 |-------|----------|---------|-------------|
 | `homeserver` | yes | — | Homeserver base URL |
 | `userId` | yes | — | Bot's full MXID |
-| `roomId` | yes | — | Primary room for replies |
+| `roomId` | no | — | Private room for unthreaded sends; confines inbound to that room and any configured shared room |
+| `sharedRoomId` | no | — | Separate shared room; requires `mentionNames` |
+| `mentionNames` | when shared | `[]` | Logical names to answer in the shared room (e.g. `["lead"]` for `@lead`) |
+| `mentionAll` / `mentionUserIds` | no | `true` / `[]` | Allow text `@all` in the shared room; optionally recognize explicitly configured Matrix IDs in native mentions |
 | `accessTokenEnv` | yes* | — | Name of an environment variable already populated by your runtime/secret manager. *Optional when `tokenSecret` is set |
 | `tokenSecret` | no | — | `op://`/keychain-style secret reference resolved at startup. When both `tokenSecret` and `accessTokenEnv` are present, `tokenSecret` wins and the environment variable is never read |
 | `trustedSenders` | no | `[]` (deny) | MXIDs allowed to message the bot |
 | `allowAnySender` | no | `false` | Explicit dev/test escape hatch to accept messages and DM invites from any MXID |
 | `channelLabel` | no | `"matrix"` | Channel name in message attribution |
-| `storagePath` | no | `~/.pi/agent/matrix-sync` | Sync state storage path. Created with mode `0700`; the `sync.json` token file is `0600`. |
+| `storagePath` | no | Under `~/.pi/agent/matrix-sync/` | Sync directory scoped by private room ID or channel label. Directory mode is `0700`; `sync.json` is `0600`. |
 | `attachmentCachePath` | no | `~/.pi/agent/matrix-attachments` | Local cache for downloaded attachments. Per-event cache directories are created with mode `0700`. |
 | `maxAttachmentBytes` | no | `26214400` | Per-attachment download/write limit |
 | `allowedMimePrefixes` | no | images, PDFs, text, audio, video | MIME classes allowed for download. Entries ending in `/` match prefixes (for example `image/`); concrete entries match exactly (for example `application/pdf`). Empty array disables MIME filtering. |
@@ -74,7 +86,15 @@ The footer distinguishes `not configured`, `token unavailable`, `connecting`, `c
 
 The bot accepts messages from trusted senders in `roomId` and, when configured, addressed messages in the shared room. Other joined rooms do not feed a room-bound agent. An empty `trustedSenders` list denies inbound messages by default; set `allowAnySender: true` only for auditable dev/test use.
 
-The next reply uses the room and event ID of the last message returned by `message_read`. Unread or dropped messages cannot redirect it. Unthreaded sends use the configured private room, and are refused on a shared-only connection.
+The next send uses the room and event of the last Matrix message returned by
+`message_read`. Unread or dropped messages cannot redirect it. The reply
+target is consumed on the attempt, even on failure: check Matrix before
+retrying to avoid duplicate sends or falling back to another room. Unthreaded
+sends use the private room; they fail on shared-only connections. Without
+either configured room, the last consumed room is the fallback.
+
+The unread buffer is bounded and rate-limited. Drops produce redacted
+diagnostics, not a delivery guarantee.
 
 ## Outbound rich-text formatting
 
@@ -106,23 +126,19 @@ Use the built-in `read` tool on the local path to inspect images or text/PDF fil
 
 Skipped attachments include the filename, MIME type, size when known, concise reason, and a recovery action—for example, asking the sender to resend below `maxAttachmentBytes` or updating `allowedMimePrefixes`.
 
-## Stable Tools/Commands
-
-- `message_read` / `message_send` (via Matrix channel)
-- `/matrix` command
-
 ## Provisional Surfaces
 
 - Encrypted media decryption pipeline (currently defers blobs).
 - HTML-to-Markdown inbound translation.
 
-## Cross-Extension Dependencies
-
-- Uses `pi-agent-hub` channel registry for message routing.
-
 ## Security model
 
-Matrix messages and attachments are external input. This extension filters senders, wraps inbound messages before putting them in model context, stores attachments as inert files, and never executes or parses them automatically. Keep `trustedSenders`, `maxAttachmentBytes`, and `allowedMimePrefixes` restrictive for shared rooms.
+Matrix messages and attachments are external input. Sender filtering checks
+the full Matrix ID, not the displayed localpart. A permitted sender or room
+does not itself grant task authority, approvals, or relay rights. Agent Hub
+wraps read messages as external input; attachments stay inert unless opened
+explicitly. Keep `trustedSenders`, `maxAttachmentBytes`, and
+`allowedMimePrefixes` restrictive.
 
 Encrypted room events require `matrix-js-sdk` crypto configuration before the SDK can emit decrypted `m.room.message` events. Encrypted media blobs (`content.file`) remain deferred because decryption downloads the encrypted blob before callers can enforce this extension's size limit; `message_read` surfaces an attachment error with the MXC/event metadata instead of silently dropping it.
 
@@ -133,5 +149,3 @@ Encrypted room events require `matrix-js-sdk` crypto configuration before the SD
 - Does not parse or execute attachments automatically.
 - Does not bypass `trustedSenders`, MIME, or size gates.
 - Does not own TLS, E2EE device setup, token storage, or cache cleanup policy.
-
-This package leaves homeserver deployment, TLS, E2EE device setup, token storage, and cache cleanup policy to the workspace/infrastructure that uses it.

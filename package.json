@@ -18,7 +18,6 @@
 		"test": "vitest run",
 		"test:coverage": "vitest run --coverage --testTimeout=15000",
 		"test:watch": "vitest",
-		"benchmark:teams:live": "node benchmarks/team-live-benchmark.mjs",
 		"benchmark:goal": "python3 -B benchmarks/goal-benchmark.py",
 		"knip": "knip"
 	},

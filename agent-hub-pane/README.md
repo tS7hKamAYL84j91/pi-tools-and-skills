@@ -184,7 +184,7 @@ The token is an explicit **capability for that sidebar's fixed tab**, not proof
 of the calling agent's PID or identity. Any holder can exercise it. Private files
 are not an OS security boundary against other same-UID processes. Do not give
 this capability to untrusted agents. The named `HUB_SIDEBAR_TOKEN` is removed by
-both sidebar New paths and the shared RPC/team child-environment scrub; ordinary
+both sidebar New paths and the shared RPC child-environment scrub; ordinary
 child launches do not automatically delegate it. New also removes the ambient
 owned-RPC parent-channel flag; a standing agent has no parent reply pipe. Explicit trusted gate commands
 retain their existing environment opt-out. Custom credential variable names may

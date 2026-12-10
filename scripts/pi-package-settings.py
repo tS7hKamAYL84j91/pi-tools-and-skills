@@ -23,8 +23,10 @@ USER_INSTALLABLE_PACKAGES = {
     "pi-goal",
     "pi-matrix",
     "pi-ollama-models",
-    "pi-team-workflows",
 }
+
+# Former local extensions whose registrations may still be in settings.json.
+RETIRED_PACKAGES = {"pi-team-workflows", "pi-teams"}
 
 PROJECT_ONLY_PACKAGES = {
     "pi-agentmail",
@@ -33,13 +35,11 @@ PROJECT_ONLY_PACKAGES = {
     "pi-kanban",
 }
 
-OWNED_EXTENSION_DIRS = [
+OWNED_EXTENSION_DIRS = {
     "pi-subagents",
-    "pi-team-workflows",
     "pi-agent-hub",
     "pi-agentmail",
     "pi-panopticon",  # Legacy direct registration; cleanup only.
-    "pi-teams",
     "council",
     "pi-automations",
     "pi-boost",
@@ -49,7 +49,7 @@ OWNED_EXTENSION_DIRS = [
     "pi-matrix",
     "pi-ollama-models",
     "pi-overview",  # Retired direct registration; cleanup only.
-]
+}
 
 
 def legacy_path(path: str) -> str:
@@ -115,36 +115,24 @@ def remove_listed(settings: dict[str, Any], key: str, values: set[str]) -> int:
     existing = settings.get(key, [])
     if not isinstance(existing, list):
         return 0
-    filtered = [item for item in existing if item not in values]
+    filtered = [item for item in existing if not isinstance(item, str) or item not in values]
     set_or_delete_list(settings, key, filtered)
     return len(existing) - len(filtered)
-
-
-def ensure_listed(settings: dict[str, Any], key: str, value: str) -> None:
-    existing = settings.get(key, [])
-    if not isinstance(existing, list):
-        existing = []
-    old_value = legacy_path(value)
-    filtered = [item for item in existing if item != old_value]
-    if value not in filtered:
-        filtered.append(value)
-    settings[key] = filtered
 
 
 def package_sources(package_dir: str) -> set[str]:
     return {package_dir, legacy_package_dir(package_dir)}
 
 
-def remove_owned_package_entries(settings: dict[str, Any], package_dir: str) -> int:
+def remove_package_sources(settings: dict[str, Any], sources: set[str]) -> int:
     existing = settings.get("packages", [])
     if not isinstance(existing, list):
         return 0
-    sources = package_sources(package_dir)
     filtered = []
     removed = 0
     for entry in existing:
         source = entry.get("source") if isinstance(entry, dict) else entry
-        if source in sources:
+        if isinstance(source, str) and source in sources:
             removed += 1
             continue
         filtered.append(entry)
@@ -152,25 +140,30 @@ def remove_owned_package_entries(settings: dict[str, Any], package_dir: str) -> 
     return removed
 
 
+def remove_retired_package(settings: dict[str, Any], settings_path: str, package_dir: str, name: str) -> int:
+    source = os.path.join(package_dir, "extensions", name)
+    paths = {source, legacy_path(source)}
+    # Pi install stores local package paths relative to the settings directory.
+    base = os.path.dirname(os.path.abspath(settings_path))
+    sources = paths | {os.path.relpath(path, base) for path in paths}
+    entrypoints = {os.path.join(path, "index.ts") for path in sources}
+    remove_listed(settings, "extensions", sources | entrypoints)
+    return remove_package_sources(settings, sources)
+
+
 def owned_extension_paths(ext_dir: str) -> set[str]:
     legacy_ext_dir = legacy_path(ext_dir)
     paths = {ext_dir, legacy_ext_dir}
-    for name in OWNED_EXTENSION_DIRS:
+    for name in OWNED_EXTENSION_DIRS | RETIRED_PACKAGES:
         paths.add(os.path.join(ext_dir, name))
         paths.add(os.path.join(legacy_ext_dir, name))
     return paths
 
 
 def ensure_package_entry(settings: dict[str, Any], source: str, extensions: list[str] | None = None) -> None:
-    settings.setdefault("packages", [])
-    if not isinstance(settings["packages"], list):
+    remove_package_sources(settings, package_sources(source))
+    if not isinstance(settings.get("packages"), list):
         settings["packages"] = []
-    sources = package_sources(source)
-    settings["packages"] = [
-        entry
-        for entry in settings["packages"]
-        if (entry.get("source") if isinstance(entry, dict) else entry) not in sources
-    ]
     entry: dict[str, Any] = {"source": source}
     if extensions is not None:
         entry["extensions"] = extensions
@@ -190,7 +183,6 @@ def register(args: list[str]) -> None:
     settings_path, package_dir, skills_dir, ext_dir, prompts_dir = args
     settings = load_settings(settings_path)
 
-    remove_owned_package_entries(settings, package_dir)
     ensure_package_entry(settings, package_dir, PACKAGE_EXTENSIONS)
 
     remove_listed(settings, "skills", {skills_dir, legacy_path(skills_dir)})
@@ -213,7 +205,9 @@ def clean(args: list[str]) -> None:
     settings_path, package_dir, skills_dir, ext_dir, prompts_dir = args
     settings = load_settings(settings_path)
 
-    removed_packages = remove_owned_package_entries(settings, package_dir)
+    removed_packages = remove_package_sources(settings, package_sources(package_dir))
+    for name in RETIRED_PACKAGES:
+        removed_packages += remove_retired_package(settings, settings_path, package_dir, name)
     remove_listed(settings, "skills", {skills_dir, legacy_path(skills_dir)})
     remove_listed(settings, "prompts", {prompts_dir, legacy_path(prompts_dir)})
     remove_listed(settings, "extensions", owned_extension_paths(ext_dir))
@@ -224,12 +218,16 @@ def clean(args: list[str]) -> None:
 def clean_package(args: list[str]) -> None:
     settings_path, package_dir, _skills_dir, _ext_dir, _prompts_dir, package_name = args
     settings = load_settings(settings_path)
-    # Older setup-pi versions registered pi-overview as a standalone package.
-    if package_name == "pi-overview":
-        source = os.path.join(package_dir, "extensions", package_name)
+    if package_name in RETIRED_PACKAGES:
+        removed_packages = remove_retired_package(settings, settings_path, package_dir, package_name)
     else:
-        source = package_path(package_dir, package_name)
-    removed_packages = remove_owned_package_entries(settings, source)
+        # Older setup-pi versions registered pi-overview as a standalone package.
+        source = (
+            os.path.join(package_dir, "extensions", package_name)
+            if package_name == "pi-overview"
+            else package_path(package_dir, package_name)
+        )
+        removed_packages = remove_package_sources(settings, package_sources(source))
     save_settings(settings_path, settings)
     print(f"  Removed packages: {removed_packages}")
 

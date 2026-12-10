@@ -2,9 +2,11 @@
 
 Switch to a boost model, run a prompt, switch back (ADR-057).
 
-## What this does
+## Using it
 
-- `/boost <prompt>` — switches the session to the boost model, sends your prompt, and restores your previous model when the run settles (after retries/follow-ups).
+Boost is an operator slash command, not an agent tool. For example, `/boost Explain why this test flakes` sends that prompt without extra framing. It changes the model for the current run, not the configured default. Use `/boost status` to inspect the lease without spending a yield.
+
+**Maintainers:** [index.ts](index.ts) handles dispatch and restoration; [lease-state.ts](lease-state.ts) owns the budget. From the repo root, run `npm test -- tests/boost`.
 
 ## Modes
 

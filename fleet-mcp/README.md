@@ -7,7 +7,8 @@ Standalone MCP gateway for operator-authenticated external principals in one con
 ```bash
 npm ci
 npm run build:fleet-mcp
-FLEET_MCP_CONFIG='{"transport":"http","workspaceAlias":"main","workspaceRoot":"/srv/pi/workspace","mailboxRoot":"/srv/pi/mailboxes","stateDir":"/var/lib/fleet-mcp","listenPort":8787,"bearerToken":"replace-with-secret-reference","principal":"chatgpt-fleet"}' npm run start:fleet-mcp
+# Example MCP client launch (stdio, no listener or network credential).
+FLEET_MCP_CONFIG='{"workspaceAlias":"main","workspaceRoot":"/srv/pi/workspace","mailboxRoot":"/srv/pi/mailboxes","stateDir":"/var/lib/fleet-mcp"}' node dist/fleet-mcp/index.js
 ```
 
 The build emits uniform ESM into ignored `dist/`; the runtime entrypoint is `dist/fleet-mcp/index.js`. Node 22 or newer is required. Protocol output uses stdout only in stdio mode; startup failures use stderr.

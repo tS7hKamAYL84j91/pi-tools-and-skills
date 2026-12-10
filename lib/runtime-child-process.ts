@@ -7,10 +7,7 @@ const TASKKILL_TIMEOUT_MS = 500;
 const OUTPUT_TRUNCATION_MARKER = Buffer.from("\n[output truncated]\n");
 const MAX_CAPTURED_CONTENT_BYTES = MAX_CAPTURED_OUTPUT_BYTES - OUTPUT_TRUNCATION_MARKER.length;
 
-export interface RuntimeEntityRef { readonly id: string; readonly kind: "agent" | "team_run" | "child_process"; }
-
 export interface RuntimeChildProcessRequest {
-	readonly parent?: RuntimeEntityRef;
 	readonly label: string;
 	readonly command: string;
 	readonly args: string[];

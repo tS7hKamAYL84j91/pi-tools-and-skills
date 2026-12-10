@@ -16,7 +16,6 @@ import matrixExtension from "../../extensions/pi-matrix/index.js";
 import ollamaModelsExtension from "../../extensions/pi-ollama-models/index.js";
 import panopticonExtension from "../../extensions/pi-agent-hub/index.js";
 import boostExtension from "../../extensions/pi-boost/index.js";
-import teamExtension from "../../extensions/pi-team-workflows/index.js";
 import subagentsExtension from "../../extensions/pi-subagents/index.js";
 
 interface ToolParameters {
@@ -142,29 +141,6 @@ describe("extension registration smoke tests", () => {
 			"gate_command",
 		);
 	});
-	it("team extension registers its tools, commands, and lifecycle hooks", () => {
-		const { api, registrations } = createFakeApi();
-
-		teamExtension(api);
-
-		expectRegistered(registrations.tools, [
-			"team_delete",
-			"team_describe",
-			"team_form",
-			"team_list",
-			"team_models",
-			"team_run",
-			"team_runs",
-			"team_stop",
-		]);
-		expectRegistered(registrations.commands, ["teams"]);
-		expectRegistered(registrations.events, [
-			"before_provider_request",
-			"session_start",
-			"session_tree",
-		]);
-	});
-
 	it("kanban registers its tools, commands, flags, shortcuts, and lifecycle hooks", () => {
 		const { api, registrations } = createFakeApi();
 

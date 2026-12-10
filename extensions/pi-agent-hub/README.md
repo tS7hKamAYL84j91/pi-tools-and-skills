@@ -26,6 +26,19 @@ rename does not edit live settings.
 | `agent_peek` / `agent_status` | Inspect peer activity and health; `agent_status` includes privacy-preserving aggregate counts for actionable states and pending messages. |
 | `get_name` / `set_name` | Read or set this session's display/registry name. |
 
+### Agent workflow
+
+Use `agent_peek` without a target to discover visible peers, then
+`agent_send { name, message }` for a direct message. Use the qualified name
+shown by Hub when a peer has a namespace; ambiguous names are not routed.
+Use `message_send { channel, message }` for a provisioned human channel, not
+for peer dispatch.
+
+A Maildir receipt means the message was accepted, not that the peer read it
+or did the work. Check the returned result for an error or a partial broadcast
+before retrying. Message type and correlation fields are descriptive, not
+execution or approval signals.
+
 ### Commands
 
 - `/agents` — open the agent overlay for status, detail, direct messages, and stop/kill controls. The list fits the terminal: at 12–13 rows the status block is dropped, and below 12 rows the overlay reports that the terminal is too short instead of opening clipped.
@@ -95,7 +108,14 @@ Capability file paths under `extensions/pi-agent-hub/{ui,registry,messaging}/` a
 - Owns local peer registration and the agent messaging channel. [Matrix](../pi-matrix/README.md) and [AgentMail](../pi-agentmail/README.md) register separate channels independently.
 - Subagents optionally reads this session's minimal routing identity through `lib/agent-identity.ts`; Agent Hub owns no child processes or RPC worker tools.
 - Before draining/closing peer messaging, Hub emits `pi-agent-hub:before-channel-shutdown` and awaits work synchronously registered via `waitUntil(promise)` (`lib/agent-shutdown.ts`). Subagents uses this optional barrier to finish child shutdown first in either extension load order; Hub also works without any listener.
-- Team workflows are owned by the independently installable `pi-team-workflows` extension; Agent Hub exposes no Team Workflows registration surface.
+
+## Development
+
+Start at [`index.ts`](index.ts) for lifecycle, [`registry/`](registry/) for
+identity and routing, and [`messaging/messaging.ts`](messaging/messaging.ts)
+for the tool surface. Run `npx vitest run tests/agent-hub extensions/pi-agent-hub`
+from the repo root. See [decisions 053, 069 and 070](../../docs/decisions.md)
+for file-backed transport, namespaces and message metadata.
 
 ## Zellij integration
 
