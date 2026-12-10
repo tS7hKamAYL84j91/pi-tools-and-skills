@@ -1,12 +1,11 @@
 # Semgrep Rules
 
-Custom Semgrep rules for agent-generated code review.
+Static security checks for command injection, path traversal, unsafe evaluation, and hardcoded credentials.
 
 ```sh
 make semgrep-scan   # or: npm run security:semgrep
 ```
 
-`custom/` holds the active rules: `unsafe-eval`, `secret-literals`,
-`path-traversal`, and `command-injection`. [`scripts/semgrep-scan.mjs`](../scripts/semgrep-scan.mjs) runs them against
-`extensions/`, `lib/`, `tests/`, and `scripts/`. A passing scan covers those targets,
-not the entire checkout. Add rules for concrete unsafe behavior, not style.
+Both commands run `custom/` against `extensions/`, `lib/`, `tests/`, and `scripts/`,
+not the entire checkout. Findings fail the scan. Install Semgrep separately or
+set `SEMGREP_BIN` to its executable.

@@ -31,8 +31,8 @@ Use `make setup-clean` (with the same `PROJECT=<dir>` if set) to undo `make setu
 
 ## Maintain the repo
 
-- **Before editing:** read [AGENTS.md](AGENTS.md) and the local README. See [architecture boundaries](docs/architecture.md) for ownership, [shared libraries](lib/README.md) for reusable code, and [TODO.md](TODO.md) for active work.
-- **Verify a change:** run `make check`, `make test`, and `git diff --check`. See [tests](tests/README.md) for focused runs, [benchmarks](benchmarks/README.md) for opt-in experiments, and `make help` for other targets.
-- **Prepare a release:** see [contributing](CONTRIBUTING.md), the [release checklist](RELEASING.md), and [migration notes](CHANGELOG.md). See the [decision log](docs/decisions.md) for historical rationale.
+- [Agent guidance](AGENTS.md) and [contributing](CONTRIBUTING.md) cover how to change and test the repo. Run `make help` for available targets.
+- The [docs index](docs/README.md) points to architecture, current work, and decision history.
+- See the [release checklist](RELEASING.md) and [changelog](CHANGELOG.md) for releases and migration notes.
 
 Run Pi only in a trusted environment; these packages do not sandbox it. See [security](SECURITY.md) and the [MIT license](LICENSE).

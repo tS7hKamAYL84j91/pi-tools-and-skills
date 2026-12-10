@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import stat
@@ -26,7 +27,7 @@ USER_INSTALLABLE_PACKAGES = {
 }
 
 # Former local extensions whose registrations may still be in settings.json.
-RETIRED_PACKAGES = {"pi-team-workflows", "pi-teams"}
+RETIRED_PACKAGES = {"pi-abbs", "pi-overview", "pi-team-workflows", "pi-teams"}
 
 PROJECT_ONLY_PACKAGES = {
     "pi-agentmail",
@@ -48,7 +49,6 @@ OWNED_EXTENSION_DIRS = {
     "pi-kanban",
     "pi-matrix",
     "pi-ollama-models",
-    "pi-overview",  # Retired direct registration; cleanup only.
 }
 
 
@@ -179,86 +179,62 @@ def package_path(package_dir: str, package_name: str) -> str:
     return os.path.join(package_dir, "extensions", package_name)
 
 
-def register(args: list[str]) -> None:
-    settings_path, package_dir, skills_dir, ext_dir, prompts_dir = args
-    settings = load_settings(settings_path)
+def main() -> None:
+    program = sys.argv[1]
+    cleaning = program == "setup-pi-clean"
+    parser = argparse.ArgumentParser(prog=program, allow_abbrev=False, formatter_class=argparse.RawTextHelpFormatter,
+        description="Remove local Pi registrations." if cleaning else "Register this checkout with Pi.")
+    parser.add_argument("--project", metavar="DIR", help="use DIR/.pi/settings.json instead of user settings")
+    names = USER_INSTALLABLE_PACKAGES | RETIRED_PACKAGES if cleaning else USER_INSTALLABLE_PACKAGES
+    parser.add_argument("package", nargs="?", help="one package: " + ", ".join(sorted(names)))
+    options = parser.parse_args(sys.argv[2:])
 
-    ensure_package_entry(settings, package_dir, PACKAGE_EXTENSIONS)
-
-    remove_listed(settings, "skills", {skills_dir, legacy_path(skills_dir)})
-    remove_listed(settings, "prompts", {prompts_dir, legacy_path(prompts_dir)})
-    remove_listed(settings, "extensions", owned_extension_paths(ext_dir))
-    save_settings(settings_path, settings)
-
-
-def register_package(args: list[str]) -> None:
-    settings_path, package_dir, _skills_dir, ext_dir, _prompts_dir, package_name = args
-    settings = load_settings(settings_path)
-    source = package_path(package_dir, package_name)
-    remove_listed(settings, "extensions", {source, legacy_path(source)})
-    remove_listed(settings, "extensions", {os.path.join(ext_dir, package_name), legacy_path(os.path.join(ext_dir, package_name))})
-    ensure_package_entry(settings, source)
-    save_settings(settings_path, settings)
-
-
-def clean(args: list[str]) -> None:
-    settings_path, package_dir, skills_dir, ext_dir, prompts_dir = args
-    settings = load_settings(settings_path)
-
-    removed_packages = remove_package_sources(settings, package_sources(package_dir))
-    for name in RETIRED_PACKAGES:
-        removed_packages += remove_retired_package(settings, settings_path, package_dir, name)
-    remove_listed(settings, "skills", {skills_dir, legacy_path(skills_dir)})
-    remove_listed(settings, "prompts", {prompts_dir, legacy_path(prompts_dir)})
-    remove_listed(settings, "extensions", owned_extension_paths(ext_dir))
-    save_settings(settings_path, settings)
-    print(f"  Removed packages: {removed_packages}")
-
-
-def clean_package(args: list[str]) -> None:
-    settings_path, package_dir, _skills_dir, _ext_dir, _prompts_dir, package_name = args
-    settings = load_settings(settings_path)
-    if package_name in RETIRED_PACKAGES:
-        removed_packages = remove_retired_package(settings, settings_path, package_dir, package_name)
+    root = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+    if options.project is not None:
+        if not os.path.isdir(options.project):
+            sys.exit(f"Error: project directory not found: {options.project}")
+        directory = os.path.join(os.path.realpath(options.project), ".pi")
     else:
-        # Older setup-pi versions registered pi-overview as a standalone package.
-        source = (
-            os.path.join(package_dir, "extensions", package_name)
-            if package_name == "pi-overview"
-            else package_path(package_dir, package_name)
-        )
-        removed_packages = remove_package_sources(settings, package_sources(source))
-    save_settings(settings_path, settings)
-    print(f"  Removed packages: {removed_packages}")
+        directory = os.path.expanduser("~/.pi/agent")
+    path = os.path.join(directory, "settings.json")
+    if cleaning and not os.path.exists(path):
+        print(f"{path} not found; nothing to remove")
+        return
 
-
-def main() -> int:
-    action = sys.argv[1] if len(sys.argv) > 1 else ""
-    if action in {"register", "clean"} and len(sys.argv) == 7:
-        args = sys.argv[2:]
-        if action == "register":
-            register(args)
+    settings = load_settings(path)
+    name = options.package
+    if name is None:
+        if cleaning:
+            remove_package_sources(settings, package_sources(root))
+            for retired in RETIRED_PACKAGES:
+                remove_retired_package(settings, path, root, retired)
         else:
-            clean(args)
-        return 0
-    if action in {"register-package", "clean-package"} and len(sys.argv) == 8:
-        args = sys.argv[2:]
+            ensure_package_entry(settings, root, PACKAGE_EXTENSIONS)
+        for key in ("skills", "prompts"):
+            source = os.path.join(root, key)
+            remove_listed(settings, key, {source, legacy_path(source)})
+        remove_listed(settings, "extensions", owned_extension_paths(os.path.join(root, "extensions")))
+    elif cleaning and name in RETIRED_PACKAGES:
+        remove_retired_package(settings, path, root, name)
+    else:
         try:
-            if action == "register-package":
-                register_package(args)
-            else:
-                clean_package(args)
+            source = package_path(root, name)
         except ValueError as error:
-            print(f"Error: {error}", file=sys.stderr)
-            return 1
-        return 0
-    print(
-        "Usage: pi-package-settings.py register|clean SETTINGS PACKAGE SKILLS EXTENSIONS PROMPTS\n"
-        "       pi-package-settings.py register-package|clean-package SETTINGS PACKAGE SKILLS EXTENSIONS PROMPTS NAME",
-        file=sys.stderr,
-    )
-    return 2
+            sys.exit(f"Error: {error}")
+        if cleaning:
+            remove_package_sources(settings, package_sources(source))
+        else:
+            remove_listed(settings, "extensions", {source, legacy_path(source)})
+            ensure_package_entry(settings, source)
+
+    os.makedirs(directory, exist_ok=True)
+    save_settings(path, settings)
+    print(f"Updated {path}")
+    if options.project is not None and not cleaning:
+        print("Project registrations load only after Pi project trust is granted.")
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    if sys.argv[1:2] not in (["setup-pi"], ["setup-pi-clean"]):
+        sys.exit("Use setup-pi or setup-pi-clean.")
+    main()

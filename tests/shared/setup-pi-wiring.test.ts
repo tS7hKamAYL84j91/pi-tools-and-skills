@@ -4,6 +4,7 @@
 
 import { spawnSync } from "node:child_process";
 import {
+	copyFileSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -45,9 +46,7 @@ const GLOBAL_EXTENSION_ALLOWLIST = [
 let tmpDir: string;
 let settingsPath: string;
 let packageDir: string;
-let skillsDir: string;
 let extensionsDir: string;
-let promptsDir: string;
 
 function hasPython3(): boolean {
 	const result = spawnSync("python3", ["--version"], { encoding: "utf8" });
@@ -56,46 +55,16 @@ function hasPython3(): boolean {
 
 type SettingsAction = "register" | "clean" | "register-package" | "clean-package";
 
-function runSettingsHelper(action: SettingsAction, packageName?: string): void {
-	const args = [
-		SETTINGS_SCRIPT,
-		action,
-		settingsPath,
-		packageDir,
-		skillsDir,
-		extensionsDir,
-		promptsDir,
-	];
-	if (packageName !== undefined) {
-		args.push(packageName);
-	}
-	const result = spawnSync(
-		"python3",
-		args,
-		{ encoding: "utf8" },
-	);
-	if (result.status !== 0) {
-		throw new Error(
-			`pi-package-settings.py ${action} failed: ${result.stderr}`,
-		);
-	}
+function runSettingsHelperResult(action: SettingsAction, packageName?: string) {
+	const script = action.startsWith("clean") ? "setup-pi-clean" : "setup-pi";
+	return spawnSync(join(packageDir, "scripts", script), packageName ? [packageName] : [], {
+		encoding: "utf8", env: { ...process.env, HOME: join(tmpDir, "helper-home") },
+	});
 }
 
-function runSettingsHelperResult(action: "register-package" | "clean-package", packageName: string) {
-	return spawnSync(
-		"python3",
-		[
-			SETTINGS_SCRIPT,
-			action,
-			settingsPath,
-			packageDir,
-			skillsDir,
-			extensionsDir,
-			promptsDir,
-			packageName,
-		],
-		{ encoding: "utf8" },
-	);
+function runSettingsHelper(action: SettingsAction, packageName?: string): void {
+	const result = runSettingsHelperResult(action, packageName);
+	if (result.status !== 0) throw new Error(result.stderr);
 }
 
 function readSettings(): PiSettings {
@@ -124,11 +93,15 @@ function declaredPackageSets(): {
 
 beforeEach(() => {
 	tmpDir = mkdtempSync(join(tmpdir(), "setup-pi-wiring-"));
-	settingsPath = join(tmpDir, "settings.json");
+	settingsPath = join(tmpDir, "helper-home/.pi/agent/settings.json");
+	mkdirSync(dirname(settingsPath), { recursive: true });
 	packageDir = join(tmpDir, "pi-tools-and-skills");
-	skillsDir = join(packageDir, "skills");
+	const scripts = join(packageDir, "scripts");
+	mkdirSync(scripts, { recursive: true });
+	for (const name of ["pi-package-settings.py", "setup-pi", "setup-pi-clean"]) {
+		copyFileSync(join(process.cwd(), "scripts", name), join(scripts, name));
+	}
 	extensionsDir = join(packageDir, "extensions");
-	promptsDir = join(packageDir, "prompts");
 });
 
 afterEach(() => {
@@ -164,7 +137,7 @@ describeIfPython("setup-pi package wiring", () => {
 		expect(readSettings().packages).toEqual([{ source: join(packageDir, "extensions", "pi-subagents") }]);
 	});
 
-	it.each(["pi-team-workflows", "pi-teams"])("rejects installing retired %s", (name) => {
+	it.each(["pi-abbs", "pi-team-workflows", "pi-teams"])("rejects installing retired %s", (name) => {
 		const result = runSettingsHelperResult("register-package", name);
 
 		expect(result.status).toBe(1);
@@ -172,7 +145,7 @@ describeIfPython("setup-pi package wiring", () => {
 		expect(existsSync(settingsPath)).toBe(false);
 	});
 
-	it.each(["pi-team-workflows", "pi-teams"])("only cleans local registrations for retired %s", (name) => {
+	it.each(["pi-abbs", "pi-team-workflows", "pi-teams"])("only cleans local registrations for retired %s", (name) => {
 		const source = join(extensionsDir, name);
 		const legacy = join(tmpDir, "tools-and-skills", "extensions", name);
 		const external = `/external/extensions/${name}`;
@@ -196,7 +169,7 @@ describeIfPython("setup-pi package wiring", () => {
 		expect(result.stderr).toContain("Unknown or non-user-installable package");
 	});
 
-	it.each(["pi-kanban", "pi-abbs"])("rejects %s for global individual install", (name) => {
+	it.each(["pi-kanban", "pi-agentmail"])("rejects %s for global individual install", (name) => {
 		const result = runSettingsHelperResult("register-package", name);
 
 		expect(result.status).toBe(1);
@@ -276,7 +249,8 @@ describeIfPython("setup-pi package classification", () => {
 		const { userInstallable } = declaredPackageSets();
 		const advertised = [...userInstallable].sort().join("|");
 		const makefile = readFileSync(MAKE_FILE, "utf8");
-		const setupPi = readFileSync(SETUP_PI_SCRIPT, "utf8");
+		const help = spawnSync(SETUP_PI_SCRIPT, ["--help"], { encoding: "utf8" });
+		expect(help.status).toBe(0);
 		const setupTarget = makefile
 			.split("\n")
 			.find((line) => line.startsWith("setup-package:"));
@@ -286,14 +260,14 @@ describeIfPython("setup-pi package classification", () => {
 
 		expect(setupTarget).toContain(advertised);
 		expect(cleanTarget).toContain(advertised);
-		for (const name of userInstallable) expect(setupPi).toContain(name);
+		for (const name of userInstallable) expect(help.stdout).toContain(name);
 	});
 });
 
 describeIfPython("setup-pi settings scope", () => {
 	it.runIf(process.platform !== "win32")("preserves project settings when the replacement write fails", () => {
 		const dir = join(tmpDir, ".pi");
-		mkdirSync(dir);
+		mkdirSync(dir, { recursive: true });
 		const path = join(dir, "settings.json");
 		const original = '{"keep":"original"}\n';
 		writeFileSync(path, original, { mode: 0o600 });

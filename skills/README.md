@@ -9,8 +9,7 @@ Pi discovers these through the root package manifest (`"skills"` in
 | Skill | Purpose |
 | --- | --- |
 | `create-agent` | Add or remove independent standing Pi agents through the Agent Hub Zellij sidebar; not for temporary RPC workers |
-| `fire-review` | Focused code review |
 | `tui-design` | Terminal UI design |
 
-These three skills are shared. Fleet-specific Kanban guidance remains bundled
-with `extensions/pi-kanban`; dormant guidance survives in Git history.
+[Kanban](../extensions/pi-kanban/skills/pi-kanban/SKILL.md) bundles its own skill.
+The [Pi Fleet skill](../fleet-mcp/agy/skills/pi-fleet/SKILL.md) belongs to the separate Antigravity plugin.

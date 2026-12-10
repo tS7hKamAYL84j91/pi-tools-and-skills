@@ -8,7 +8,7 @@ SHELL := /bin/bash
 ROOT_DIR := $(patsubst %/,%,$(dir $(abspath $(lastword $(MAKEFILE_LIST)))))
 NPM ?= npm
 GITLEAKS ?= gitleaks
-SEMGREP ?= semgrep
+SEMGREP ?= $(or $(SEMGREP_BIN),semgrep)
 PACKAGE ?=
 
 # PROJECT=<dir> targets one project's .pi/settings.json instead of the global
@@ -49,7 +49,7 @@ ci: ## Run the CI gate locally (check, build, tests, package imports, security s
 
 doctor: check test secret-scan ## Run checks, tests, and secret scans
 
-check: ## Run typecheck, lint, knip, and type-coverage
+check: ## Run namespace, template safety, typecheck, lint, knip, and type-coverage
 	$(NPM) run check
 
 typecheck: ## Run TypeScript typecheck
@@ -64,9 +64,9 @@ knip: ## Check for unused files, exports, and dependencies
 type-coverage: ## Check TypeScript type coverage
 	$(NPM) run type-coverage
 
-semgrep-scan: ## Run the custom Semgrep OSS rules (requires semgrep, or set SEMGREP_BIN)
-	@command -v "$(SEMGREP)" >/dev/null 2>&1 || { echo "Error: semgrep not found. Install it with: pip install semgrep (or set SEMGREP_BIN)"; exit 127; }
-	SEMGREP_BIN="$(SEMGREP)" $(NPM) run security:semgrep
+semgrep-scan: export SEMGREP_BIN := $(SEMGREP)
+semgrep-scan: ## Run the custom Semgrep OSS rules (install semgrep, or set SEMGREP_BIN)
+	$(NPM) run security:semgrep
 
 audit: ## Audit production dependencies for high-severity advisories
 	$(NPM) audit --omit=dev --audit-level=high

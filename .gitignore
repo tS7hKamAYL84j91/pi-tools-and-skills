@@ -8,6 +8,7 @@ out/
 coverage/
 .pi/
 .workers/
+/.har/
 .ralph/
 
 # Local Claude runtime locks

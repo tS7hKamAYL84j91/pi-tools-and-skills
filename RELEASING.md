@@ -16,21 +16,16 @@ Individual extensions still use shared `lib/` code from the checkout.
 pi install /absolute/path/to/pi-tools-and-skills
 pi install git:github.com/tS7hKamAYL84j91/pi-tools-and-skills
 
-# one extension only (choose one)
+# one extension only (choose one; make setup-package uses user scope)
 make setup-package PACKAGE=pi-goal
 pi install /absolute/path/to/pi-tools-and-skills/extensions/pi-goal
 ```
-
-## Versioning
-
-The root package and every extension share one semantic version. Bump them
-together before tagging.
 
 ## Pre-release checklist
 
 1. `main` is green (`make ci`).
 2. Update `CHANGELOG.md` with the release date and any migration notes.
-3. Bump `version` in the root and all `extensions/*/package.json`.
+3. Bump the shared semantic `version` in the root and all `extensions/*/package.json` together.
 4. Optional: run the manual Matrix homeserver smoke test if Matrix changed.
 
 `npm test` uses the lockfile Pi to install the local umbrella and standalone

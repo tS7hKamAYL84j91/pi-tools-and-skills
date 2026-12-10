@@ -1,42 +1,29 @@
 # Architecture boundaries
 
-This document owns cross-cutting boundaries, not command catalogs or historical
-implementation reports. Package READMEs own usage; the [decision log](decisions.md)
-records decisions. Superseded diagrams and completed reviews remain in Git history.
+For usage, see the [package guides](../extensions/README.md); for historical
+rationale, see the [decision log](decisions.md).
 
 ## Responsibility and state ownership
 
 | Owner | Authority | Boundary |
 | --- | --- | --- |
 | [Agent Hub](../extensions/pi-agent-hub/README.md) | Peer registry, health and Maildir messaging | Messaging is coordination, not authorization |
-| [Subagents](../extensions/pi-subagents/README.md) | Local RPC workers, admission/routes, profiles and owned native-session references | Optional read-only Hub identity; bounded parent-only reply pipe, no peer/human transport ownership |
+| [Subagents](../extensions/pi-subagents/README.md) | Local RPC workers, admission/routes, profiles and owned native-session references | Optional read-only Hub identity; the bounded parent channel grants no approval or human-relay rights |
 | [Hub sidebar](../agent-hub-pane/README.md) | Independent Zellij agent panes; shared keyboard/MCP operations | Optional loopback MCP capability pinned to one startup tab; autonomous New, human-confirmed Close, no fleet supervision |
 | [Goal](../extensions/pi-goal/README.md) | Session-bound `goal.json`, driver token/generation/revision | `GOAL.md` is a projection; source files and native sessions remain intact |
 | [Automations](../extensions/pi-automations/README.md) | Schedule files, slot admission, approval and workspace context | Runs inside Pi; no independent background scheduler |
 | [Kanban](../extensions/pi-kanban/README.md) | Append-only typed `board.events.jsonl` | Task Markdown is derived; live views and JSON export are read-only |
-| [Boost](../extensions/pi-boost/README.md) | In-session lease and model restoration | Failed restoration blocks further dispatch; no fusion engine |
+| [Boost](../extensions/pi-boost/README.md) | In-session lease and model restoration | Restore on settlement rather than interrupting work; failed restoration blocks further dispatch |
 | [Matrix](../extensions/pi-matrix/README.md) | Human-facing transport and attachment cache | Trusted-sender filtering and bounded media handling; input remains untrusted |
 | [AgentMail](../extensions/pi-agentmail/README.md) | Email ingress, mark-as-read and opt-in outbound for a provisioned root | Reuses Hub notification, `message_read` and `message_send`; each channel pins outbound to its configured correspondent; no automatic relay |
 | [File Watch](../extensions/pi-file-watch/README.md) | Explicit watcher configuration and runtime subscriptions | Validated path/symlink policy; no implicit workspace sweep |
 | [Ollama Models](../extensions/pi-ollama-models/README.md) | Only the Ollama entry in Pi's model registry | Operator-selected executable; caller command/path overrides are inert |
 | [Fleet MCP](../fleet-mcp/README.md) | MCP receipts and external-client state | Gateway authorization; backend adapts existing registrar/transport |
 
-Project agents work directly with Jim. Kanban remains Gravitas's optional human
-overview, not an execution prerequisite. Deployment, secrets, residency and
-operational scheduling defaults are operator-owned.
+Deployment, secrets, residency, schedule defaults, and live capabilities are
+operator-owned. See [AGENTS.md](../AGENTS.md) for the project’s Kanban policy.
 
 ## Dependencies and public boundaries
-
-```mermaid
-flowchart TD
-  Pi[Pi host] --> Extensions[Feature extensions]
-  Applications[Fleet applications] --> Public[Documented public adapters]
-  Public --> Infrastructure[Shared contracts and infrastructure]
-  Extensions --> Infrastructure
-  Infrastructure --> Host[Filesystem / process / transport]
-  Tests[Offline tests] -. verify .-> Extensions
-  Benchmarks[Opt-in benchmark runners] -. exercise public surfaces .-> Pi
-```
 
 - `lib/` provides shared contracts and infrastructure, not extension orchestration.
   [Its consumer inventory](../lib/README.md) explains retained single-consumer
@@ -45,12 +32,10 @@ flowchart TD
 - Shared libraries never import extension runtime or tests. Extensions do not
   import another extension's internals; explicitly public `extensions/*/lib/`
   contracts are the permitted cross-extension seam.
-- No shipping code imports benchmark implementations. Offline tests may import
-  pure benchmark helpers; live provider calls require explicit opt-in.
 - Cross-extension state access uses documented APIs, tools or session events,
   not parsing another extension's private state files.
 - Spawned helpers use a sanitized environment (`lib/child-env.ts`) that strips
-  Matrix credentials and ambient sidebar/parent capabilities by default. Only the
+  Matrix and AgentMail credentials and ambient sidebar/parent capabilities by default. Only the
   owning Subagents launcher provisions its parent reply channel; standing launches
   do not inherit it.
 - `lib/agent-profiles.ts` is the simple shared specialist-file contract.
@@ -76,44 +61,26 @@ Private registry and Maildir state retain their permission and confinement check
 
 ## Execution and completion
 
-- **Goal:** one locally owned driver; admission and replacement are revision/
-  token checked. No implicit TTL/PID takeover. Stop, edits and cancellation
-  invalidate stale verification. Completion executes the local hook in
-  `.pi/goal/settings.json`; only exit zero completes. TUI/authorized agents may
-  amend it locally; it is validation, not independent operator approval.
-  Completion-hook execution is bounded; ordinary failures leave the goal open
-  for local repair/configuration. A genuine blocker pauses rather than completes.
-  Liveness elapsed time alone does not stop productive work.
-- **Kanban:** completion uses its locked, revalidating domain operation and the
-  operator-configured gate when present. Caller-supplied gate commands remain
-  ignored. Ordinary views never compact; compaction is explicit and retains backups. Markdown snapshots/export have been removed.
+- **Goal:** one locally owned driver; revision/token checks guard replacement,
+  and edits or cancellation invalidate stale verification. No implicit TTL/PID
+  takeover. A bounded local hook must exit zero to complete. Authorized agents
+  may amend it, so its result is not independent operator approval.
+- **Kanban:** completion revalidates under the board lock and honors only the
+  operator-configured gate. Reads do not compact the log.
 - **Automations:** slot admission and approval share durable identity. Reserved,
-  admitted and uncertain deliveries block automatic duplicates. A void host
-  send is not proof of provider delivery; explicit approval remains required.
-- **Subagents:** configured exact routes fail rather than substitute; settings →
-  environment → built-in three controls admission of live/pending owned processes,
-  not just active model turns. No queue. Startup/session/model and parent replies
-  require native receipts; protocol errors are not OS-close proof. Native parent
-  references bind history/resume to the exact owning session, never a copied
-  ancestor's ownership. Uncertain old PIDs block resume, not trigger takeover.
-  Notifications, settlement and queued prompts never prove completed work.
-- **Boost:** restore on settlement rather than interrupting live work. Settings
-  and model/profile defaults are not altered by repository refactors.
-
-See Goal's [source intent](../extensions/pi-goal/src/md/README.md) and decisions 051,
-059 and 060 in the [decision log](decisions.md) for the detailed contracts.
+  admitted, and uncertain deliveries block automatic duplicates. A void host
+  send is not proof of delivery and does not replace approval where required.
+- **Subagents:** admission counts live and pending processes, not just active
+  turns; protocol errors do not prove OS exit. History and resume bind to the
+  exact owning session, not its forks. Uncertain old PIDs block resume.
+  Notifications, settlement, and queued prompts do not prove completed work.
 
 ## Validation by purpose
 
 | Check | Protects |
 | --- | --- |
 | `npm run check` | Namespace/template safety, types, lint, unused code and type coverage |
-| `tests/architecture/api-contracts.ts` | Dependency direction, extension isolation and cycles |
-| `tests/architecture/lib-layering.ts` | Production consumers, pure core and inward dependencies |
+| [API contracts](../tests/architecture/api-contracts.ts) | Dependency direction, extension isolation and cycles |
+| [Library layering](../tests/architecture/lib-layering.ts) | Production consumers, pure core and inward dependencies |
 | State, confinement, Goal, Kanban and tool-contract suites | Permissions, authority, transactions, truthful outcomes |
-| `tests/architecture/tui-render-paths.ts` | Render purity (no synchronous I/O in render closures) |
-| `tests/evals/` | Offline fixture, fake-RPC and evaluation-contract regressions |
-| [`benchmarks/`](../benchmarks/README.md) | Explicit live experiments; not CI proof or operational completion |
-
-Architecture checks enforce concrete dependency, persistence, permission and
-verification rules — not line-count or complexity quotas.
+| [Runtime boundaries](../tests/architecture/runtime-state-boundaries.ts) | Includes a guard against synchronous peer-registry reads inside Agent Hub render closures |

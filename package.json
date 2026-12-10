@@ -7,18 +7,17 @@
 	},
 	"scripts": {
 		"check:namespace": "node scripts/check-namespace.mjs",
-		"check:template-safety": "node scripts/check-template-safety.mjs",
+		"check:template-safety": "vitest run tests/template-safety.test.ts",
 		"build:fleet-mcp": "tsc -p fleet-mcp/tsconfig.build.json",
 		"start:fleet-mcp": "node dist/fleet-mcp/index.js",
 		"typecheck": "tsc --noEmit",
-		"lint": "biome lint fleet-mcp/ extensions/ lib/ tests/ scripts/ benchmarks/ agent-hub-pane/",
+		"lint": "biome lint fleet-mcp/ extensions/ lib/ tests/ scripts/ agent-hub-pane/",
 		"type-coverage": "type-coverage --strict --at-least 95",
-		"security:semgrep": "node scripts/semgrep-scan.mjs",
+		"security:semgrep": "\"${SEMGREP_BIN-semgrep}\" scan --config rules/custom --error --disable-version-check --no-rewrite-rule-ids extensions lib tests scripts",
 		"check": "npm run check:namespace && npm run check:template-safety && npm run typecheck && npm run lint && npm run knip && npm run type-coverage",
 		"test": "vitest run",
 		"test:coverage": "vitest run --coverage --testTimeout=15000",
 		"test:watch": "vitest",
-		"benchmark:goal": "python3 -B benchmarks/goal-benchmark.py",
 		"knip": "knip"
 	},
 	"repository": {

@@ -7,7 +7,6 @@ useDefault = true
 [allowlist]
 # Ignore test fixtures, sample data, and generated lockfiles that are not secrets.
 paths = [
-  '''tests/evals/fixtures/''',
   '''extensions/pi-matrix/tests/''',
   '''tests/matrix/pi-matrix-extension.test.ts''',
   '''node_modules/''',

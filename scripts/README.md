@@ -1,12 +1,12 @@
 # Scripts
 
-Repository automation and developer CLI helpers. None is loaded by Pi at runtime.
+Repository checks, setup, and operator tools.
 
 ## Checks
 
-- `check-namespace.mjs`, `check-template-safety.mjs` — `npm run check` guards. `check-package-imports.mjs` runs in the CI install/import smoke test and the Goal completion hook.
-- `semgrep-scan.mjs` — `npm run security:semgrep`, using [`../rules/`](../rules/README.md).
-- `builtins.json` — reserved Pi command names used by the namespace check.
+- `check-namespace.mjs` compares extension commands and prompt names with the reserved Pi commands in `builtins.json` (`npm run check`).
+- `check-package-imports.mjs` resolves package entrypoints and their imports without running extension code (`make check-package-imports`, CI install smoke test).
+- The template fixture test also runs in `npm run check`. `npm run security:semgrep` runs the [custom Semgrep rules](../rules/README.md) directly.
 
 ## Setup
 
@@ -20,4 +20,4 @@ Repository automation and developer CLI helpers. None is loaded by Pi at runtime
 
 ## Compatibility forwarders
 
-- `pi-agents-pane` — executable forwarder to [`../agent-hub-pane/pi-agents-pane`](../agent-hub-pane/README.md).
+- `pi-agents-pane` — keeps the old launch path working for existing Zellij layouts. Use [`agent-hub-pane/pi-agents-pane`](../agent-hub-pane/README.md) for new layouts.

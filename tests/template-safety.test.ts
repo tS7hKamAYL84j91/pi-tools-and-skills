@@ -1,28 +1,18 @@
-import { describe, expect, it } from "vitest";
-import { checkTemplateSafety, formatTemplateSafetyResult } from "./helpers/template-safety.js";
+import { readFileSync } from "node:fs";
+import { expect, it } from "vitest";
 
-describe("template safety checker", () => {
-	it("passes explicit public fixture paths", async () => {
-		const result = await checkTemplateSafety(["tests/fixtures/template-safety/public-pack/review-template.md"]);
+const rules = [
+	["secret-placeholder", /\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|password|passwd|private[_-]?key|secret)\b/gi],
+	["private-path", /(?:\.workers|\.env|~\/\.ssh|keychain|credential store)/gi],
+	["raw-session-request", /\braw\s+(?:session|transcript|conversation|prompt|tool payload)s?\b/gi],
+] as const;
 
-		expect(result.checked).toEqual(["tests/fixtures/template-safety/public-pack/review-template.md"]);
-		expect(result.findings).toEqual([]);
-		expect(formatTemplateSafetyResult(result)).toContain("PASS");
-	});
-
-	it("reports deterministic findings for unsafe synthetic fixtures", async () => {
-		const result = await checkTemplateSafety(["tests/fixtures/template-safety/unsafe-pack/unsafe-template.md"]);
-
-		expect(result.findings.map((finding) => finding.ruleId)).toEqual(expect.arrayContaining([
-			"secret-placeholder",
-			"private-path",
-			"raw-session-request",
-		]));
-		expect(result.findings).toHaveLength(4);
-		expect(formatTemplateSafetyResult(result)).toContain("FAIL");
-	});
-
-	it("refuses non-fixture paths instead of scanning the workspace", async () => {
-		await expect(checkTemplateSafety(["README.md"])).rejects.toThrow(/explicit synthetic fixture paths/);
-	});
+it.each([
+	["public-pack/review-template.md", []],
+	["unsafe-pack/unsafe-template.md", ["secret-placeholder", "private-path", "private-path", "raw-session-request"]],
+] as const)("checks the synthetic fixture %s", (fixture, expected) => {
+	const path = new URL(`./fixtures/template-safety/${fixture}`, import.meta.url);
+	const content = readFileSync(path, "utf8");
+	const findings = rules.flatMap(([id, pattern]) => Array.from(content.matchAll(pattern), () => id));
+	expect(findings).toEqual(expected);
 });
