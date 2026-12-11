@@ -1,6 +1,6 @@
 {
 	"name": "@solo-visual/pi-ollama-models",
-	"version": "1.2.0",
+	"version": "2.0.0",
 	"description": "Local Ollama model discovery for Pi",
 	"license": "MIT",
 	"repository": {

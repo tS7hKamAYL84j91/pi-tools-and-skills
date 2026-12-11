@@ -1,6 +1,6 @@
 {
 	"name": "@solo-visual/pi-agent-hub",
-	"version": "1.2.0",
+	"version": "2.0.0",
 	"description": "Agent registry, peer messaging and health for Pi",
 	"license": "MIT",
 	"repository": {

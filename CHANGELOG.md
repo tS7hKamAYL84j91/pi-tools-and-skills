@@ -8,6 +8,8 @@ structure and [Semantic Versioning](https://semver.org/spec/v2.0.0.html) apply.
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-11
+
 ### Removed
 
 - Removed `pi-abbs` and its `abbs_read`/`abbs_write` tools. For an old project registration, run `scripts/setup-pi-clean --project <dir> pi-abbs`. The external board, credentials, and notices are untouched.

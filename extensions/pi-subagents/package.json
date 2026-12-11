@@ -1,6 +1,6 @@
 {
 	"name": "@solo-visual/pi-subagents",
-	"version": "1.2.0",
+	"version": "2.0.0",
 	"type": "module",
 	"description": "Persistent local RPC subagents for Pi, independent of peer messaging",
 	"license": "MIT",

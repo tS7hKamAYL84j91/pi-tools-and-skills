@@ -1,6 +1,6 @@
 {
 	"name": "@solo-visual/pi-goal",
-	"version": "1.2.0",
+	"version": "2.0.0",
 	"description": "Owned goal execution with a local completion hook for Pi",
 	"license": "MIT",
 	"repository": {

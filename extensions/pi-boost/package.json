@@ -1,6 +1,6 @@
 {
 	"name": "@solo-visual/pi-boost",
-	"version": "1.2.0",
+	"version": "2.0.0",
 	"description": "Prompt-scoped model switching and restoration for Pi",
 	"license": "MIT",
 	"repository": {

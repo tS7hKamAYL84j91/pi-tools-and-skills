@@ -1,6 +1,6 @@
 {
 	"name": "@solo-visual/pi-matrix",
-	"version": "1.2.0",
+	"version": "2.0.0",
 	"description": "Human-facing Matrix messaging transport for Pi",
 	"license": "MIT",
 	"repository": {
