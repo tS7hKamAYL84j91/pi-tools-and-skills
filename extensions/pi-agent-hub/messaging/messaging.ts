@@ -208,7 +208,7 @@ export function createMessaging(config: MessagingConfig) {
 			promptSnippet: "Send a message to a named peer agent",
 			promptGuidelines: [
 				"Use agent_peek (no target) first to discover peers before sending.",
-				"After agent_send, wait a moment then agent_peek the same name to read the reply.",
+				"After agent_send, continue independent work or end the turn. Use message_read when Hub notifies you of a reply; agent_peek is for activity diagnostics, not replies.",
 				"Do not send to yourself.",
 			],
 			parameters: Type.Object({

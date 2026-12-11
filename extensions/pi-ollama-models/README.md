@@ -1,25 +1,8 @@
 # Pi Ollama Models Extension
 
-User-installable extension that refreshes pi's Ollama model registry from the local `ollama` CLI on `session_start` (which also runs after extension reloads).
+Registers an `ollama` provider. Pi discovers models from the Ollama CLI during native catalog refresh (including `/model`) when model networking is enabled. Discovery updates the live catalog only: startup, reload, and picker refresh do not write `models.json`. If the CLI is missing or the service is stopped, refresh keeps the last good live list for that session.
 
-For a read-only inventory, call `pi_ollama_sync_models {"dryRun":true}`. The result lists discovered IDs and a count; it does not select a model. Calling with `{}` writes the inventory, removing Ollama IDs no longer installed. Neither call starts Ollama.
-
-**Maintainers:** [index.ts](index.ts) owns discovery, merge, and registration. Run `npm test -- tests/pi-ollama-models` from the repo root; those tests cover metadata parsing and startup without requiring a live model.
-
-## Behavior
-
-- Provider: `ollama`
-- Base URL: `http://localhost:11434/v1`
-- API: `openai-completions`
-- API key placeholder: `ollama`
-- Context window: parsed from `ollama show`; conservative fallback `8192` to avoid context overflow on small local models
-- Max output tokens: `4096`
-- Reasoning/vision/Qwen compatibility: inferred from model ID and `ollama show`
-- Other providers and existing Ollama endpoint/provider settings are preserved.
-- Discovery owns model inventory: entries for uninstalled models are removed.
-  For discovered IDs, existing model fields take precedence over generated
-  defaults; compatibility fields merge with existing values taking precedence.
-  Remove a field explicitly if you want discovery to regenerate it.
+**Maintainers:** [index.ts](index.ts) owns discovery, provider registration, and explicit export. From the repo root, run `npm test -- tests/pi-ollama-models tests/shared/extension-registration.test.ts`.
 
 ## Install
 
@@ -27,30 +10,37 @@ For a read-only inventory, call `pi_ollama_sync_models {"dryRun":true}`. The res
 make setup-package PACKAGE=pi-ollama-models
 ```
 
-Then run `pi`. Normal sync status appears as `ollama: synced N`; a notification is shown only when the discovered model inventory changes or sync fails unexpectedly. A missing executable reports `ollama: not installed` and a stopped local service reports `ollama: unavailable` on the status line, without a startup warning. Open `/model` to reload `models.json` and refresh the picker.
+Start Ollama separately, then use Pi’s `/model` picker. The default endpoint is `http://localhost:11434/v1`, using `openai-completions` and a placeholder API key. If you use another Ollama server, set `OLLAMA_HOST` for the CLI and the corresponding `providers.ollama.baseUrl` (with `/v1`) in Pi’s `models.json`. The CLI and Pi use their own endpoint settings.
 
-The extension executes Ollama only through an approved absolute path. Set `PI_OLLAMA_COMMAND` to an absolute executable whose basename is exactly `ollama`, or leave it unset to try only the fixed candidates `/opt/homebrew/bin/ollama`, `/usr/local/bin/ollama`, `/usr/bin/ollama` and `~/.local/bin/ollama`. If none is executable, sync is skipped. PATH, `which`, the current directory, and project-local bare commands are never used for resolution. Model metadata (`ollama show`) is probed concurrently, so startup pays one round-trip rather than one per model.
+## Model settings
 
-## Tool
+Discovery reads the model context length and infers reasoning, vision, and Qwen compatibility from `ollama show` and the model ID. It falls back to an 8192-token context window and uses a 4096-token output limit by default.
 
-- `pi_ollama_sync_models`
-  - `dryRun:true` discovers and reports without writing.
-  - Trusted operator env overrides: `PI_OLLAMA_MODELS_PATH`, `PI_OLLAMA_COMMAND`.
-  - Deprecated `modelsPath` and `ollamaCommand` fields remain accepted as ignored compatibility input. They cannot change the output path, and caller-provided commands are never executed.
+Pi applies your provider settings and `providers.ollama.modelOverrides` on top of discovered models. For example:
+
+```json
+{
+  "providers": {
+    "ollama": {
+      "modelOverrides": {
+        "qwen3:8b": { "contextWindow": 16384 }
+      }
+    }
+  }
+}
+```
+
+Existing `providers.ollama.models` entries are left untouched. Pi treats them as static definitions, so they can mask live metadata and keep uninstalled models visible. To switch an old generated list to live discovery, move intentional per-model metadata into `modelOverrides`, then remove the generated entries from `models`. Keep any static definitions you still want (for example, for offline selection). The extension cannot tell which fields in the old list were hand-edited and does not migrate them automatically.
+
+## Explicit sync tool
+
+- `pi_ollama_sync_models {"dryRun":true}` reports the inventory without writing.
+- `pi_ollama_sync_models {}` writes a static snapshot to `models.json` in Pi’s agent directory (including `PI_CODING_AGENT_DIR`). It preserves other providers, Ollama provider settings, `modelOverrides`, and existing model fields for discovered IDs. It removes static Ollama entries for IDs absent from the discovered inventory. Use this only when you want a static snapshot; ordinary refresh does not need it.
+- `PI_OLLAMA_MODELS_PATH` is a trusted operator override for the explicit tool’s output path only. It does not change where Pi reads its model settings.
+- Deprecated `modelsPath` and `ollamaCommand` tool inputs remain accepted and ignored. Tool callers cannot redirect the write or select an executable.
 
 ## What this does NOT do
 
-- Does not install, start, stop, or configure Ollama itself.
-- Does not change non-`ollama` providers in `models.json`.
-- Does not store real credentials or send model inventory to a network service.
-- Does not change the selected model or model defaults; open `/model` to refresh.
+`PI_OLLAMA_COMMAND` must be an absolute executable path whose basename is `ollama`. Otherwise discovery tries only `/opt/homebrew/bin/ollama`, `/usr/local/bin/ollama`, `/usr/bin/ollama`, and `~/.local/bin/ollama`. It never resolves commands through PATH or the workspace. The extension does not install, start, or configure Ollama.
 
-## Security
-
-- `PI_OLLAMA_COMMAND` must be an absolute executable path with basename `ollama`; relative and bare names are rejected.
-- Without an override, only fixed standard absolute candidates are considered. PATH and workspace resolution are never used.
-- The complete read/merge/write is serialized with an advisory lock shared by
-  cooperating writers; atomic replacement uses mode `0o600`. Writers that ignore
-  the lock (including manual editors) are not serialized.
-- Parse failures throw rather than overwriting the existing config blindly.
-- No credentials are stored; the API key is the placeholder `ollama`.
+Explicit writes use an advisory lock shared by cooperating writers and atomic replacement with mode `0o600`. Manual editors do not share the lock. If JSON parsing fails, the tool leaves the file alone.

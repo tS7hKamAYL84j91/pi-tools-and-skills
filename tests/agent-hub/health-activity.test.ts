@@ -1,45 +1,61 @@
 /** Tests for agent hub health activity helpers. */
-import { describe, expect, it, vi } from "vitest";
-
-vi.mock("../../lib/session-log.js", () => ({
-	readSessionLog: vi.fn(() => []),
-}));
-
-import { readSessionLog } from "../../lib/session-log.js";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { formatSessionLog, readSessionLog } from "../../lib/session-log.js";
 import { agentSocketPath, computeActivityHash, detectApiErrors } from "../../extensions/pi-agent-hub/registry/health.js";
 
-const mockReadSessionLog = readSessionLog as ReturnType<typeof vi.fn>;
+function withSession(lines: string[], test: (file: string) => void): void {
+	const dir = mkdtempSync(join(tmpdir(), "hub-health-"));
+	try {
+		const file = join(dir, "session.jsonl");
+		writeFileSync(file, lines.join("\n"));
+		test(file);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+}
 
-describe("computeActivityHash", () => {
-	it.each([
-		["no session file", undefined, [], ""],
-		["no events", "/tmp/session.jsonl", [], ""],
-	])("returns empty string for %s", (_name, sessionFile, events, expected) => {
-		mockReadSessionLog.mockReturnValue(events);
-		expect(computeActivityHash(sessionFile)).toBe(expected);
-	});
+const entry = (message: object) => JSON.stringify({ type: "message", timestamp: "2026-01-01T00:00:00Z", message });
+const assistant = (stopReason: string, content: object[] = []) => entry({ role: "assistant", stopReason, content, errorMessage: "raw provider error body" });
+const failedTool = entry({ role: "toolResult", toolName: "bash", toolCallId: "call_1", isError: true, content: [{ type: "text", text: "file not found" }], timestamp: 1000 });
 
-	it("returns stable-looking distinct hashes for different events", () => {
-		mockReadSessionLog.mockReturnValueOnce([{ ts: 1000, event: "tool_call", tool: "bash" }]);
-		const hash1 = computeActivityHash("/tmp/a.jsonl");
-		mockReadSessionLog.mockReturnValueOnce([{ ts: 2000, event: "tool_call", tool: "read" }]);
-		const hash2 = computeActivityHash("/tmp/b.jsonl");
-		expect(hash1).toMatch(/^[a-f0-9]{64}$/);
-		expect(hash1).not.toBe(hash2);
+it("distinguishes native provider outcomes from tool errors and aborted responses", () => {
+	withSession([
+		assistant("error"),
+		assistant("aborted"),
+		failedTool,
+	], (file) => {
+		const events = readSessionLog(file, 20);
+		expect(detectApiErrors(events)).toBe(true);
+		expect(detectApiErrors(readSessionLog(file, 2))).toBe(false);
+		expect(events[2]).toMatchObject({ event: "tool_result", tool: "bash", id: "call_1", ts: 1000, isError: true });
+		expect(formatSessionLog(events)).toContain('tool_result tool=bash summary="file not found" error');
+		expect(formatSessionLog(events)).not.toContain("raw provider error body");
 	});
 });
 
-describe("detectApiErrors", () => {
-	it.each([
-		["no session file", undefined, [], false],
-		["no tool_result events", "/tmp/s.jsonl", [{ ts: 1000, event: "tool_call", tool: "bash" }], false],
-		["successful tool results", "/tmp/s.jsonl", [{ ts: 1000, event: "tool_result", tool: "bash", isError: false }], false],
-		["majority errors", "/tmp/s.jsonl", [{ ts: 1000, event: "tool_result", tool: "bash", isError: true }, { ts: 2000, event: "tool_result", tool: "bash", isError: true }, { ts: 3000, event: "tool_result", tool: "read", isError: false }], true],
-		["all errors", "/tmp/s.jsonl", [{ ts: 1000, event: "tool_result", tool: "bash", isError: true }], true],
-		["minority errors", "/tmp/s.jsonl", [{ ts: 1000, event: "tool_result", tool: "bash", isError: true }, { ts: 2000, event: "tool_result", tool: "bash", isError: false }, { ts: 3000, event: "tool_result", tool: "read", isError: false }], false],
-	])("returns %s classification", (_name, sessionFile, events, expected) => {
-		mockReadSessionLog.mockReturnValue(events);
-		expect(detectApiErrors(sessionFile)).toBe(expected);
+it("clears a provider error on a subsequent native tool-calling response", () => {
+	withSession([assistant("error"), assistant("toolUse", [
+		{ type: "toolCall", name: "bash", id: "call_1", arguments: { command: "pwd" } },
+	]), failedTool], (file) => {
+		const events = readSessionLog(file, 20);
+		expect(detectApiErrors(events)).toBe(false);
+		expect(events[1]).toMatchObject({ event: "tool_call", tool: "bash", args: '{"command":"pwd"}' });
+		expect(computeActivityHash(events)).toBe(computeActivityHash(readSessionLog(file, 20)));
+		expect(computeActivityHash(events)).not.toBe(computeActivityHash(events.slice(0, 1)));
+	});
+});
+
+it("drops a cut line and ignores entries outside the byte cap", () => {
+	const recent = entry({ role: "user", content: "still here ✓" });
+	const cutLineSuffix = assistant("error");
+	const padding = "é".repeat(140_000);
+	const fill = " ".repeat(256 * 1024 - Buffer.byteLength(`${cutLineSuffix}\n${recent}`));
+	withSession([assistant("error"), `${padding}${fill}${cutLineSuffix}`, recent], (file) => {
+		const events = readSessionLog(file, 20);
+		expect(events).toEqual([{ ts: Date.parse("2026-01-01T00:00:00Z"), event: "message", role: "user", text: "still here ✓" }]);
 	});
 });
 

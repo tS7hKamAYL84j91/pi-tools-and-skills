@@ -5,6 +5,7 @@
 import type {
 	ExtensionAPI,
 	ExtensionContext,
+	ToolExposure,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { fail, ok, type ToolResult } from "../../lib/tool-result.js";
@@ -31,9 +32,11 @@ async function _configFor(
 export function registerAutomationsScheduleListTool(
 	pi: ExtensionAPI,
 	scheduler: PiScheduler,
+	exposure: ToolExposure,
 ): void {
 	pi.registerTool({
 		name: "automations_schedule_list",
+		exposure,
 		label: "Automations Schedule List",
 		description: "List Automations scheduled automations from AUTOMATIONS_HOME.",
 		promptSnippet: "List Automations scheduled automations",
@@ -63,9 +66,10 @@ export function registerAutomationsScheduleListTool(
 	});
 }
 
-export function registerAutomationsSchedulePreviewTool(pi: ExtensionAPI): void {
+export function registerAutomationsSchedulePreviewTool(pi: ExtensionAPI, exposure: ToolExposure): void {
 	pi.registerTool({
 		name: "automations_schedule_preview",
+		exposure,
 		label: "Automations Schedule Preview",
 		description:
 			"Read-only preview of enabled Automations schedules as internal scheduler plan lines. Does not queue runs or write logs.",

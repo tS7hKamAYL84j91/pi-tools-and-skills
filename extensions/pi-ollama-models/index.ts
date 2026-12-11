@@ -1,4 +1,4 @@
-/** Auto-sync local Ollama models into pi's models.json on session start/reload. */
+/** Live Ollama catalog; only the explicit sync tool writes models.json. */
 
 import { execFile } from "node:child_process";
 import { constants } from "node:fs";
@@ -6,15 +6,16 @@ import { access, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { createProvider, type Model, openAICompletionsApi } from "@earendil-works/pi-ai/compat";
+import { type ExtensionAPI, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { withAdvisoryLock } from "../../lib/file-lock.js";
 import { writeFileAtomic } from "../../lib/file-persistence.js";
 import { ok, type ToolResult } from "../../lib/tool-result.js";
 
 const execFileAsync = promisify(execFile);
-const DEFAULT_MODELS_PATH = join(homedir(), ".pi", "agent", "models.json");
 const DEFAULT_BASE_URL = "http://localhost:11434/v1";
+const DEFAULT_COMPAT = { supportsDeveloperRole: false, supportsReasoningEffort: false };
 const DEFAULT_CONTEXT_WINDOW = 8192; // Conservative fallback to prevent context overflow on small local models
 const DEFAULT_MAX_TOKENS = 4096; // Standard max output token limit for stable completions
 const STANDARD_OLLAMA_COMMANDS: readonly string[] = [
@@ -43,16 +44,8 @@ interface PiProviderConfig {
 	[key: string]: unknown;
 }
 
-interface PiModel {
-	id: string;
-	name: string;
-	reasoning: boolean;
-	input: string[];
-	contextWindow: number;
-	maxTokens: number;
-	cost: { input: number; output: number; cacheRead: number; cacheWrite: number };
-	compat?: Record<string, unknown>;
-}
+type OllamaModel = Model<"openai-completions">;
+type PiModel = Omit<OllamaModel, "api" | "provider" | "baseUrl">;
 
 interface SyncToolParams {
 	modelsPath?: string;
@@ -79,8 +72,7 @@ export function modelFromOllamaShow(modelId: string, showOutput: string): PiMode
 	const architecture = /architecture\s+([^\n]+)/i.exec(showOutput)?.[1]?.trim().toLowerCase() ?? "";
 	const showLower = showOutput.toLowerCase();
 	const idLower = modelId.toLowerCase();
-	const compat: Record<string, unknown> = {};
-	if (architecture.startsWith("qwen")) compat.thinkingFormat = "qwen-chat-template";
+	const compat = architecture.startsWith("qwen") ? { thinkingFormat: "qwen-chat-template" as const } : undefined;
 	return {
 		id: modelId,
 		name: prettyName(modelId),
@@ -89,7 +81,7 @@ export function modelFromOllamaShow(modelId: string, showOutput: string): PiMode
 		contextWindow: contextMatch === null ? DEFAULT_CONTEXT_WINDOW : Number.parseInt(contextMatch[1] ?? `${DEFAULT_CONTEXT_WINDOW}`, 10),
 		maxTokens: DEFAULT_MAX_TOKENS,
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-		...(Object.keys(compat).length > 0 ? { compat } : {}),
+		...(compat ? { compat } : {}),
 	};
 }
 
@@ -101,7 +93,7 @@ export function mergeOllamaModelsConfig(existing: PiModelConfig, models: PiModel
 		api: "openai-completions",
 		apiKey: "ollama",
 		...currentOllama,
-		compat: { supportsDeveloperRole: false, supportsReasoningEffort: false, ...(currentOllama.compat ?? {}) },
+		compat: { ...DEFAULT_COMPAT, ...currentOllama.compat },
 		// Discovery owns inventory; existing fields are explicit configuration.
 		models: models.map(model => {
 			const override = currentOllama.models?.find(existingModel => existingModel.id === model.id);
@@ -163,17 +155,22 @@ async function resolveOllamaCommand(): Promise<string> {
 	throw new OllamaNotInstalledError(`No Ollama executable found at approved standard paths: ${STANDARD_OLLAMA_COMMANDS.join(", ")}`);
 }
 
-async function discoverOllamaModels(command: string): Promise<PiModel[]> {
+async function discoverOllamaModels(signal?: AbortSignal): Promise<PiModel[]> {
+	const command = await resolveOllamaCommand();
+	signal?.throwIfAborted();
+	const options = { signal, timeout: 10_000, maxBuffer: 1024 * 1024 };
 	let stdout: string;
 	try {
-		({ stdout } = await execFileAsync(command, ["list"], { timeout: 10_000, maxBuffer: 1024 * 1024 }));
+		({ stdout } = await execFileAsync(command, ["list"], options));
 	} catch (error) {
+		signal?.throwIfAborted();
 		throw new OllamaServiceUnavailableError(`Failed to query Ollama service via command '${command}': ${error instanceof Error ? error.message : String(error)}`);
 	}
-	// Model metadata probes are independent; run them together so startup pays
+	// Model metadata probes are independent; run them together so refresh pays
 	// one round-trip instead of one per model.
 	return Promise.all(parseOllamaList(stdout).map(async (id) => {
-		const show = await execFileAsync(command, ["show", id], { timeout: 10_000, maxBuffer: 1024 * 1024 }).catch(() => ({ stdout: "" }));
+		const show = await execFileAsync(command, ["show", id], options).catch(() => ({ stdout: "" }));
+		signal?.throwIfAborted();
 		return modelFromOllamaShow(id, show.stdout);
 	}));
 }
@@ -184,12 +181,12 @@ export function modelIdsChanged(existing: PiModelConfig, models: PiModel[]): boo
 	return previous.length !== next.length || previous.some((id, index) => id !== next[index]);
 }
 
-async function syncOllamaModels(dryRun = false): Promise<ToolResult> {
-	const modelsPath = process.env.PI_OLLAMA_MODELS_PATH ?? DEFAULT_MODELS_PATH;
-	const command = await resolveOllamaCommand();
-	const models = await discoverOllamaModels(command);
+async function syncOllamaModels(dryRun: boolean, signal?: AbortSignal): Promise<ToolResult> {
+	const modelsPath = process.env.PI_OLLAMA_MODELS_PATH ?? join(getAgentDir(), "models.json");
+	const models = await discoverOllamaModels(signal);
 	const mergeAndSave = async () => {
 		const existing = await readExistingConfig(modelsPath);
+		signal?.throwIfAborted();
 		const changed = modelIdsChanged(existing, models);
 		const config = mergeOllamaModelsConfig(existing, models);
 		if (!dryRun) {
@@ -201,34 +198,50 @@ async function syncOllamaModels(dryRun = false): Promise<ToolResult> {
 }
 
 export default function piOllamaModelsExtension(pi: ExtensionAPI): void {
-	pi.on("session_start", async (_event, ctx) => {
-		try {
-			const result = await syncOllamaModels();
-			const modelCount = (result.details.modelCount as number) ?? 0;
-			ctx.ui.setStatus("ollama", `ollama: synced ${modelCount}`);
-			if (result.details.changed === true) {
-				ctx.ui.notify(`ollama: synced ${modelCount} model(s). Open /model to refresh the picker.`, "info");
+	let catalog: OllamaModel[] = [];
+	const provider = createProvider({
+		id: "ollama",
+		name: "Ollama",
+		baseUrl: DEFAULT_BASE_URL,
+		auth: {
+			apiKey: {
+				name: "Ollama API key",
+				resolve: async ({ credential }) => ({
+					auth: { apiKey: credential?.key ?? "ollama" },
+					source: credential ? "configured API key" : "local Ollama",
+				}),
+			},
+		},
+		api: openAICompletionsApi(),
+		models: [],
+	});
+	pi.registerProvider({
+		...provider,
+		getModels: () => catalog,
+		getAllModels: () => catalog,
+		async refreshModels({ allowNetwork, signal, publish }) {
+			if (!allowNetwork || signal.aborted) return;
+			try {
+				const discovered = await discoverOllamaModels(signal);
+				const models: OllamaModel[] = discovered.map(model => ({
+					...model,
+					api: "openai-completions",
+					provider: "ollama",
+					baseUrl: DEFAULT_BASE_URL,
+					compat: { ...DEFAULT_COMPAT, ...model.compat },
+				}));
+				await publish({ update: () => { catalog = models; } });
+			} catch (error) {
+				// A missing executable or stopped server is normal; keep the last good catalog.
+				if (!(signal.aborted || error instanceof OllamaNotInstalledError || error instanceof OllamaServiceUnavailableError)) throw error;
 			}
-		} catch (error) {
-			// A missing binary or a stopped local service is a normal laptop state:
-			// report it on the status line instead of a startup warning toast.
-			if (error instanceof OllamaNotInstalledError) {
-				ctx.ui.setStatus("ollama", "ollama: not installed");
-				return;
-			}
-			if (error instanceof OllamaServiceUnavailableError) {
-				ctx.ui.setStatus("ollama", "ollama: unavailable");
-				return;
-			}
-			ctx.ui.setStatus("ollama", "ollama: skipped");
-			ctx.ui.notify(`ollama: sync skipped — ${error instanceof Error ? error.message : "unknown error"}`, "warning");
-		}
+		},
 	});
 
 	pi.registerTool({
 		name: "pi_ollama_sync_models",
 		label: "Pi Ollama Sync Models",
-		description: "Discover local Ollama models and update pi models.json; dry-run optional.",
+		description: "Export a static snapshot of local Ollama models to Pi models.json. Use dryRun to report inventory without writing.",
 		parameters: Type.Object({
 			modelsPath: Type.Optional(Type.String({
 				description: "Deprecated compatibility input. Ignored; model callers cannot select the output path.",
@@ -240,8 +253,8 @@ export default function piOllamaModelsExtension(pi: ExtensionAPI): void {
 			})),
 			dryRun: Type.Optional(Type.Boolean({ description: "Discover and report without writing models.json." })),
 		}, { additionalProperties: false }),
-		async execute(_id, params: SyncToolParams): Promise<ToolResult> {
-			return syncOllamaModels(params.dryRun === true);
+		async execute(_id, params: SyncToolParams, signal): Promise<ToolResult> {
+			return syncOllamaModels(params.dryRun === true, signal);
 		},
 	});
 }

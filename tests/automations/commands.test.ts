@@ -2,26 +2,20 @@ import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import { getKeybindings } from "@earendil-works/pi-tui";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerAutomationsCommands } from "../../extensions/pi-automations/commands.js";
+import { addSchedule, listSchedules } from "../../extensions/pi-automations/schedules.js";
 import type { PiScheduler } from "../../extensions/pi-automations/pi-scheduler.js";
 
 interface CommandDefinition {
 	handler: (args: string, ctx: ExtensionCommandContext) => Promise<void>;
 }
 
-interface CommandFixture {
-	commands: Map<string, CommandDefinition>;
-	notify: ReturnType<typeof vi.fn>;
-	custom: ReturnType<typeof vi.fn>;
-	ctx: ExtensionCommandContext;
-	scheduler: PiScheduler;
-}
-
-function makeCommandFixture(cwd: string): CommandFixture {
+function makeCommandFixture(cwd: string) {
 	const commands = new Map<string, CommandDefinition>();
 	const notify = vi.fn();
-	const custom = vi.fn(async <T>(): Promise<T | undefined> => undefined);
+	const custom = vi.fn(async (_factory: Parameters<ExtensionCommandContext["ui"]["custom"]>[0]): Promise<unknown> => undefined);
 	const api = {
 		registerCommand(name: string, definition: CommandDefinition) {
 			commands.set(name, definition);
@@ -86,6 +80,30 @@ describe("Automations slash commands", () => {
 		await fixture.commands.get("automations-workspaces")?.handler("--json", fixture.ctx);
 		expect(fixture.custom).toHaveBeenCalled();
 		expect(fixture.notify).not.toHaveBeenCalled();
+	});
+
+	it.each(["\r", "\x1b"])("keeps the schedule browser read-only (%j)", async (exitKey) => {
+		home = await makeAutomationsHome();
+		vi.stubEnv("AUTOMATIONS_HOME", home);
+		const config = { automationsHome: home };
+		await addSchedule(config, { name: "draft", room: "briefing", cron: "0 9 * * *", prompt: "Fixture" });
+		const fixture = makeCommandFixture(home);
+		fixture.custom.mockImplementationOnce(async factory => {
+			let selection: unknown;
+			const done = vi.fn((value: unknown) => { selection = value; });
+			const theme = { fg: (_color: string, text: string) => text, bold: (text: string) => text };
+			const component = await factory({ requestRender() {} } as never, theme as never, getKeybindings() as never, done);
+			expect(component.render(100).join("\n")).not.toMatch(/filter|remove/i);
+			for (const key of ["d", "r"]) component.handleInput?.(key);
+			expect(done).not.toHaveBeenCalled();
+			component.handleInput?.(exitKey);
+			return selection;
+		});
+		await fixture.commands.get("automations-schedules")?.handler("", fixture.ctx);
+		if (exitKey === "\r") expect(fixture.notify).toHaveBeenCalledWith("Automations schedule dry-run: draft", "info");
+		else expect(fixture.notify).not.toHaveBeenCalled();
+		expect((await listSchedules(config)).map(({ taskId }) => taskId)).toEqual(["draft"]);
+		expect(fixture.scheduler.reconcile).not.toHaveBeenCalled();
 	});
 
 	it("renders status, doctor, and scheduler responses", async () => {

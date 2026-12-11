@@ -5,6 +5,7 @@
 import type {
 	ExtensionAPI,
 	ExtensionContext,
+	ToolExposure,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { fail, ok, type ToolResult } from "../../lib/tool-result.js";
@@ -40,9 +41,11 @@ async function configFor(
 function registerAutomationsStatusTool(
 	pi: ExtensionAPI,
 	scheduler: PiScheduler,
+	exposure: ToolExposure,
 ): void {
 	pi.registerTool({
 		name: "automations_status",
+		exposure,
 		label: "Automations Status",
 		description:
 			"Show fast Automations operational status from the TypeScript Automations runtime state.",
@@ -65,9 +68,11 @@ function registerAutomationsStatusTool(
 function registerAutomationsDoctorTool(
 	pi: ExtensionAPI,
 	scheduler: PiScheduler,
+	exposure: ToolExposure,
 ): void {
 	pi.registerTool({
 		name: "automations_doctor",
+		exposure,
 		label: "Automations Doctor",
 		description:
 			"Run Automations TypeScript runtime diagnostics. Non-zero exit codes are returned as diagnostic details, not tool failures.",
@@ -91,14 +96,18 @@ export function registerAutomationsTools(
 	pi: ExtensionAPI,
 	scheduler: PiScheduler,
 ): void {
-	registerAutomationsStatusTool(pi, scheduler);
-	registerAutomationsDoctorTool(pi, scheduler);
-	registerAutomationsWorkspaceListTool(pi);
+	pi.on("session_start", () => {
+		// Inspect the bound profile, not settings: CLI filters and restored loadouts also apply.
+		const exposure = pi.getActiveTools().includes("tool_search") ? "deferred" : "direct";
+		registerAutomationsStatusTool(pi, scheduler, exposure);
+		registerAutomationsDoctorTool(pi, scheduler, exposure);
+		registerAutomationsWorkspaceListTool(pi, exposure);
+		registerAutomationsScheduleListTool(pi, scheduler, exposure);
+		registerAutomationsSchedulePreviewTool(pi, exposure);
+	});
 	registerAutomationsWorkspaceReadTool(pi);
 	registerAutomationsWorkspaceUpdateTool(pi);
 	registerAutomationsWorkspaceCreateTool(pi);
-	registerAutomationsScheduleListTool(pi, scheduler);
-	registerAutomationsSchedulePreviewTool(pi);
 	registerAutomationsScheduleAddTool(pi, scheduler);
 	registerAutomationsScheduleRunTool(pi);
 	registerAutomationsScheduleRemoveTool(pi, scheduler);

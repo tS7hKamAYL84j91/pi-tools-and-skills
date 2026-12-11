@@ -51,7 +51,9 @@ export async function openBoostSettingsOverlay(ctx: ExtensionContext): Promise<v
 			},
 		], 8, getSettingsListTheme(), (id, value) => {
 			if (id === "model" || id === "maxYields" || id === "leaseMinutes") {
-				saves.push(queueSaveBoostSetting(id, id === "model" ? value : Number(value)));
+				saves.push(queueSaveBoostSetting(id, id === "model" ? value : Number(value)).catch((error: unknown) => {
+					ctx.ui.notify(`Boost failed to save ${id}: ${String(error)}`, "error");
+				}));
 			}
 			tui.requestRender();
 		}, () => done(undefined));

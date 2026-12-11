@@ -26,7 +26,9 @@ import { readSessionLog } from "../../lib/session-log.js";
 import { assessHealth, formatHealthTable, summarizeHealth } from "../../extensions/pi-agent-hub/registry/health.js";
 
 const mockIsPidAlive = isPidAlive as ReturnType<typeof vi.fn>;
-const mockReadSessionLog = readSessionLog as ReturnType<typeof vi.fn>;
+const mockReadSessionLog = vi.mocked(readSessionLog);
+
+beforeEach(() => mockReadSessionLog.mockReset().mockReturnValue([]));
 
 // ── Fixtures ────────────────────────────────────────────────────
 
@@ -141,13 +143,12 @@ describe("assessHealth — waiting", () => {
 // ── assessHealth: api_error ─────────────────────────────────────
 
 describe("assessHealth — api_error", () => {
-	it("returns api_error when recent activity has errors", () => {
+	it.each(["running", "waiting"] as const)("returns api_error for a failed provider response while %s", (status) => {
 		mockIsPidAlive.mockReturnValue(true);
 		mockReadSessionLog.mockReturnValue([
-			{ ts: 1000, event: "tool_result", tool: "bash", isError: true },
-			{ ts: 2000, event: "tool_result", tool: "bash", isError: true },
+			{ ts: 1000, event: "provider_error", providerOutcome: "error" },
 		]);
-		const record = makeAgentRecord({ status: "running" });
+		const record = makeAgentRecord({ status });
 		const h = assessHealth(record, makeStallTracker());
 		expect(h.status).toBe("api_error");
 	});
@@ -170,6 +171,7 @@ describe("assessHealth — stall detection", () => {
 		const h = assessHealth(record, tracker);
 		expect(h.status).toBe("active");
 		expect(h.stallCycles).toBe(0);
+		expect(mockReadSessionLog).toHaveBeenCalledExactlyOnceWith(record.sessionFile, 20);
 	});
 
 	it("increments stall count on unchanged activity", () => {
@@ -267,18 +269,18 @@ describe("assessHealth — status priority", () => {
 	it("blocked takes priority over api_error", () => {
 		mockIsPidAlive.mockReturnValue(true);
 		mockReadSessionLog.mockReturnValue([
-			{ ts: 1, event: "tool_result", tool: "x", isError: true },
+			{ ts: 1, event: "provider_error", providerOutcome: "error" },
 		]);
 		const record = makeAgentRecord({ status: "blocked" });
 		const h = assessHealth(record, makeStallTracker());
 		expect(h.status).toBe("blocked");
+		expect(mockReadSessionLog).not.toHaveBeenCalled();
 	});
 
 	it("api_error takes priority over stall detection", () => {
 		mockIsPidAlive.mockReturnValue(true);
 		mockReadSessionLog.mockReturnValue([
-			{ ts: 1, event: "tool_result", tool: "x", isError: true },
-			{ ts: 2, event: "tool_result", tool: "y", isError: true },
+			{ ts: 1, event: "provider_error", providerOutcome: "error" },
 		]);
 		const record = makeAgentRecord({ status: "running" });
 		const tracker = makeStallTracker();

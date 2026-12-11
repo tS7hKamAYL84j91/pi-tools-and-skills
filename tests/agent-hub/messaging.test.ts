@@ -82,6 +82,7 @@ beforeEach(async () => {
 	broadcastTransport.send.mockResolvedValue(ACCEPTED);
 
 	api = makeMockExtensionApi();
+	vi.spyOn(api, "registerTool");
 	mockRegistry = makeRegistry(SELF, [SELF, PEER_A, PEER_B, PEER_C]);
 
 	// Register the send transport as the "agent" channel so message_read can find it
@@ -107,6 +108,15 @@ function executeTool(name: string, params: Record<string, unknown>) {
 // ── agent_send ──────────────────────────────────────────────────
 
 describe("agent_send", () => {
+	it("routes reply guidance to inbox notifications, not activity polling", () => {
+		expect(api.registerTool).toHaveBeenCalledWith(expect.objectContaining({
+			name: "agent_send",
+			promptGuidelines: expect.arrayContaining([
+				expect.stringMatching(/After agent_send, continue independent work or end the turn.*message_read when Hub notifies/),
+			]),
+		}));
+	});
+
 	it("does not register agent_send_durable", () => {
 		expect(api.registeredTools.has("agent_send_durable")).toBe(false);
 	});

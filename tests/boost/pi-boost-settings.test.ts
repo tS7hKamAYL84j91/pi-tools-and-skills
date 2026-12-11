@@ -6,7 +6,7 @@ import { initTheme, ModelSelectorComponent, type ExtensionContext } from "@earen
 import type { Component, Focusable, TUI } from "@earendil-works/pi-tui";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openBoostSettingsOverlay } from "../../extensions/pi-boost/boost-settings-overlay.js";
-import { resolveBoostModel, resolveLeaseMinutes } from "../../extensions/pi-boost/boost-settings.js";
+import { queueSaveBoostSetting, resolveBoostModel, resolveLeaseMinutes } from "../../extensions/pi-boost/boost-settings.js";
 import { createBoostModelPicker } from "../../extensions/pi-boost/model-picker.js";
 
 type Model = NonNullable<ExtensionContext["model"]>;
@@ -19,8 +19,10 @@ let settingsPath: string;
 beforeEach(async () => {
 	home = await mkdtemp(join(tmpdir(), "boost-settings-"));
 	vi.stubEnv("HOME", home);
-	settingsPath = join(home, ".pi", "agent", "settings.json");
-	await mkdir(join(home, ".pi", "agent"), { recursive: true });
+	const agentDir = join(home, "isolated-profile");
+	vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
+	settingsPath = join(agentDir, "settings.json");
+	await mkdir(agentDir);
 	await writeFile(settingsPath, JSON.stringify({ defaultModel: "unchanged", boost: { maxYields: 2 } }), { mode: 0o600 });
 	initTheme("dark", false);
 });
@@ -45,6 +47,21 @@ function context() {
 function type(component: Component, text: string) {
 	for (const char of text) component.handleInput?.(char);
 }
+
+describe("Boost settings persistence", () => {
+	it.each(["{bad", "null", "[]", '{"boost":[]}'])("preserves invalid settings byte-for-byte (%s)", async raw => {
+		await writeFile(settingsPath, raw);
+		await expect(queueSaveBoostSetting("model", "")).rejects.toThrow();
+		expect(await readFile(settingsPath, "utf8")).toBe(raw);
+	});
+
+	it("creates missing settings only in the selected Pi profile", async () => {
+		await rm(settingsPath);
+		await queueSaveBoostSetting("maxYields", 2);
+		expect(JSON.parse(await readFile(settingsPath, "utf8"))).toEqual({ boost: { maxYields: 2 } });
+		await expect(readFile(join(home, ".pi", "agent", "settings.json"))).rejects.toMatchObject({ code: "ENOENT" });
+	});
+});
 
 describe("Boost lease duration settings", () => {
 	it.each([undefined, null, 0, -1, 61, 1.5, "30", true])("defaults invalid duration %j to 10 minutes", async (leaseMinutes) => {

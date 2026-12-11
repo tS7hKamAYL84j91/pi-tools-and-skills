@@ -5,6 +5,7 @@
 import type {
 	ExtensionAPI,
 	ExtensionContext,
+	ToolExposure,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { fail, ok, type ToolResult } from "../../lib/tool-result.js";
@@ -25,9 +26,10 @@ async function _configFor(
 	return resolveAutomationsConfigForCwd(ctx.cwd, cwd);
 }
 
-export function registerAutomationsWorkspaceListTool(pi: ExtensionAPI): void {
+export function registerAutomationsWorkspaceListTool(pi: ExtensionAPI, exposure: ToolExposure): void {
 	pi.registerTool({
 		name: "automations_workspace_list",
+		exposure,
 		label: "Automations Workspace List",
 		description: "List Automations workspaces under AUTOMATIONS_HOME without modifying them.",
 		promptSnippet: "List Automations workspaces",

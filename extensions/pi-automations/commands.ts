@@ -8,20 +8,9 @@ import { resolveAutomationsConfig } from "./config.js";
 import { commandSummary, widgetLines } from "./format.js";
 import { renderSchedulerSnapshot } from "./format.js";
 import type { PiScheduler } from "./pi-scheduler.js";
-import { formatScheduleList, listSchedules, removeSchedule, renderInternalSchedulePlan, runSchedule } from "./schedules.js";
+import { formatScheduleList, listSchedules, renderInternalSchedulePlan, runSchedule } from "./schedules.js";
 import { automationsDoctor, automationsStatus } from "./status.js";
 import { formatWorkspaceList, listWorkspaces } from "./workspaces.js";
-
-interface MutableSelectListInternals {
-	filteredItems: SelectItem[];
-	selectedIndex: number;
-}
-
-function selectedItem(selectList: SelectList): SelectItem | undefined {
-	// SAFETY: SelectList does not expose its selection; these fields are read-only at this boundary and match the runtime shape.
-	const internals = selectList as unknown as MutableSelectListInternals;
-	return internals.filteredItems[internals.selectedIndex];
-}
 
 function automationsSelectListTheme(theme: Theme): ConstructorParameters<typeof SelectList>[2] {
 	return {
@@ -86,7 +75,7 @@ async function showWorkspaceBrowser(ctx: ExtensionCommandContext): Promise<void>
 				const border = () => new DynamicBorder((s: string) => theme.fg("accent", s));
 				container.addChild(border());
 				container.addChild(new Text(theme.fg("accent", theme.bold(" Automations Workspaces")) + theme.fg("dim", ` - ${workspaces.length} workspace${workspaces.length === 1 ? "" : "s"}`), 1, 0));
-				container.addChild(new Text(theme.fg("dim", " type to filter · ↑/↓ navigate · enter inspect · esc close"), 1, 0));
+				container.addChild(new Text(theme.fg("dim", " ↑/↓ navigate · enter inspect · esc close"), 1, 0));
 				container.addChild(selectList);
 				container.addChild(border());
 				return container.render(width);
@@ -110,17 +99,17 @@ async function showScheduleBrowser(ctx: ExtensionCommandContext, scheduler: PiSc
 				label: `${schedule.enabled ? "on " : "off"} ${schedule.taskId}`,
 				description: `${schedule.cronExpr} · ${schedule.workspaceId} · ${schedule.taskName}`,
 			}));
-	const action = await ctx.ui.custom<{ taskId: string; action: "run" | "remove" } | null>((tui, theme, _kb, done) => {
+	const taskId = await ctx.ui.custom<string | undefined>((tui, theme, _kb, done) => {
 		const selectList = new SelectList(items, Math.min(Math.max(items.length, 1), 12), automationsSelectListTheme(theme));
-		selectList.onCancel = () => done(null);
-		selectList.onSelect = (item) => item.value ? done({ taskId: item.value, action: "run" }) : done(null);
+		selectList.onCancel = () => done(undefined);
+		selectList.onSelect = (item) => done(item.value || undefined);
 		return {
 			render: (width: number) => {
 				const container = new Container();
 				const border = () => new DynamicBorder((s: string) => theme.fg("accent", s));
 				container.addChild(border());
 				container.addChild(new Text(theme.fg("accent", theme.bold(" Automations Schedules")) + theme.fg("dim", ` - ${schedules.length} schedule${schedules.length === 1 ? "" : "s"}`), 1, 0));
-				container.addChild(new Text(theme.fg("dim", " type to filter · ↑/↓ navigate · enter/r dry-run · d remove · esc cancel"), 1, 0));
+				container.addChild(new Text(theme.fg("dim", " ↑/↓ navigate · enter dry-run · esc cancel"), 1, 0));
 				container.addChild(selectList);
 				container.addChild(new Text(theme.fg("dim", renderSchedulerSnapshot(scheduler.snapshot()).replace(/\n/g, " · ")), 1, 0));
 				container.addChild(border());
@@ -128,25 +117,14 @@ async function showScheduleBrowser(ctx: ExtensionCommandContext, scheduler: PiSc
 			},
 			invalidate: () => selectList.invalidate(),
 			handleInput: (data: string) => {
-				if (data === "r" || data === "d") {
-					const item = selectedItem(selectList);
-					if (item?.value) done({ taskId: item.value, action: data === "r" ? "run" : "remove" });
-					return;
-				}
 				selectList.handleInput(data);
 				tui.requestRender();
 			},
 		};
 	}, { overlay: true, overlayOptions: { width: "80%", minWidth: 60, maxHeight: "80%", anchor: "center", margin: 2 } });
-	if (!action) return;
-	if (action.action === "remove") {
-		const message = await removeSchedule(config, action.taskId);
-		await scheduler.reconcile(config);
-		ctx.ui.notify(message, "info");
-		return;
-	}
-	const result = await runSchedule(config, action.taskId, true);
-	await showText(ctx, `Automations schedule dry-run: ${action.taskId}`, commandSummary("automations-schedule run", result), result.code === 0 ? "info" : "warning");
+	if (!taskId) return;
+	const result = await runSchedule(config, taskId, true);
+	await showText(ctx, `Automations schedule dry-run: ${taskId}`, commandSummary("automations-schedule run", result), result.code === 0 ? "info" : "warning");
 }
 
 function doctorLevel(code: number): "info" | "warning" | "error" {

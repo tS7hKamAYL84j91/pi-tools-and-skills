@@ -9,7 +9,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { AgentRecord } from "../../../lib/agent-registry.js";
 import { REGISTRY_DIR, isPidAlive } from "../../../lib/agent-registry.js";
-import { readSessionLog } from "../../../lib/session-log.js";
+import { readSessionLog, type SessionEvent } from "../../../lib/session-log.js";
 import type { Registry } from "../types.js";
 import type { AgentListModeStore } from "../ui/list-mode.js";
 import { agentBaseName } from "../../../lib/agent-names.js";
@@ -31,7 +31,7 @@ export type AgentHealthStatus =
 	| "stalled"     // PID alive, heartbeat stale, activity unchanged ≥ threshold
 	| "sleeping"    // PID alive, heartbeat fresh, activity unchanged (system sleep or thinking)
 	| "terminated"  // PID dead
-	| "api_error"   // recent activity shows repeated errors
+	| "api_error"   // latest definitive provider response failed
 	| "blocked"     // agent self-reported blocked
 	| "waiting"     // agent idle between tasks
 	| "unknown";    // insufficient data
@@ -69,8 +69,7 @@ interface AgentHealthSummary {
 
 const DEFAULT_STALL_THRESHOLD = 3;
 const HEARTBEAT_STALE_MS = 60_000;
-const ACTIVITY_WINDOW = 20;     // session events to hash
-const ERROR_WINDOW = 5;         // recent events to check for errors
+const ACTIVITY_WINDOW = 20;     // recent session entries to assess
 
 // ── Stall tracking (in-memory, per assessor lifetime) ───────────
 
@@ -81,29 +80,18 @@ interface StallState {
 
 // ── Pure helpers (exported for tests) ───────────────────────────
 
-/**
- * Hash recent session activity for change detection.
- * Returns "" if no session file or no events.
- */
-export function computeActivityHash(sessionFile: string | undefined): string {
-	if (!sessionFile) return "";
-	const events = readSessionLog(sessionFile, ACTIVITY_WINDOW);
-	if (events.length === 0) return "";
-	return createHash("sha256").update(JSON.stringify(events)).digest("hex");
+/** Hash the same recent activity used to assess provider health. */
+export function computeActivityHash(events: readonly SessionEvent[]): string {
+	return events.length === 0 ? "" : createHash("sha256").update(JSON.stringify(events)).digest("hex");
 }
 
-/**
- * Check if recent activity shows repeated errors (e.g. API failures).
- * Returns true if a majority of recent tool_result events are errors.
- */
-export function detectApiErrors(sessionFile: string | undefined): boolean {
-	if (!sessionFile) return false;
-	const events = readSessionLog(sessionFile, ERROR_WINDOW);
-	const toolResults = events.filter((e: Record<string, unknown>) => e.event === "tool_result");
-	if (toolResults.length === 0) return false;
-	const errors = toolResults.filter((e: Record<string, unknown>) => e.isError === true);
-	// Majority of recent tool results are errors
-	return errors.length > 0 && errors.length >= Math.ceil(toolResults.length / 2);
+/** A completed provider response supersedes an earlier failure; tool results do not. */
+export function detectApiErrors(events: readonly SessionEvent[]): boolean {
+	for (let i = events.length - 1; i >= 0; i--) {
+		const outcome = events[i]?.providerOutcome;
+		if (outcome !== undefined) return outcome === "error";
+	}
+	return false;
 }
 
 /**
@@ -173,22 +161,22 @@ export function assessHealth(
 		return health;
 	}
 
-	// ── Self-reported waiting (idle between tasks) ─────────────
-	if (record.status === "waiting") {
-		health.status = "waiting";
-		// Reset stall counter when agent is idle
+	const events = record.sessionFile ? readSessionLog(record.sessionFile, ACTIVITY_WINDOW) : [];
+	if (detectApiErrors(events)) {
+		health.status = "api_error";
 		stallTracker.delete(record.id);
 		return health;
 	}
 
-	// ── API error detection ────────────────────────────────────
-	if (detectApiErrors(record.sessionFile)) {
-		health.status = "api_error";
+	// A failed provider turn can leave the agent idle; check the outcome first.
+	if (record.status === "waiting") {
+		health.status = "waiting";
+		stallTracker.delete(record.id);
 		return health;
 	}
 
 	// ── Activity hash stall detection (sleep-aware) ────────────
-	const hash = computeActivityHash(record.sessionFile);
+	const hash = computeActivityHash(events);
 	const prev = stallTracker.get(record.id);
 
 	if (prev && hash === prev.lastHash && hash !== "") {
@@ -301,7 +289,7 @@ export function setupHealth(
 		promptSnippet: "Check agent health with structured status assessment",
 		promptGuidelines: [
 			"Call agent_status periodically for stall detection to work — each call updates the stall cycle counter.",
-			"Status meanings: active (working), stalled (PID alive but stuck), sleeping (PID alive, heartbeat fresh, no activity — likely system sleep), terminated (PID dead), api_error (recent errors), blocked (self-reported), waiting (idle).",
+			"Status meanings: active (working), stalled (PID alive but stuck), sleeping (PID alive, heartbeat fresh, no activity — likely system sleep), terminated (PID dead), api_error (latest definitive provider response failed, not a tool failure), blocked (self-reported), waiting (idle).",
 			"Use agent_send to poke stalled or blocked agents. Prefix message with 'URGENT:' if it is a blocker.",
 		],
 		parameters: Type.Object({

@@ -7,6 +7,7 @@
  */
 
 import { existsSync, readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { withAdvisoryLock } from "./file-lock.js";
@@ -55,6 +56,32 @@ export function readPiSettingsKey(
 	}
 }
 
+function settingsObject(value: unknown, label: string): Record<string, unknown> {
+	if (typeof value !== "object" || value === null || Array.isArray(value)) {
+		throw new Error(`Expected an object in ${label}`);
+	}
+	return value as Record<string, unknown>;
+}
+
+async function readSettings(path: string): Promise<Record<string, unknown>> {
+	try {
+		return settingsObject(JSON.parse(await readFile(path, "utf8")), path);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+		if (error instanceof SyntaxError) throw new Error(`Invalid JSON in ${path}`);
+		throw error;
+	}
+}
+
+function namespaceBlock(settings: Record<string, unknown>, namespace: string): Record<string, unknown> {
+	return settings[namespace] === undefined ? {} : settingsObject(settings[namespace], `settings.${namespace}`);
+}
+
+/** Strict read: an absent block has defaults; broken settings must not silently select another model. */
+export async function readPiSettingsBlock(namespace: string, path: string): Promise<Record<string, unknown>> {
+	return namespaceBlock(await readSettings(path), namespace);
+}
+
 /**
  * Update a namespace block in a pi settings JSON file safely under an advisory lock.
  * Creates parent directory / file if absent, merges mutations safely, and writes atomically with 0o600 mode.
@@ -65,21 +92,8 @@ export async function savePiSettingsBlock(
 	path: string = PI_SETTINGS_PATH,
 ): Promise<void> {
 	await withAdvisoryLock(path, async () => {
-		let existing: Record<string, unknown> = {};
-		try {
-			if (existsSync(path)) {
-				const parsed: unknown = JSON.parse(readFileSync(path, "utf-8"));
-				if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-					existing = parsed as Record<string, unknown>;
-				}
-			}
-		} catch {
-			// Start with fresh settings on malformed file
-		}
-		const block =
-			existing[namespace] && typeof existing[namespace] === "object" && !Array.isArray(existing[namespace])
-				? (existing[namespace] as Record<string, unknown>)
-				: {};
+		const existing = await readSettings(path);
+		const block = namespaceBlock(existing, namespace);
 		mutateBlock(block);
 		existing[namespace] = block;
 		await writeFileAtomic(

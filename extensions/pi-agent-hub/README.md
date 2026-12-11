@@ -37,7 +37,16 @@ for peer dispatch.
 A Maildir receipt means the message was accepted, not that the peer read it
 or did the work. Check the returned result for an error or a partial broadcast
 before retrying. Message type and correlation fields are descriptive, not
-execution or approval signals.
+execution or approval signals. After sending, continue independent work or end
+the turn; do not poll for a reply. When Hub notifies you of new mail, use
+`message_read`. `agent_peek` is for activity diagnostics, not replies.
+
+`agent_status` uses one tail of at most 256 KiB and 20 recent JSONL entries per
+eligible native peer. It reports `api_error` if the latest definitive assistant
+response in that tail failed, even if the peer is now idle. Tool failures remain
+tool results in `agent_peek`; they are not provider failures. A later successful
+assistant response clears the error; an abort does not. Older or oversized
+entries may fall outside the tail.
 
 ### Commands
 

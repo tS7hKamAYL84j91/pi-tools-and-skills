@@ -5,7 +5,7 @@
  * This module reads and formats those logs without any transport dependency.
  */
 
-import { existsSync, readFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 
 import { redactSecrets, redactedJsonPreview } from "./secret-redaction.js";
 
@@ -15,53 +15,84 @@ import { redactSecrets, redactedJsonPreview } from "./secret-redaction.js";
 export interface SessionEvent {
 	ts: number;
 	event: string;
+	providerOutcome?: "ok" | "error";
 	[key: string]: unknown;
 }
 
 // ── Readers ─────────────────────────────────────────────────────
 
-/** Read the tail of a session JSONL file and extract events in compact format. */
+const MAX_TAIL_BYTES = 256 * 1024;
+
+function readTail(sessionFile: string): string {
+	const fd = openSync(sessionFile, constants.O_RDONLY | constants.O_NONBLOCK);
+	try {
+		const stat = fstatSync(fd);
+		if (!stat.isFile() || stat.size === 0) return "";
+		const length = Math.min(stat.size, MAX_TAIL_BYTES);
+		const offset = stat.size - length;
+		const buffer = Buffer.alloc(length);
+		const bytes = readSync(fd, buffer, 0, length, offset);
+		// shortcut: skip the leading fragment at the byte cap, even if that leaves fewer entries; do not scan older bytes to fill the window.
+		const start = offset > 0 ? buffer.subarray(0, bytes).indexOf(0x0a) + 1 : 0;
+		return offset > 0 && start === 0 ? "" : buffer.toString("utf8", start, bytes);
+	} finally {
+		closeSync(fd);
+	}
+}
+
+function toolSummary(content: unknown): string {
+	if (!Array.isArray(content)) return "";
+	return redactSecrets(content.map((block) => block?.type === "text" ? block.text ?? "" : `[${block?.type ?? "?"}]`).join(" ")).slice(0, 100);
+}
+
+/** Extract compact events from the last count JSONL entries within the byte cap. */
 export function readSessionLog(sessionFile: string, count: number): SessionEvent[] {
 	const events: SessionEvent[] = [];
 	try {
-		if (!existsSync(sessionFile)) return events;
-		const content = readFileSync(sessionFile, "utf-8");
-		const lines = content.split("\n").filter((l) => l.trim());
+		if (!Number.isFinite(count) || count < 1) return events;
+		const lines = readTail(sessionFile).split("\n").filter((l) => l.trim());
 		const recent = lines.slice(-count);
 		for (const line of recent) {
 			try {
 				const entry = JSON.parse(line);
-				// Pi session format: {type: "message", message: {role, content}}
-				// Claude Code format: {message: {role, content}} (no type field or type="user")
-				const hasMessage = entry.message && typeof entry.message === "object" && "role" in entry.message;
-				if (hasMessage) {
-					const msg = entry.message as { role?: string; content?: unknown[]; timestamp?: number };
-					const ts = msg.timestamp ?? entry.ts ?? Date.now();
-					const role = msg.role ?? "?";
-					if (Array.isArray(msg.content)) {
+				// Native entries have type "message"; retain legacy message-block previews.
+				const msg = entry.message;
+				const time = Date.parse(entry.timestamp);
+				const ts = [msg?.timestamp, entry.timestamp, entry.ts, time].find(Number.isFinite) ?? 0;
+				if (typeof msg?.role === "string") {
+					const role = msg.role;
+					const native = entry.type === "message";
+					if (native && role === "toolResult") {
+						events.push({ ts, event: "tool_result", tool: msg.toolName, id: msg.toolCallId, isError: msg.isError === true, summary: toolSummary(msg.content) });
+						continue;
+					}
+					const stopReason = native && role === "assistant" ? msg.stopReason : undefined;
+					if (stopReason === "error") {
+						events.push({ ts, event: "provider_error", providerOutcome: "error" });
+						continue;
+					}
+					const first = events.length;
+					if (role !== "system" && Array.isArray(msg.content)) {
 						for (const block of msg.content) {
-							if (!block || typeof block !== "object") continue;
-							const b = block as { type?: string; name?: string; text?: string; input?: unknown; content?: unknown[]; isError?: boolean; id?: string; tool_use_id?: string };
-							if (b.type === "text" && b.text) {
-								events.push({ ts, event: "message", role, text: redactSecrets(b.text).slice(0, 100) });
-							} else if (b.type === "toolCall" || b.type === "tool_use") {
-								const argsPreview = b.input ? redactedJsonPreview(b.input, 100) : "";
-								events.push({ ts, event: "tool_call", tool: b.name, args: argsPreview, id: b.id });
-							} else if (b.type === "toolResult" || b.type === "tool_result") {
-								const inner = b.content as Array<{ type: string; text?: string }> | undefined;
-								const summary = inner
-									? redactSecrets(inner.map((c) => c.type === "text" ? c.text ?? "" : `[${c.type}]`).join(" ")).slice(0, 100)
-									: "";
-								events.push({ ts, event: "tool_result", tool: b.name, summary, isError: b.isError, id: b.id });
+							if (block?.type === "text" && typeof block.text === "string" && block.text) {
+								events.push({ ts, event: "message", role, text: redactSecrets(block.text).slice(0, 100) });
+							} else if (block?.type === "toolCall" || block?.type === "tool_use") {
+								const args = block.arguments ?? block.input;
+								events.push({ ts, event: "tool_call", tool: block.name, args: args ? redactedJsonPreview(args, 100) : "", id: block.id });
+							} else if (block?.type === "toolResult" || block?.type === "tool_result") {
+								events.push({ ts, event: "tool_result", tool: block.name, summary: toolSummary(block.content), isError: block.isError, id: block.id });
 							}
 						}
-					} else {
-						events.push({ ts, event: "message", role });
+					} else if (role === "user" && typeof msg.content === "string") {
+						events.push({ ts, event: "message", role, text: redactSecrets(msg.content).slice(0, 100) });
 					}
+					if (events.length === first) events.push({ ts, event: "message", role });
+					const last = events.at(-1);
+					if (last && (stopReason === "stop" || stopReason === "length" || stopReason === "toolUse")) last.providerOutcome = "ok";
 				} else if (entry.type === "session") {
-					events.push({ ts: entry.timestamp ?? Date.now(), event: "session_start", id: entry.id, cwd: entry.cwd });
+					events.push({ ts, event: "session_start", id: entry.id, cwd: entry.cwd });
 				} else if (entry.type === "model_change") {
-					events.push({ ts: entry.timestamp ?? Date.now(), event: "model_change", model: entry.model });
+					events.push({ ts, event: "model_change", model: entry.modelId ?? entry.model });
 				}
 			} catch { /* skip malformed lines */ }
 		}

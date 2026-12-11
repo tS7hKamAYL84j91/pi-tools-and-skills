@@ -28,6 +28,7 @@ interface NamedRegistration {
 }
 
 interface CapturedRegistrations {
+	providers: Set<string>;
 	tools: Set<string>;
 	toolParameters: Map<string, ToolParameters>;
 	commands: Set<string>;
@@ -37,6 +38,7 @@ interface CapturedRegistrations {
 }
 
 interface FakeExtensionApi {
+	registerProvider: (provider: string | { id: string }) => void;
 	events: ExtensionAPI["events"];
 	registerTool: (definition: NamedRegistration) => void;
 	registerCommand: (name: string, definition: unknown) => void;
@@ -53,6 +55,7 @@ function createFakeApi(): {
 	registrations: CapturedRegistrations;
 } {
 	const registrations: CapturedRegistrations = {
+		providers: new Set<string>(),
 		tools: new Set<string>(),
 		toolParameters: new Map<string, ToolParameters>(),
 		commands: new Set<string>(),
@@ -61,6 +64,9 @@ function createFakeApi(): {
 		events: new Set<string>(),
 	};
 	const api: FakeExtensionApi = {
+		registerProvider(provider) {
+			registrations.providers.add(typeof provider === "string" ? provider : provider.id);
+		},
 		events: createEventBus(),
 		registerTool(definition) {
 			registrations.tools.add(definition.name);
@@ -199,7 +205,7 @@ describe("extension registration smoke tests", () => {
 		]);
 	});
 
-	it("pi-automations registers its tools, commands, and lifecycle hooks", () => {
+	it("pi-automations registers its always-direct tools, commands, and lifecycle hooks", () => {
 		const { api, registrations } = createFakeApi();
 
 		automationsExtension(api);
@@ -209,16 +215,11 @@ describe("extension registration smoke tests", () => {
 			"automations_approval_defer",
 			"automations_approval_inbox_list",
 			"automations_approval_reject",
-			"automations_doctor",
 			"automations_governance_resolve",
 			"automations_schedule_add",
-			"automations_schedule_list",
-			"automations_schedule_preview",
 			"automations_schedule_remove",
 			"automations_schedule_run",
-			"automations_status",
 			"automations_workspace_create",
-			"automations_workspace_list",
 			"automations_workspace_read",
 			"automations_workspace_update",
 		]);
@@ -320,13 +321,14 @@ describe("extension registration smoke tests", () => {
 		]);
 	});
 
-	it("pi-ollama-models registers its tool and session_start hook", () => {
+	it("pi-ollama-models registers its native provider and explicit sync tool", () => {
 		const { api, registrations } = createFakeApi();
 
 		ollamaModelsExtension(api);
 
+		expectRegistered(registrations.providers, ["ollama"]);
 		expectRegistered(registrations.tools, ["pi_ollama_sync_models"]);
 		expectRegistered(registrations.commands, []);
-		expectRegistered(registrations.events, ["session_start"]);
+		expectRegistered(registrations.events, []);
 	});
 });

@@ -32,7 +32,9 @@ when it is `plan` or `challenge`:
 ## Optional thinking override
 
 Set `"thinkingLevel": "high"` inside the `boost` block in
-`~/.pi/agent/settings.json`. Accepted values: `off`, `minimal`, `low`, `medium`,
+the active Pi agent directory’s `settings.json` (normally `~/.pi/agent`; honors
+`PI_CODING_AGENT_DIR`). Boost refuses to rewrite unreadable or malformed settings.
+Accepted values: `off`, `minimal`, `low`, `medium`,
 `high`, `xhigh`, `max`. Omit it to keep Pi's normal model-switch behavior; invalid
 values are ignored. Boost applies the override after switching models and does
 not send the prompt if the selected model cannot use that level.

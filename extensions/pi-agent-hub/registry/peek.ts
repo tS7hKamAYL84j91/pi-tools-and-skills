@@ -31,7 +31,7 @@ export function setupPeek(
 		description:
 			"List agents discovered in the shared registry, or read the activity log of a specific agent. " +
 			"With no target: returns all registered agents and their status. " +
-			"With a target (agent name): reads the agent's activity log.",
+			"With a target: reads the agent's recent session activity, not inbox replies.",
 		promptSnippet: "Discover agents or read a specific agent's activity log",
 		parameters: Type.Object({
 			target: Type.Optional(
@@ -41,7 +41,7 @@ export function setupPeek(
 			),
 			lines: Type.Optional(
 				Type.Number({
-					description: "Number of events to read (default 50)",
+					description: "Number of recent JSONL entries to inspect within the 256 KiB tail (default 50)",
 					default: 50,
 				}),
 			),

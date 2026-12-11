@@ -116,6 +116,7 @@ let home: string;
 beforeEach(() => {
 	home = mkdtempSync(join(tmpdir(), "pi-boost-test-"));
 	vi.stubEnv("HOME", home);
+	vi.stubEnv("PI_CODING_AGENT_DIR", join(home, ".pi", "agent"));
 });
 afterEach(() => {
 	vi.unstubAllEnvs();

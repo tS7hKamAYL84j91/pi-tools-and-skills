@@ -85,9 +85,11 @@ describe("pi ollama models extension helpers", () => {
 
 	it("preserves configured model fields and merges compatibility defaults", () => {
 		const discovered = modelFromOllamaShow("qwen3:8b", "architecture qwen3\ncontext length 40960");
-		const override = { ...discovered, name: "My model", contextWindow: 16384, maxTokens: 2048, compat: { supportsTools: false } };
-		const config = mergeOllamaModelsConfig({ providers: { ollama: { baseUrl: "custom", models: [override] } } }, [discovered]);
-		expect(config.providers?.ollama?.models?.[0]).toMatchObject({ name: "My model", contextWindow: 16384, maxTokens: 2048, compat: { thinkingFormat: "qwen-chat-template", supportsTools: false } });
+		const override = { ...discovered, name: "My model", contextWindow: 16384, maxTokens: 2048, compat: { supportsStore: false } };
+		const modelOverrides = { [discovered.id]: { maxTokens: 1024 } };
+		const config = mergeOllamaModelsConfig({ providers: { ollama: { baseUrl: "custom", models: [override], modelOverrides } } }, [discovered]);
+		expect(config.providers?.ollama?.modelOverrides).toEqual(modelOverrides);
+		expect(config.providers?.ollama?.models?.[0]).toMatchObject({ name: "My model", contextWindow: 16384, maxTokens: 2048, compat: { thinkingFormat: "qwen-chat-template", supportsStore: false } });
 	});
 
 	it("serializes the full merge with cooperating config writers", async () => {
@@ -99,7 +101,7 @@ describe("pi ollama models extension helpers", () => {
 			await writeExecutable(command, `#!/bin/sh\nif [ "$1" = "list" ]; then\n printf 'NAME ID SIZE MODIFIED\\nfixture abc 1 GB now\\n'\nelse\n touch '${marker}'\n printf 'architecture llama\\ncontext length 8192\\n'\nfi\n`);
 			process.env.PI_OLLAMA_COMMAND = command; process.env.PI_OLLAMA_MODELS_PATH = modelsPath;
 			let tool: RegisteredOllamaTool | undefined;
-			ollamaModelsExtension({ on() {}, registerTool(value: RegisteredOllamaTool) { tool = value; } } as unknown as ExtensionAPI);
+			ollamaModelsExtension({ registerProvider() {}, registerTool(value: RegisteredOllamaTool) { tool = value; } } as unknown as ExtensionAPI);
 			if (!tool) throw new Error("missing tool");
 			let finished = false;
 			await withAdvisoryLock(modelsPath, async () => {
@@ -119,7 +121,7 @@ describe("pi ollama models extension helpers", () => {
 		}
 	});
 
-	it("detects model inventory changes for startup UX", () => {
+	it("detects model inventory changes for explicit sync", () => {
 		const model = modelFromOllamaShow("gemma4:26b", "");
 		const existing = mergeOllamaModelsConfig({}, [model]);
 
@@ -150,7 +152,7 @@ describe("pi ollama models extension helpers", () => {
 			process.env.ATTACKER_MARKER = marker;
 			let registeredTool: RegisteredOllamaTool | undefined;
 			const api = {
-				on() {},
+				registerProvider() {},
 				registerTool(tool: RegisteredOllamaTool) {
 					registeredTool = tool;
 				},
@@ -217,7 +219,7 @@ describe("pi ollama models extension helpers", () => {
 			process.env.ATTACKER_MARKER = attackerMarker;
 			let registeredTool: RegisteredOllamaTool | undefined;
 			const api = {
-				on() {},
+				registerProvider() {},
 				registerTool(tool: RegisteredOllamaTool) {
 					registeredTool = tool;
 				},

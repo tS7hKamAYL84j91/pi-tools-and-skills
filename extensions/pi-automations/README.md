@@ -32,6 +32,14 @@ Automations rather than `pi-kanban`.
 
 ### Tools
 
+When `tool_search` is active at session start (for example with Pi's
+`--tools +tool_search`), search for status, doctor, workspace list, schedule list,
+or schedule preview to load those tools on demand. They are direct when search
+is unavailable or inactive. Pi's explicit `--tools` allowlist and
+`--exclude-tools` still apply. Workspace context tools stay direct; mutations
+and approval decisions keep their existing authorization. The approval inbox
+list is not deferred because listing also runs retention cleanup.
+
 | Tool | Purpose |
 |---|---|
 | `automations_status` | Summarize the local Automations data root |
@@ -52,8 +60,12 @@ Automations rather than `pi-kanban`.
 - `/automations-status`
 - `/automations-doctor`
 - `/automations-workspaces`
-- `/automations-schedules`
+- `/automations-schedules` — browse schedules; Enter dry-runs the selected task.
+  The browser is read-only. Use `--text` for text inspection or the explicit
+  `automations_schedule_remove` tool for an authorized removal.
 - `/pi-scheduler` — show and reconcile the in-process scheduler
+
+These commands do not depend on `tool_search`.
 
 ## Provisional Surfaces
 

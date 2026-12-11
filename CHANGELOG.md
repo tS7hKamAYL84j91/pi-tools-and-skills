@@ -49,6 +49,10 @@ structure and [Semantic Versioning](https://semver.org/spec/v2.0.0.html) apply.
 
 ### Changed
 
+- Boost refuses to overwrite malformed settings and reports save failures. Boost settings and the Ollama sync tool honor `PI_CODING_AGENT_DIR`.
+- Ollama discovery uses Pi’s provider refresh instead of writing `models.json` at session startup. Use `pi_ollama_sync_models` only for an explicit export.
+- Agent Hub uses a bounded session tail for health and distinguishes provider failures from failed tools. Replies arrive through `message_read`; `agent_peek` is for diagnostics.
+- The Automations schedule browser is read-only; Enter dry-runs, and removal requires the explicit tool. Read-only diagnostics can load through native `tool_search`; tools remain direct without it, and slash commands are unchanged.
 - The messaging soak test now exercises 100 real Maildir writes and acknowledgements in an isolated directory instead of reporting simulated delivery and latency. Package import checks now reject unmatched entrypoint patterns.
 - Shortened the remaining prompt templates: give the model the intent, hard constraints, and required checks without prescribing every step (Freehand).
 - Local RPC workers move from Agent Hub into independently loadable [`pi-subagents`](extensions/pi-subagents/README.md); `spawn_agent`, `rpc_send`, `list_spawned`, and `kill_agent` schemas are unchanged. Enable both extensions for the previous combined surface; live settings are not migrated. Optional private, bounded identity reads and a shutdown barrier preserve namespaces and child-before-transport teardown.
