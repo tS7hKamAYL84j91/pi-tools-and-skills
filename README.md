@@ -10,7 +10,7 @@ Extensions, skills, and prompt templates for [Pi](https://github.com/earendil-wo
 
 ## Set up Pi
 
-Requires Node.js 22.19+ and Pi 1.0.1; the `make setup` helpers also need Python 3.
+Requires Node.js 22.19+ and Pi 1.7.0 or later in the 1.x series; the `make setup` helpers also need Python 3.
 
 ```sh
 git clone https://github.com/tS7hKamAYL84j91/pi-tools-and-skills.git

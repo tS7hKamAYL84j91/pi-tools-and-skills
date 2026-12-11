@@ -78,7 +78,7 @@ function createAgentMessageView(
 }
 
 export function renderAgentMessageOverlay(args: RenderAgentMessageOverlayArgs): string[] {
-	return createAgentMessageView(args).render(args.width);
+	return [...createAgentMessageView(args).render(args.width)];
 }
 
 function resolveVisibleAgent(agentName: string, deps: AgentOverlayDeps): AgentRecord | undefined {
@@ -152,7 +152,7 @@ export async function openAgentMessageOverlay(
 		const component: Component & Focusable = {
 			get focused() { return input.focused; },
 			set focused(value: boolean) { input.focused = value; },
-			render(width: number): string[] {
+			render(width: number) {
 				return createAgentMessageView({
 					record: state.currentRecord,
 					entries: state.entries,

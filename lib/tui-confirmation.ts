@@ -50,7 +50,7 @@ export function renderDestructiveConfirmationOverlay(
 	}
 	container.addChild(new Text(theme.fg("dim", boundedLine("[y] confirm · [esc/n] cancel", width)), 1, 0));
 	container.addChild(border());
-	return container.render(width);
+	return [...container.render(width)];
 }
 
 /** Open the standard destructive-action confirmation overlay. */

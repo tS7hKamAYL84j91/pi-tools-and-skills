@@ -100,7 +100,7 @@ export function renderAgentDetailOverlay(args: RenderAgentDetailOverlayArgs): st
 	}
 	add(`\n  ${args.theme.fg("dim", hints.join(" · "))}`);
 	container.addChild(accentBorder(args.theme));
-	return container.render(args.width);
+	return [...container.render(args.width)];
 }
 
 /** @internal Build the standardized stop/kill confirmation view. */

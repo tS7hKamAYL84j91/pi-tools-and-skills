@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { Text, TuiAltScreen, TuiMainScreen, visibleWidth, type Terminal, type OverlayHandle } from "@earendil-works/pi-tui";
+import { Text, TuiAltScreen, TuiMainScreen, visibleWidth, type OverlayHandle } from "@earendil-works/pi-tui";
 import { showGoalOverlay } from "../../extensions/pi-goal/goal-overlay.js";
 import { collectChangedFiles } from "../../extensions/pi-goal/goal-helpers.js";
 import { renderGoalOverlayLines, renderGoalSummary, renderGoalMarkdown } from "../../extensions/pi-goal/goal-render.js";
@@ -26,7 +26,7 @@ function makeGoal(overrides: Partial<GoalState> = {}): GoalState {
 
 describe("Goal overlays on v1 renderers", () => {
 	it.each(["regular", "fullscreen"] as const)("handles narrow widths, theme invalidation, focus and cleanup in %s mode", async mode => {
-		const terminal: Terminal = { columns: 80, rows: 24, kittyProtocolActive: false, start() {}, stop() {}, async drainInput() {}, write() {}, moveBy() {}, hideCursor() {}, showCursor() {}, clearLine() {}, clearFromCursor() {}, clearScreen() {}, setTitle() {}, setProgress() {} };
+		const terminal = { columns: 80, rows: 24, kittyProtocolActive: false, start() {}, stop() {}, async drainInput() {}, write() {}, moveBy() {}, hideCursor() {}, showCursor() {}, clearLine() {}, clearFromCursor() {}, clearScreen() {}, setTitle() {}, setProgress() {}, setProgramStatus() {} };
 		const tui = mode === "regular" ? new TuiMainScreen(terminal) : new TuiAltScreen(terminal);
 		const base = new Text("baseline"); tui.addChild(base); tui.setFocus(base);
 		let color = 31;

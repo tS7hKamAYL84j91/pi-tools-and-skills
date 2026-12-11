@@ -49,6 +49,7 @@ structure and [Semantic Versioning](https://semver.org/spec/v2.0.0.html) apply.
 
 ### Changed
 
+- The supported Pi baseline is now 1.7.0. Development dependencies use `^1.7.0` so later 1.x releases are eligible; the lockfile records the tested resolution.
 - Boost refuses to overwrite malformed settings and reports save failures. Boost settings and the Ollama sync tool honor `PI_CODING_AGENT_DIR`.
 - Ollama discovery uses Pi’s provider refresh instead of writing `models.json` at session startup. Use `pi_ollama_sync_models` only for an explicit export.
 - Agent Hub uses a bounded session tail for health and distinguishes provider failures from failed tools. Replies arrive through `message_read`; `agent_peek` is for diagnostics.

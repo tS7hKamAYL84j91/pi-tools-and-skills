@@ -252,7 +252,7 @@ function createAgentListComponent(args: AgentListComponentOptions): Component & 
 }
 
 export function renderAgentListOverlay(args: AgentListOverlayArgs & { searchActive?: boolean; query?: string }): string[] {
-	return createAgentListComponent(args).render(args.width);
+	return [...createAgentListComponent(args).render(args.width)];
 }
 
 export async function openAgentListOverlay(
