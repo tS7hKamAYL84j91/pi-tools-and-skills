@@ -76,11 +76,12 @@ export function registerGoalTools(
     deprecated: true,
    })),
   }),
-  async execute(id, params, signal, _onUpdate, ctx) {
+  async execute(id, params, signal, onUpdate, ctx) {
    assertExclusiveTerminalCall(ctx, id, "goal_complete");
    const evidence = params.evidence.trim();
    if (!evidence) throw new Error("goal_complete requires non-empty evidence");
-   const result = await verifyGoalCompletion(ctx, evidence, signal);
+   const progress = onUpdate ? (text: string) => onUpdate(ok(text, { status: "checking" })) : undefined;
+   const result = await verifyGoalCompletion(ctx, evidence, signal, progress);
    await refreshUi(ctx, result.state);
    if (result.error) throw new Error(result.error);
    return { ...ok(`Goal complete — local completion hook passed. Evidence: ${evidence}`, { ...result.state }), terminate: true };

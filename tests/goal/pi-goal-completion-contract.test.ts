@@ -11,7 +11,7 @@ import { registerGoalTools } from "../../extensions/pi-goal/goal-tools.js";
 import * as gateModule from "../../lib/gate-command.js";
 import { writeGoalFixture } from "../fixtures/goal-state.js";
 
-interface Tool { name: string; execute(id: string, params: Record<string, unknown>, signal: AbortSignal | undefined, update: undefined, ctx: ExtensionContext): Promise<unknown>; }
+interface Tool { name: string; execute(id: string, params: Record<string, unknown>, signal: AbortSignal | undefined, update: ((result: unknown) => void) | undefined, ctx: ExtensionContext): Promise<unknown>; }
 let cwd: string;
 let tools: Map<string, Tool>;
 function call(name: string, params: Record<string, unknown>, signal?: AbortSignal, context?: ExtensionContext) {
@@ -79,6 +79,32 @@ describe("local completion hook contract", () => {
   await expect(complete()).rejects.toThrow(/invalid local/i);
   expect(gate).not.toHaveBeenCalled();
   expect((await loadGoal(cwd))?.runActive).toBe(true);
+ });
+ it("reports liveness without hook output, then reports cancellation rather than stale stderr", async () => {
+  const controller = new AbortController();
+  const update = vi.fn();
+  let started!: () => void;
+  const running = new Promise<void>(resolve => { started = resolve; });
+  vi.spyOn(gateModule, "runGateCommand").mockImplementation(async (command, _cwd, signal) => {
+   started();
+   await new Promise<void>(resolve => signal?.addEventListener("abort", () => resolve(), { once: true }));
+   return { command, passed: false, exitCode: -1, stdoutSummary: "", stderrSummary: "old lint info", failureKind: "cancelled" };
+  });
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+   const tool = tools.get("goal_complete"); if (!tool) throw new Error("missing goal_complete");
+   const result = tool.execute("test", { evidence: "reviewed" }, controller.signal, update, { cwd } as ExtensionContext);
+   await running;
+   expect(update).toHaveBeenCalledTimes(1);
+   vi.advanceTimersByTime(15_000);
+   expect(update).toHaveBeenCalledTimes(2);
+   expect(update.mock.lastCall?.[0]).toMatchObject({ content: [{ type: "text", text: expect.stringContaining("elapsed") }] });
+   controller.abort();
+   await expect(result).rejects.toThrow(/hook cancelled/i);
+   expect((await loadGoal(cwd))?.completionCheck).toMatchObject({ status: "error", summary: "Completion hook cancelled before verification finished." });
+   vi.advanceTimersByTime(15_000);
+   expect(update).toHaveBeenCalledTimes(2);
+  } finally { controller.abort(); vi.useRealTimers(); }
  });
  it("never starts an already cancelled hook", async () => {
   const controller = new AbortController(); controller.abort();

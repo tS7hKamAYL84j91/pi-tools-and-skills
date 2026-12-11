@@ -28,7 +28,7 @@ function fingerprint(hook: GoalHook): string {
  return createHash("sha256").update(JSON.stringify(hook)).digest("hex");
 }
 
-export async function verifyGoalCompletion(ctx: ExtensionContext, evidence: string, signal?: AbortSignal): Promise<CompletionOutcome> {
+export async function verifyGoalCompletion(ctx: ExtensionContext, evidence: string, signal?: AbortSignal, onProgress?: (message: string) => void): Promise<CompletionOutcome> {
  const state = await requireGoal(ctx.cwd, goalScopeForContext(ctx));
  assertActive(state);
  let hook: GoalHook | undefined;
@@ -44,23 +44,38 @@ export async function verifyGoalCompletion(ctx: ExtensionContext, evidence: stri
  const timeoutSignal = AbortSignal.timeout(hook.timeoutMs);
  const gateSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
  let gate: GateResult;
- try { gate = await runGateCommand(hook.command, ctx.cwd, gateSignal); }
- catch (error) { gate = { passed: false, command: hook.command, exitCode: -1, stdoutSummary: "", stderrSummary: formatGoalDiagnostic(error), failureKind: "execution" }; }
- if (timeoutSignal.aborted && !signal?.aborted) gate = { ...gate, passed: false, failureKind: "execution", stderrSummary: "Completion hook timed out." };
+ const started = Date.now();
+ const limit = Math.ceil(hook.timeoutMs / 1000);
+ const report = () => {
+  // Presentation only: a failed update cannot strand a check or change its result.
+  try { onProgress?.(`Completion hook running: ${Math.floor((Date.now() - started) / 1000)}s elapsed (timeout ${limit}s).`); } catch { /* UI detached */ }
+ };
+ const timer = onProgress ? setInterval(report, 15_000) : undefined;
+ try {
+  report();
+  gate = await runGateCommand(hook.command, ctx.cwd, gateSignal);
+ } catch (error) {
+  gate = { passed: false, command: hook.command, exitCode: -1, stdoutSummary: "", stderrSummary: formatGoalDiagnostic(error), failureKind: "execution" };
+ } finally {
+  clearInterval(timer);
+ }
  // Serialize configured edits with the final fingerprint check AND authority commit.
  return withAdvisoryLock(hookPath(ctx.cwd), async () => {
   let current: GoalHook | undefined;
   try { current = await readGoalHook(ctx.cwd); } catch { /* invalid configuration also invalidates this result */ }
   const changed = !current || fingerprint(current) !== verifierHash;
   if (changed) gate = { ...gate, passed: false, failureKind: "execution", stderrSummary: "Completion hook configuration changed while checking; result discarded. Retry with current settings." };
-  const passed = gate.passed && !gateSignal.aborted;
-  const summary = formatGoalDiagnostic(gate.stderrSummary.trim() || gate.stdoutSummary.trim() || (passed ? "Completion hook passed." : `Hook failed (exit ${gate.exitCode}).`));
-  const finished: GoalCompletionCheck = { ...check, status: passed ? "passed" : gate.failureKind === "validation" ? "rejected" : "error", exitCode: gate.exitCode, summary, timestamp: new Date().toISOString() };
+  const interrupted = changed ? undefined
+   : timeoutSignal.aborted && !signal?.aborted ? `Completion hook timed out after ${limit}s.`
+   : signal?.aborted || gate.failureKind === "cancelled" ? "Completion hook cancelled before verification finished." : undefined;
+  const passed = gate.passed && !interrupted && !gateSignal.aborted;
+  const summary = interrupted ?? formatGoalDiagnostic(gate.stderrSummary.trim() || gate.stdoutSummary.trim() || (passed ? "Completion hook passed." : `Hook failed (exit ${gate.exitCode}).`));
+  const finished: GoalCompletionCheck = { ...check, status: passed ? "passed" : !interrupted && gate.failureKind === "validation" ? "rejected" : "error", exitCode: gate.exitCode, summary, timestamp: new Date().toISOString() };
   if (passed) {
    const next = withLifecycle(updateGoal(admitted, { status: "complete", executionState: "completed", runActive: false, completionEvidence: evidence, completionCheck: finished, blocker: undefined, lastError: undefined, planRequired: false, planApproved: false, milestones: [], currentMilestoneIndex: 0, lastVerification: undefined }), "completed", "Goal completed after local hook validation.");
    return { state: await commit(ctx, admitted, next) };
   }
-  const error = `Completion hook failed (exit ${gate.exitCode}). Hook output (untrusted): ${summary}. Goal remains open; repair or amend goal_hook locally, then retry goal_complete.`;
+  const error = interrupted ? `${interrupted} Goal remains open. Check /goal status; if paused, resume explicitly before retrying.` : `Completion hook failed (exit ${gate.exitCode}). Hook output (untrusted): ${summary}. Goal remains open; repair or amend goal_hook locally, then retry goal_complete.`;
   return { state: await commit(ctx, admitted, updateGoal(admitted, { completionCheck: finished, lastError: formatGoalDiagnostic(error) })), error };
  });
 }
