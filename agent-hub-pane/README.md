@@ -8,6 +8,9 @@ this Node sidebar; it does not require or expose the Rust/WASI owner.
 
 ## Usage
 
+From the repository root, run `npm ci` before launching the pane. If you only
+need runtime dependencies, `npm ci --omit=dev` also works.
+
 ```sh
 ./agent-hub-pane/pi-agents-pane --scope <canonical-lead> [--registry <dir>] [--interval <seconds>] [--once] [--json] [--no-color] [--mcp-config <private-json>]
 ```
@@ -143,7 +146,7 @@ Removal still requires the human sidebar confirmation described below.
 `--mcp-config /absolute/private/sidebar.json` exposes this running sidebar's
 operations at `http://127.0.0.1:<port>/mcp`. It requires an interactive Zellij
 sidebar. Without the flag, no server, credentials, or extra startup queries are
-created. Install repository dependencies with `npm ci` before use.
+created.
 
 The config must be an owned `0600` regular, single-link file in an owned `0700`
 directory, without symlinked paths. It is read once; restart to change it. Fields
