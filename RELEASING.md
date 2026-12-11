@@ -23,16 +23,14 @@ pi install /absolute/path/to/pi-tools-and-skills/extensions/pi-goal
 
 ## Pre-release checklist
 
-1. `main` is green (`make ci`).
-2. Update `CHANGELOG.md` with the release date and any migration notes.
-3. Bump the shared semantic `version` in the root and all `extensions/*/package.json` together.
+1. Update `CHANGELOG.md` with the release date and migration notes. Bump the root and extension package versions together and refresh `package-lock.json`.
+2. From a clean checkout of the candidate commit, run `npm ci` and `make ci` (includes `make secret-scan`). Confirm CI is green for that same commit on `main`.
+3. Verify the remote umbrella install, not just the local install covered by `npm test`. From a disposable directory with an isolated `HOME` and `PI_CODING_AGENT_DIR`, run `pi install git:github.com/tS7hKamAYL84j91/pi-tools-and-skills@<candidate-sha>`. Start Pi there and confirm `/agents` and `/goal` are registered without extension errors. Leave live settings unchanged.
 4. Optional: run the manual Matrix homeserver smoke test if Matrix changed.
 
-`npm test` uses the lockfile Pi to install the local umbrella and standalone
-`pi-goal`, then checks representative command registrations in isolated offline
-sessions. This does not verify a remote `git:` install.
-
 ## Tag the release
+
+From the clean checkout of the verified candidate commit:
 
 ```bash
 VERSION=$(node -p "require('./package.json').version")
