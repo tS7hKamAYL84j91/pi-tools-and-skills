@@ -3,6 +3,45 @@
 For usage, see the [package guides](../extensions/README.md); for historical
 rationale, see the [decision log](decisions.md).
 
+## Architecture at a glance
+
+```mermaid
+flowchart TD
+    human["Operator / human"]
+    client["External MCP client"]
+    sidebar["Hub sidebar · Zellij pane controls"]
+    fleet["Fleet MCP · standalone gateway"]
+
+    subgraph pi["Pi session · enabled extensions"]
+        hub["Agent Hub · peer registry and Maildir"]
+        channels["Matrix / AgentMail · human channels"]
+        automation["Automations · schedules and approvals"]
+        subagents["Subagents · worker admission and sessions"]
+        goal["Goal · session state and completion gate"]
+        optional["Other extensions · Boost, File Watch, Ollama Models, Kanban"]
+    end
+
+    standing["Independent Pi sessions in Zellij"]
+    workers["Bounded local RPC workers"]
+    hook["Workspace-local validation hook"]
+
+    human --> sidebar
+    sidebar -->|starts and manages panes| standing
+    human <-->|configured messaging| channels
+    channels <-->|shared messaging tools| hub
+    client -->|authenticated MCP| fleet
+    fleet <-->|shared registrar and Maildir| hub
+    automation -->|eligible scheduled prompts| hub
+    subagents -->|launches| workers
+    goal -->|runs to verify completion| hook
+```
+
+Arrows show runtime interactions, not code imports or grants of authority. In
+particular, messages are not approvals, a sidebar pane is not an RPC worker,
+and Automations runs inside Pi. Native messaging uses Agent Hub registration;
+external agents join via the external registrar. Neither route requires a Zellij pane. Shared code in `lib/` supplies primitives, not
+another runtime service. The table below is the full ownership map.
+
 ## Responsibility and state ownership
 
 | Owner | Authority | Boundary |
