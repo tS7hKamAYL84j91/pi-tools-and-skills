@@ -56,7 +56,7 @@ async function readNativeRecords(): Promise<AgentRecord[]> {
 export async function workspaceNativePeers(cwd: string, scope: string): Promise<AgentRecord[]> {
 	const records = await readNativeRecords();
 	const now = Date.now();
-	return records.filter((record) => record.cwd === cwd && !record.parentId && record.visibility === "global" && record.zellij &&
+	return records.filter((record) => record.cwd === cwd && !record.parentId && record.visibility === "global" &&
 		record.status !== "terminated" && record.status !== "done" && now >= record.heartbeat && now - record.heartbeat <= STALE_MS &&
 		(record.namespace !== undefined
 			? record.namespace === scope && record.namespace_source === "env"

@@ -89,10 +89,11 @@ authenticated identities.
 
 An operator-provisioned stdio process can use `nativeWorkspaceScope` when no Pi
 lead exists to reference. The operator's grant can discover and send to fresh,
-parentless Pi records with explicit global visibility and a published pane hint
-in that exact workspace. The namespace must match the launch metadata (or the
-root's declared lead label). A namespace claim alone grants nothing; Fleet does
-not verify the pane hint against Zellij or use it for focus or close. Private
+parentless Agent Hub registrations with explicit global visibility in that exact
+workspace. The namespace must match the launch metadata (or the root's declared
+lead label). A namespace claim alone grants nothing. No pane is required, and
+running Pi without Agent Hub does not register a native peer. Visible native peer
+names, including headless peers, cannot be claimed by external registration. Private
 RPC children, display-name-only matches, and other workspaces or namespaces are
 excluded. This setting grants routing, not a declared lead name, mailbox
 ownership, or global native visibility. It is never accepted from tool arguments

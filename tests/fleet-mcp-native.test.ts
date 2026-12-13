@@ -209,17 +209,18 @@ describe("Fleet native discovery and delivery", () => {
 		}
 	}, 120_000);
 
-	it("routes stdio to standing namespace peers without a Pi parent or global grant", async () => {
+	it("routes stdio to registered workspace peers with or without a pane", async () => {
 		const settings = parseFleetConfig({ ...config(), nativeWorkspaceScope: "example" });
 		const pane = { sessionName: "disposable", paneId: 4 };
-		const peer = { ...native, id: "standing", name: "sidekick", namespace: "example", namespace_source: "env" as const, cwd: settings.workspaceRoot, zellij: pane };
+		const peer = { ...native, id: "standing", name: "sidekick", namespace: "example", namespace_source: "env" as const, cwd: settings.workspaceRoot };
 		const hidden = [
 			{ ...peer, id: "other-project", cwd: root },
 			{ ...peer, id: "other-namespace", namespace: "elsewhere" },
-			{ ...peer, id: "private-worker", parentId: "standing", visibility: "scoped" as const },
+			{ ...peer, id: "child", parentId: "standing" },
+			{ ...peer, id: "private-root", visibility: "scoped" as const },
 			{ ...peer, id: "bare-imposter", name: "example", namespace: undefined },
 			{ ...peer, id: "missing-visibility", visibility: undefined },
-			{ ...peer, id: "missing-pane-hint", zellij: undefined },
+			{ ...peer, id: "wrong-namespace-with-pane", namespace: "elsewhere", zellij: pane },
 			{ ...peer, id: "missing-namespace-source", namespace_source: undefined },
 			{ ...peer, id: "stale", heartbeat: Date.now() - 60_000 },
 		];
@@ -230,8 +231,11 @@ describe("Fleet native discovery and delivery", () => {
 		}
 		const gateway = new FleetGateway(settings);
 		await gateway.init();
+		await expect(gateway.register("test", peer.name)).rejects.toMatchObject({ code: "CONFLICT" });
 		const own = await gateway.register("test", "outside");
 		expect(agentIds(await gateway.agents("test")).sort()).toEqual([own.agent_id, peer.id].sort());
+		transport.init("unregistered-pi");
+		await expect(gateway.send("test", "unregistered-pi", "no registry record", "no-record")).rejects.toMatchObject({ code: "NOT_FOUND" });
 		for (const { id } of hidden) {
 			await expect(gateway.send("test", id, "must not leak", id)).rejects.toMatchObject({ code: "NOT_FOUND" });
 			expect(transport.receive(id)).toEqual([]);

@@ -8,6 +8,10 @@ structure and [Semantic Versioning](https://semver.org/spec/v2.0.0.html) apply.
 
 ## [Unreleased]
 
+### Changed
+
+- Fleet MCP workspace routing no longer requires a Zellij pane. Registered native Agent Hub peers remain subject to the same workspace, namespace, visibility, and liveness checks.
+
 ## [2.0.0] - 2026-12-11
 
 ### Removed
