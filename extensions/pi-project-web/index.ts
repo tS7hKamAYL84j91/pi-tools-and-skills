@@ -2,7 +2,11 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { findCurrentAgentIdentity } from "../../lib/agent-identity.js";
 import { agentBaseName } from "../../lib/agent-names.js";
-import { SAFE_AGENT_NAME } from "../../lib/agent-registry.js";
+import {
+	PANOPTICON_PARENT_ID_ENV,
+	PANOPTICON_SPAWN_NAME_ENV,
+	SAFE_AGENT_NAME,
+} from "../../lib/agent-registry.js";
 import { callNative } from "./native.js";
 import { createAttributed, getAttributedProvenance } from "./writer.js";
 
@@ -70,7 +74,13 @@ const request = Type.Union([
 ]);
 
 export default function projectWeb(pi: ExtensionAPI) {
-	if (process.env.PROJECT_WEB_ENABLED !== "1") return;
+	// Managed RPC workers inherit the lead's opt-in, not its rollout eligibility.
+	if (
+		process.env.PROJECT_WEB_ENABLED !== "1" ||
+		process.env[PANOPTICON_PARENT_ID_ENV] !== undefined ||
+		process.env[PANOPTICON_SPAWN_NAME_ENV] !== undefined
+	)
+		return;
 	pi.registerTool({
 		name: "project_web",
 		label: "Project Web",

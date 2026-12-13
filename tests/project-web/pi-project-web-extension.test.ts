@@ -2,7 +2,7 @@ import type {
 	ExtensionAPI,
 	ExtensionToolContext,
 } from "@earendil-works/pi-coding-agent";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import projectWeb from "../../extensions/pi-project-web/index.js";
 import { findCurrentAgentIdentity } from "../../lib/agent-identity.js";
 import { callNative } from "../../extensions/pi-project-web/native.js";
@@ -36,12 +36,24 @@ function register() {
 const ctx = {
 	sessionManager: { getSessionFile: () => "/fixture/session" },
 } as ExtensionToolContext;
+beforeEach(() => {
+	vi.stubEnv("PI_PANOPTICON_PARENT_ID", undefined);
+	vi.stubEnv("PI_PANOPTICON_SPAWN_NAME", undefined);
+});
 afterEach(() => {
 	vi.unstubAllEnvs();
 	vi.resetAllMocks();
 });
 it("does not register a tool without rollout opt-in", () => {
 	vi.stubEnv("PROJECT_WEB_ENABLED", "");
+	expect(register()).not.toHaveBeenCalled();
+});
+it.each([
+	"PI_PANOPTICON_PARENT_ID",
+	"PI_PANOPTICON_SPAWN_NAME",
+])("does not register in an opted-in lead’s RPC child (%s)", (marker) => {
+	vi.stubEnv("PROJECT_WEB_ENABLED", "1");
+	vi.stubEnv(marker, "fixture");
 	expect(register()).not.toHaveBeenCalled();
 });
 it("binds each write to the current registered name and fails closed without it", async () => {
