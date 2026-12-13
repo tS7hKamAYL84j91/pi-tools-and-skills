@@ -30,6 +30,7 @@ USER_INSTALLABLE_PACKAGES = {
 RETIRED_PACKAGES = {"pi-abbs", "pi-overview", "pi-team-workflows", "pi-teams"}
 
 PROJECT_ONLY_PACKAGES = {
+    "pi-project-web",
     "pi-agentmail",
     "pi-automations",
     "pi-file-watch",

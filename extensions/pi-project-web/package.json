@@ -1,0 +1,11 @@
+{
+  "name": "@solo-visual/pi-project-web",
+  "version": "2.0.0",
+  "description": "Explicit shared knowledge tools for the local Xudanu service",
+  "license": "MIT",
+  "private": true,
+  "keywords": ["pi-package"],
+  "pi": { "extensions": ["./index.ts"] },
+  "peerDependencies": { "@earendil-works/pi-coding-agent": "*", "typebox": "*" },
+  "engines": { "node": ">=22.19" }
+}

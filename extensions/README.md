@@ -16,6 +16,7 @@ AgentMail, Automations, File Watch, and Kanban are project-scoped in the setup h
 | Receive email or enable opt-in replies through Agent Hub | [AgentMail](pi-agentmail/README.md) |
 | Get notified when explicitly watched files change | [File Watch](pi-file-watch/README.md) |
 | Switch models for a prompt and restore the previous model afterward | [Boost](pi-boost/README.md) |
+| Create, discover, link and quote shared Xudanu works | [Project Web](pi-project-web/README.md) |
 | Discover local Ollama models in Pi | [Ollama Models](pi-ollama-models/README.md) |
 
 ## Maintain a package

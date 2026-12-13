@@ -13,7 +13,7 @@ function normalizedName(name: string): string {
  * collide. Plain `/` never occurs in agent names (name charset excludes it),
  * so qualified labels cannot be spoofed by a plain name.
  */
-export function agentBaseName(record: AgentRecord): string {
+export function agentBaseName(record: Pick<AgentRecord, 'name' | 'namespace'>): string {
 	return record.namespace ? `${record.namespace}/${record.name}` : record.name;
 }
 
