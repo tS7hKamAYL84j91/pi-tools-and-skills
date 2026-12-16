@@ -166,13 +166,21 @@ async function discoverOllamaModels(signal?: AbortSignal): Promise<PiModel[]> {
 		signal?.throwIfAborted();
 		throw new OllamaServiceUnavailableError(`Failed to query Ollama service via command '${command}': ${error instanceof Error ? error.message : String(error)}`);
 	}
-	// Model metadata probes are independent; run them together so refresh pays
-	// one round-trip instead of one per model.
-	return Promise.all(parseOllamaList(stdout).map(async (id) => {
-		const show = await execFileAsync(command, ["show", id], options).catch(() => ({ stdout: "" }));
-		signal?.throwIfAborted();
-		return modelFromOllamaShow(id, show.stdout);
-	}));
+	const ids = parseOllamaList(stdout);
+	const models = new Array<PiModel>(ids.length);
+	let next = 0;
+	const worker = async () => {
+		while (next < ids.length) {
+			const index = next++;
+			const id = ids[index];
+			if (id === undefined) break;
+			const show = await execFileAsync(command, ["show", id], options).catch(() => ({ stdout: "" }));
+			signal?.throwIfAborted();
+			models[index] = modelFromOllamaShow(id, show.stdout);
+		}
+	};
+	await Promise.all(Array.from({ length: Math.min(4, ids.length) }, worker));
+	return models;
 }
 
 export function modelIdsChanged(existing: PiModelConfig, models: PiModel[]): boolean {

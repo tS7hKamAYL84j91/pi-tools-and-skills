@@ -152,6 +152,31 @@ function encodeState(state: FleetState): string {
 	})}\n`;
 }
 
+interface FleetStateLimits {
+	readonly maxIdempotency?: number;
+	readonly maxBroadcasts?: number;
+	readonly maxAckPerOwner?: number;
+}
+
+const DEFAULT_MAX_IDEMPOTENCY = 2_000;
+const DEFAULT_MAX_BROADCASTS = 200;
+const DEFAULT_MAX_ACK_PER_OWNER = 2_000;
+
+function trimOldest<K>(collection: Map<K, unknown> | Set<K>, limit: number): void {
+	for (const key of collection.keys()) {
+		if (collection.size <= limit) break;
+		collection.delete(key);
+	}
+}
+
+function pruneState(state: FleetState, limits: Required<FleetStateLimits>): void {
+	trimOldest(state.idempotency, limits.maxIdempotency);
+	trimOldest(state.broadcasts, limits.maxBroadcasts);
+	for (const acks of state.acknowledged.values()) {
+		trimOldest(acks, limits.maxAckPerOwner);
+	}
+}
+
 function isMissingFile(error: unknown): boolean {
 	return (error as NodeJS.ErrnoException).code === "ENOENT";
 }
@@ -160,9 +185,15 @@ function isMissingFile(error: unknown): boolean {
 export class FleetStateStore {
 	private tail: Promise<void> = Promise.resolve();
 	private readonly path: string;
+	private readonly limits: Required<FleetStateLimits>;
 
-	constructor(private readonly stateDir: string) {
+	constructor(private readonly stateDir: string, limits: FleetStateLimits = {}) {
 		this.path = join(stateDir, "state.json");
+		this.limits = {
+			maxIdempotency: limits.maxIdempotency ?? DEFAULT_MAX_IDEMPOTENCY,
+			maxBroadcasts: limits.maxBroadcasts ?? DEFAULT_MAX_BROADCASTS,
+			maxAckPerOwner: limits.maxAckPerOwner ?? DEFAULT_MAX_ACK_PER_OWNER,
+		};
 	}
 
 	async init(): Promise<void> {
@@ -203,6 +234,7 @@ export class FleetStateStore {
 			return await withAdvisoryLock(this.path, async () => {
 				const draft = await this.load();
 				const checkpoint = async () => {
+					pruneState(draft, this.limits);
 					assertPrivateFileTarget(this.path);
 					await writeFileAtomic(this.path, encodeState(draft), { mode: 0o600, sync: true });
 				};

@@ -1,7 +1,7 @@
 /** Real HTTP MCP clients must remain bound to their authenticated identity. */
 import { randomBytes } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
-import type { AddressInfo } from "node:net";
+import { connect, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -80,6 +80,34 @@ describe("Fleet MCP HTTP identities", () => {
 			expect((nextSend.structuredContent?.result as { message_id: string }).message_id).not.toBe(receipt.message_id);
 		} finally {
 			await Promise.all(clients.map((client) => client.close()));
+			await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+			await rm(root, { recursive: true, force: true });
+		}
+	});
+
+	it("returns 400 on a malformed request URL without crashing the server", async () => {
+		const root = await mkdtemp(join(tmpdir(), "fleet-http-badurl-"));
+		const identities = [{ principal: "alpha", bearerToken: randomBytes(24).toString("hex") }];
+		const config = { ...parseFleetConfig({ ...configuration, workspaceRoot: join(root, "workspace"), mailboxRoot: join(root, "mail"), stateDir: join(root, "state"), httpPrincipals: identities }), listenPort: 0 };
+		const gateway = new FleetGateway(config);
+		await gateway.init();
+		const server = await startHttp(config, gateway);
+		const port = (server.address() as AddressInfo).port;
+		try {
+			const rawResponse = await new Promise<string>((resolve, reject) => {
+				const socket = connect(port, "127.0.0.1", () => {
+					socket.write("GET http://[ HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+				});
+				let data = "";
+				socket.setEncoding("utf8");
+				socket.on("data", (chunk) => { data += chunk; });
+				socket.on("end", () => resolve(data));
+				socket.on("error", reject);
+			});
+			expect(rawResponse).toMatch(/^HTTP\/1\.1 400 /);
+			const health = await fetch(`http://127.0.0.1:${port}/healthz`);
+			expect(health.status).toBe(200);
+		} finally {
 			await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
 			await rm(root, { recursive: true, force: true });
 		}

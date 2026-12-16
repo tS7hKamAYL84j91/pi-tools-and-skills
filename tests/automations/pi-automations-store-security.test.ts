@@ -111,6 +111,8 @@ describe("ConfinedStore operations", () => {
 
 		await expect(store.readRequiredFile(path)).resolves.toBe("required");
 		await expect(store.readRequiredFile(join(root, "missing.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+		await expect(store.readFilePrefix(path, 3)).resolves.toEqual({ size: 8, text: "req" });
+		await expect(store.readFilePrefix(path, 100)).resolves.toEqual({ size: 8, text: "required" });
 	});
 
 	it("validates every deletion target before removing any file", async () => {

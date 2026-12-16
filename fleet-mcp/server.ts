@@ -172,34 +172,39 @@ export async function startHttp(config: FleetConfig, gateway: FleetGateway): Pro
 	if (identities.length === 0) throw new Error("HTTP authentication is not configured");
 	const gateways = new Map(identities.map(({ principal }) => [principal, gateway.forPrincipal(principal)]));
 	const server = createServer(async (request, response) => {
-		const pathname = new URL(request.url ?? "/", "http://localhost").pathname;
-		if (pathname === "/healthz") {
-			response.writeHead(200, { "content-type": "application/json" }).end('{"ok":true}');
-			return;
-		}
-		if (pathname === "/readyz") {
-			const ready = await gateway.ready();
-			response.writeHead(ready ? 200 : 503, { "content-type": "application/json" }).end(
-				ready ? '{"ready":true}' : '{"ready":false}',
-			);
-			return;
-		}
-		if (pathname !== config.mcpPath) {
-			response.writeHead(404).end();
-			return;
-		}
-		const principal = authenticatePrincipal(request.headers.authorization, identities);
-		const caller = principal === undefined ? undefined : gateways.get(principal);
-		if (!caller) {
-			response.writeHead(401, { "www-authenticate": "Bearer" }).end();
-			return;
-		}
-		if (request.method !== "POST") {
-			response.writeHead(405, { allow: "POST" }).end();
-			return;
-		}
 		let mcp: McpServer | undefined;
 		try {
+			let pathname: string;
+			try {
+				pathname = new URL(request.url ?? "/", "http://localhost").pathname;
+			} catch {
+				throw new HttpRequestError(400);
+			}
+			if (pathname === "/healthz") {
+				response.writeHead(200, { "content-type": "application/json" }).end('{"ok":true}');
+				return;
+			}
+			if (pathname === "/readyz") {
+				const ready = await gateway.ready();
+				response.writeHead(ready ? 200 : 503, { "content-type": "application/json" }).end(
+					ready ? '{"ready":true}' : '{"ready":false}',
+				);
+				return;
+			}
+			if (pathname !== config.mcpPath) {
+				response.writeHead(404).end();
+				return;
+			}
+			const principal = authenticatePrincipal(request.headers.authorization, identities);
+			const caller = principal === undefined ? undefined : gateways.get(principal);
+			if (!caller) {
+				response.writeHead(401, { "www-authenticate": "Bearer" }).end();
+				return;
+			}
+			if (request.method !== "POST") {
+				response.writeHead(405, { allow: "POST" }).end();
+				return;
+			}
 			const body = await readJsonBody(request);
 			const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
 			mcp = createMcpServer(config, caller);

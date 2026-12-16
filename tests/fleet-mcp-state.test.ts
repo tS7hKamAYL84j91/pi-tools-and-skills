@@ -7,6 +7,7 @@ import { DirectMaildirBackend } from "../fleet-mcp/backend.js";
 import { inboxPaths } from "../lib/transports/maildir.js";
 import { parseFleetConfig } from "../fleet-mcp/config.js";
 import { FleetGateway } from "../fleet-mcp/gateway.js";
+import { FleetStateStore } from "../fleet-mcp/state-store.js";
 
 async function fixture() {
 	const root = await mkdtemp(join(tmpdir(), "fleet-state-"));
@@ -133,6 +134,29 @@ describe("Fleet state compatibility", () => {
 			await writeFile(statePath, content, { mode: 0o600 });
 			await expect(new FleetGateway(config).init()).rejects.toMatchObject({ code: "INTERNAL" });
 			expect(await readFile(statePath, "utf8")).toBe(content);
+		} finally { await rm(root, { recursive: true, force: true }); }
+	});
+
+	it("prunes oldest idempotency, broadcast, and acknowledgement entries to configured limits", async () => {
+		const { root, config, statePath } = await fixture();
+		try {
+			const store = new FleetStateStore(config.stateDir, { maxIdempotency: 2, maxBroadcasts: 2, maxAckPerOwner: 2 });
+			await store.init();
+			await store.update((state) => {
+				for (const key of ["k1", "k2", "k3"]) {
+					state.idempotency.set(key, { fingerprint: key, receipt: { message_id: key, accepted_at: 1, state: "accepted" } });
+					state.broadcasts.set(key, { fingerprint: key, targets: [], results: [] });
+				}
+				state.acknowledged.set("alpha", new Set(["m1", "m2", "m3"]));
+			});
+			const disk = JSON.parse(await readFile(statePath, "utf8")) as {
+				idempotency: Array<{ principalKey: string }>;
+				broadcasts: Array<{ key: string }>;
+				acknowledged: Array<{ messageIds: string[] }>;
+			};
+			expect(disk.idempotency.map((e) => e.principalKey)).toEqual(["k2", "k3"]);
+			expect(disk.broadcasts.map((e) => e.key)).toEqual(["k2", "k3"]);
+			expect(disk.acknowledged[0]?.messageIds).toEqual(["m2", "m3"]);
 		} finally { await rm(root, { recursive: true, force: true }); }
 	});
 });

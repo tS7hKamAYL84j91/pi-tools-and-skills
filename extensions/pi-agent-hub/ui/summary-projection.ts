@@ -4,7 +4,7 @@
  * Sources agent hub-owned data only: the registry AgentRecord, session log,
  * and (advisory) MEMORY.md snapshot state. No imports from other extensions.
  */
-import type { AgentRecord } from "../types.js";
+import { type AgentRecord, truncate } from "../types.js";
 import type { SessionEvent } from "../../../lib/session-log.js";
 
 /** Work summary extracted from agent hub-visible signals. */
@@ -52,9 +52,6 @@ function extractFirstArg(args?: string): string {
 	return args.split(/\s+/u)[0] ?? "";
 }
 
-function truncate(value: string, max = 40): string {
-	return value.length > max ? `${value.slice(0, max - 1)}…` : value;
-}
 
 function dedupe(values: string[]): string[] {
 	return [...new Set(values.filter(Boolean))];

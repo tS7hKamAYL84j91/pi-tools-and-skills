@@ -20,16 +20,12 @@ import { onAgentCleanup } from "../../../lib/agent-registry.js";
 import type { InboundAttachment, MessageType } from "../../../lib/message-transport.js";
 import { MESSAGE_TYPES, getChannel, getChannels, normalizeMessageMetadata, onChannelNotify } from "../../../lib/message-transport.js";
 import type { Registry } from "../types.js";
-import { ok, fail } from "../types.js";
+import { ok, fail, truncate } from "../types.js";
 import { getSelfName, resolvePeer, peerNames, notFound } from "../registry/peers.js";
 import { visibleRecords } from "../registry/visibility.js";
 import { MessagingCore, type ChannelMessage } from "./messaging-core.js";
 
 // ── Pure helpers ────────────────────────────────────────────────
-
-function truncate(s: string, max = 200): string {
-	return s.length <= max ? s : `${s.slice(0, max)}\u2026`;
-}
 
 function formatAttachment(a: InboundAttachment): string {
 	const fields = [
@@ -244,7 +240,7 @@ export function createMessaging(config: MessagingConfig) {
 				if (!peer) return notFound(registry, params.name);
 
 				const from = getSelfName(registry);
-				const preview = truncate(params.message);
+				const preview = truncate(params.message, 200);
 				const meta = normalizeMessageMetadata({
 					type: type as MessageType | undefined,
 					inReplyTo: params.inReplyTo,

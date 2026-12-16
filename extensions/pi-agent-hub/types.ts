@@ -7,6 +7,11 @@
 export type { AgentRecord, AgentStatus } from "../../lib/agent-registry.js";
 export { ok, fail, type ToolResult } from "../../lib/tool-result.js";
 
+/** Truncate text with an ellipsis when it exceeds max characters. */
+export function truncate(value: string, max = 40): string {
+	return value.length > max ? `${value.slice(0, Math.max(0, max - 1))}…` : value;
+}
+
 import type { AgentRecord, AgentStatus } from "../../lib/agent-registry.js";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 

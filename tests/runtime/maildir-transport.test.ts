@@ -384,11 +384,11 @@ describe("prune", () => {
 		);
 	});
 
-	it("does not delete files when within keep limit", () => {
-		mockReaddirSync.mockReturnValue([
-			"001.json",
-			"002.json",
-		] as unknown as ReturnType<typeof nodefs.readdirSync>);
+	it.each([2, 49, 50])("does not delete files when within keep limit (%i files)", (count) => {
+		const files = Array.from({ length: count }, (_, i) => `${String(i).padStart(3, "0")}.json`);
+		mockReaddirSync.mockReturnValue(
+			files as unknown as ReturnType<typeof nodefs.readdirSync>,
+		);
 		transport.prune("my-id");
 		expect(mockUnlinkSync).not.toHaveBeenCalled();
 	});

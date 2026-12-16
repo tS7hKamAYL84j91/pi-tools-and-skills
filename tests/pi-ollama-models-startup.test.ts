@@ -110,4 +110,16 @@ describe("Ollama native catalog in pinned Pi", () => {
 		const { runtime } = await createRuntime();
 		expect((await refresh(runtime)).errors.get("ollama")?.message).toContain("absolute path");
 	});
+
+	it("bounds concurrent ollama show probes while preserving model order", async () => {
+		const ids = Array.from({ length: 6 }, (_, i) => `m${i}:latest`);
+		await fixture(`if [ "$1" = list ]; then
+  printf 'NAME ID SIZE MODIFIED\n${ids.map((id) => `${id} abc 1 GB now`).join("\\n")}\n'
+else
+  printf 'architecture llama\ncontext length 4096\n'
+fi`);
+		const { runtime } = await createRuntime();
+		expect((await refresh(runtime)).errors.size).toBe(0);
+		expect(runtime.getAvailableSnapshot().filter((m) => m.provider === "ollama").map((m) => m.id)).toEqual(ids);
+	});
 });

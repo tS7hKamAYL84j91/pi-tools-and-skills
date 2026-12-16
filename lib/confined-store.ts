@@ -101,14 +101,14 @@ export class ConfinedStore {
 
 	async readFilePrefix(path: string, maxBytes: number): Promise<{ readonly size: number; readonly text: string }> {
 		await this.guard(path);
-		const info = await lstat(path);
-		if (!info.isFile()) throw new Error(`Path is not a regular file: ${path}`);
-		const length = Math.min(info.size, maxBytes);
-		const handle = await open(path, "r");
+		const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
 		try {
+			const info = await handle.stat();
+			if (!info.isFile()) throw new Error(`Path is not a regular file: ${path}`);
+			const length = Math.min(info.size, maxBytes);
 			const buffer = Buffer.alloc(length);
-			await handle.read(buffer, 0, length, 0);
-			return { size: info.size, text: buffer.toString("utf8") };
+			const { bytesRead } = await handle.read(buffer, 0, length, 0);
+			return { size: info.size, text: buffer.subarray(0, bytesRead).toString("utf8") };
 		} finally {
 			await handle.close();
 		}

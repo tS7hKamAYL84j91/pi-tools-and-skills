@@ -3,14 +3,11 @@
  */
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { Container, Text } from "@earendil-works/pi-tui";
+import { truncate } from "../types.js";
 import type { WorkSummary } from "./summary-projection.js";
 
 const MAX_BULLETS = 5;
 const MAX_CHARS = 55;
-
-function truncate(value: string, max: number): string {
-	return value.length > max ? `${value.slice(0, max - 1)}…` : value;
-}
 
 function bulletLines(values: string[], theme: Theme): Array<Text> {
 	if (values.length === 0) {

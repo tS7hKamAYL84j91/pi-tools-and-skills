@@ -135,6 +135,7 @@ export function inboxPruneCur(agentId: string, keep = 50, mailboxPath?: string):
 		const files = readdirSync(curDir)
 			.filter((f) => f.endsWith(".json"))
 			.sort();
+		if (files.length <= keep) return;
 		for (const f of files.slice(0, files.length - keep)) {
 			try {
 				unlinkSync(join(curDir, f));
