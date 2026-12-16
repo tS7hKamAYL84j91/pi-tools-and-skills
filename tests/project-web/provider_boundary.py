@@ -18,7 +18,8 @@ CALLS = [dict(action='read', note='ordinary'), dict(action='activate', path='fir
          dict(action='activate', path='alias.md'), dict(action='activate', path='oversize.md'),
          dict(action='read', note='ordinary'), dict(action='activate', path='first.md'),
          dict(action='activate', path='second.md'), dict(action='activate', path=None),
-         dict(action='activate', path='second.md')]
+         dict(action='activate', path='second.md'), dict(action='search', query='rdinar'),
+         dict(action='search', query='--workspace'), dict(action='links', note='ordinary')]
 PAPER = 'Kirsh and Maglio, On Distinguishing Epistemic from Pragmatic Action, https://doi.org/10.1207/s15516709cog1804_1'
 EPISTEMIC = 'Early Rotations for Discovery (pp. 527–529): rotating a partially visible Tetris piece exposed its shape 150–300 ms before it would otherwise emerge.'
 PRAGMATIC = 'A competing account treats the same rotation as orienting the piece for its chosen placement; compare how often players rotate when the visible shape and column are ambiguous.'
@@ -137,7 +138,12 @@ def main():
         assert active[17].count(B) == 1 and A not in bodies[17] and EDITED not in bodies[17], 'second activation did not replace'
         assert active[17].index(PRAGMATIC) < active[17].index(EPISTEMIC)
         assert not active[19] and B not in bodies[19], 'clear did not remove evidence'
-        assert B in active[21] and not active[22] and B not in bodies[22], 'selection leaked through session restart'
+        assert B in active[21] and not active[-1] and B not in bodies[-1], 'selection leaked through session restart'
+        def tool_output(index):
+            return next(m['content'] for m in reversed(requests[index]['messages']) if m['role'] == 'tool')
+        assert [note['id'] for note in json.loads(tool_output(23))] == ['ordinary'], 'Foam ignored search query'
+        assert 'option' in tool_output(25), 'option-like search must fail closed'
+        assert json.loads(tool_output(27))['id'] == 'ordinary', 'wrong linked note'
         assert not any('OUTSIDE_MARKER_SHOULD_NOT_ESCAPE' in b for b in bodies)
         history = session.read_text()
         assert HISTORY in history and all(marker not in history for marker in (A,B,EDITED)), 'active evidence was persisted'

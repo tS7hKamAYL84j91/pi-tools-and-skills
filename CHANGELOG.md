@@ -8,6 +8,10 @@ structure and [Semantic Versioning](https://semver.org/spec/v2.0.0.html) apply.
 
 ## [Unreleased]
 
+### Fixed
+
+- Project Web now passes the search query to Foam before CLI flags, so results match note titles or aliases instead of listing unrelated notes.
+
 ### Changed
 
 - Fleet MCP workspace routing no longer requires a Zellij pane. Registered native Agent Hub peers remain subject to the same workspace, namespace, visibility, and liveness checks.

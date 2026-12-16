@@ -34,7 +34,7 @@ Optional shared context for standing Pi agents. Project Web searches and navigat
 
 ## Use
 
-- `search(query)`: find notes with Foam.
+- `search(query)`: match a substring in note titles or aliases, ignoring case. Foam treats `-h` and queries starting with `--` as options, so the extension rejects them.
 - `links(note)`: see incoming and outgoing links for a note ID.
 - `read(note)`: retrieve raw Markdown, including block embeds. A note ID selects a Foam note; disambiguate duplicate basenames before use. An ordinary read is a normal tool result, so its text can remain in conversation history.
 - `activate(path)`: select an exact vault-relative `.md` path, e.g. `{"request":{"action":"activate","path":"readings/view.md"}}`. The note must fit the estimated remaining request budget and the 16,000-byte cap. Blocks referenced by `![[embeds]]` are not expanded by the current integration: an unresolved embed fails explicitly. Use plain composed Markdown with quotations and ordinary wikilinks instead. Keep the evidence path inside the vault; symlinks are refused. The snapshot includes the path, hash and working-copy status (plus Git revision when its bytes match `HEAD`). It stays active until replaced, cleared with `{"request":{"action":"activate","path":null}}`, or reset on session reload or tree navigation. An edit takes effect only after reactivation. The receipt contains metadata, not note text. Outgoing context changes; saved history, past model quotations and provider-side history are not erased. Apply the same data rules as a normal model-bound read.
