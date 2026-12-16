@@ -53,13 +53,50 @@ function vaultGit(
 
 const byline = (author: string) => `\n\nProject Web author: ${author}\n`;
 
+// JSON strings and arrays are YAML flow values. Keep wiki embeds in the body only.
+function yamlValue(value: string | string[]) {
+	return JSON.stringify(value).replaceAll("![[", "!\\u005b[");
+}
+
+function titleLine(text: string) {
+	const first = text.trimStart().split(/\r?\n/, 1)[0] ?? "";
+	const title = first.replace(/^#{1,6}\s+/, "").trim();
+	return (
+		"title: " +
+		yamlValue(Array.from(title).slice(0, 160).join("") || "Untitled")
+	);
+}
+
+function checkBody(text: string) {
+	if (/^---[ \t]*(?:\r?\n|$)/.test(text.trimStart()))
+		throw Error("Supply Markdown body only, without YAML frontmatter");
+}
+
 /** Publish without overwriting. Never include other staged paths in a commit. */
 export async function createFoamNote(
 	cwd: string,
 	author: string,
 	text: string,
 	signal?: AbortSignal,
+	sources: string[] = [],
 ) {
+	checkBody(text);
+	if (
+		sources.length > 32 ||
+		sources.some((s) => !s.trim() || s.length > 512 || /[\r\n]/.test(s))
+	)
+		throw Error(
+			"Expected up to 32 nonempty single-line sources of at most 512 characters",
+		);
+	const header = [
+		"---",
+		titleLine(text),
+		`author: ${yamlValue(author)}`,
+		`created: ${yamlValue(new Date().toISOString())}`,
+		`sources: ${yamlValue(sources)}`,
+		"---",
+		"",
+	].join("\n");
 	const gitDir = join(cwd, ".git");
 	if (!(await lstat(gitDir)).isDirectory())
 		throw Error("Project Web needs its own Git vault");
@@ -68,7 +105,9 @@ export async function createFoamNote(
 	const path = `note-${randomUUID()}.md`;
 	try {
 		const temp = join(stage, "note.md");
-		await writeFileAtomic(temp, text + byline(author), { mode: 0o600 });
+		await writeFileAtomic(temp, header + text + byline(author), {
+			mode: 0o600,
+		});
 		signal?.throwIfAborted();
 		await link(temp, join(cwd, path));
 	} finally {
@@ -130,7 +169,9 @@ export async function changeFoamNote(
 		!(await readFile(file)).equals(Buffer.from(stored))
 	)
 		throw Error("Note has local changes");
-	const text = stored.slice(0, -byline(author).length);
+	const note = stored.slice(0, -byline(author).length);
+	const header = note.match(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/)?.[0] ?? "";
+	const text = note.slice(header.length);
 	if (request.action === "inspect") return { path, author, revision, text };
 	if (request.revision !== revision)
 		throw Error("Stale note revision; inspect again");
@@ -167,7 +208,12 @@ export async function changeFoamNote(
 			await treeGit("read-tree", head);
 			let update: string[];
 			if (request.action === "edit") {
-				await writeFileAtomic(next, request.text + byline(author), {
+				checkBody(request.text);
+				// Preserve creation provenance and any manually added YAML. Legacy notes stay headerless.
+				const updated = header.replace(/^title: .*$/m, (line) =>
+					line === titleLine(text) ? titleLine(request.text) : line,
+				);
+				await writeFileAtomic(next, updated + request.text + byline(author), {
 					mode: 0o600,
 				});
 				const blob = (

@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { parseFrontmatter } from "@earendil-works/pi-coding-agent";
 import { expect, it } from "vitest";
 import { createFoamNote } from "../../extensions/pi-project-web/foam-create.js";
 
@@ -30,10 +31,26 @@ it("commits only the new attributed note and leaves an unrelated staged file alo
 		);
 		await writeFile(join(repo, "operator.md"), "in progress\n");
 		git("add", "--", "operator.md");
-		const note = await createFoamNote(repo, "Q", "finding");
-		expect(await readFile(join(repo, note.path), "utf8")).toBe(
-			"finding\n\nProject Web author: Q\n",
-		);
+		const title = 'Review: "yes" #1 ![[example]]';
+		const text = `# ${title}\n\nfinding`;
+		const sources = ["repo@abc: docs/#one", 'a "quoted" source'];
+		const note = await createFoamNote(repo, "Q", text, undefined, sources);
+		const stored = await readFile(join(repo, note.path), "utf8");
+		const { frontmatter, body } = parseFrontmatter(stored);
+		expect(frontmatter).toEqual({
+			title,
+			author: "Q",
+			created: expect.stringMatching(/^\d{4}-\d\d-\d\dT.*Z$/),
+			sources,
+		});
+		expect(body).toBe(`${text}\n\nProject Web author: Q`);
+		expect(stored.split("![[example]]")).toHaveLength(2);
+		await expect(
+			createFoamNote(repo, "Q", "---\nauthor: Fake\n---\nbody"),
+		).rejects.toThrow("frontmatter");
+		await expect(
+			createFoamNote(repo, "Q", "body", undefined, ["bad\nsource"]),
+		).rejects.toThrow("sources");
 		expect(git("log", "-1", "--format=%an")).toBe("Q");
 		expect(git("show", "--pretty=", "--name-only", "HEAD")).toBe(note.path);
 		expect(git("diff", "--cached", "--name-only")).toBe("operator.md");

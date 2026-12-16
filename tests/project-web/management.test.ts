@@ -88,7 +88,13 @@ it("does not expand existing write permissions or capture/recall by default", as
 it("requires a current own-note revision, preserves staging, and leaves deleted text recoverable", async () => {
 	vi.stubEnv("PROJECT_WEB_FOAM_MANAGE", "1");
 	const { call } = setup();
-	const { path } = await call({ action: "create", text: "one" });
+	const { path } = await call({
+		action: "create",
+		text: "one",
+		sources: ["work@abc"],
+	});
+	const before = git("show", `HEAD:${path}`);
+	expect(before).toContain('sources: ["work@abc"]');
 	const other = await createFoamNote(repo, "Other", "theirs");
 	await expect(call({ action: "inspect", path: other.path })).rejects.toThrow(
 		"Not your note",
@@ -105,6 +111,11 @@ it("requires a current own-note revision, preserves staging, and leaves deleted 
 	);
 	const updated = await call({ action: "inspect", path });
 	expect(updated.text).toBe("two");
+	expect(git("show", `HEAD:${path}`)).toBe(
+		before
+			.replace('title: "one"', 'title: "two"')
+			.replace("\none\n", "\ntwo\n"),
+	);
 	const original = await readFile(join(repo, path));
 	await writeFile(join(repo, path), "human edit");
 	await expect(
@@ -159,8 +170,8 @@ it.each([
 		if (action === "delete")
 			expect(git("ls-tree", "HEAD", "--", path)).toBe("");
 		else
-			expect(git("show", `HEAD:${path}`)).toBe(
-				"second\n\nProject Web author: Lead",
+			expect(git("show", `HEAD:${path}`)).toMatch(
+				/^---\ntitle: "second"\n[\s\S]*\n---\nsecond\n\nProject Web author: Lead$/,
 			);
 	} finally {
 		spy.mockRestore();
@@ -218,6 +229,7 @@ it("recalls one replaceable snapshot, cleared explicitly, and captures only revi
 	).toHaveLength(0);
 	ctx.ui.confirm.mockResolvedValue(true);
 	await capture();
-	expect(git("show", "--format=", "HEAD")).toContain("approved");
+	expect(git("show", "--format=", "HEAD")).toContain('title: "approved"');
+	expect(git("show", "--format=", "HEAD")).toContain("sources: []");
 	expect(git("show", "--format=", "HEAD")).not.toContain("draft");
 });
