@@ -7,6 +7,7 @@ import {
 	PANOPTICON_SPAWN_NAME_ENV,
 	SAFE_AGENT_NAME,
 } from "../../lib/agent-registry.js";
+import foamProjectWeb from "./foam.js";
 import { callNative } from "./native.js";
 import { createAttributed, getAttributedProvenance } from "./writer.js";
 
@@ -81,6 +82,7 @@ export default function projectWeb(pi: ExtensionAPI) {
 		process.env[PANOPTICON_SPAWN_NAME_ENV] !== undefined
 	)
 		return;
+	if (process.env.PROJECT_WEB_FOAM_BIN) return foamProjectWeb(pi);
 	pi.registerTool({
 		name: "project_web",
 		label: "Project Web",

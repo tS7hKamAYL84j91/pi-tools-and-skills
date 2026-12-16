@@ -1,9 +1,9 @@
-import {
-	getAgentDir,
-	type ExtensionAPI,
-} from "@earendil-works/pi-coding-agent";
 import { realpath } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
+import {
+	type ExtensionAPI,
+	getAgentDir,
+} from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { findCurrentAgentIdentity } from "../../lib/agent-identity.js";
 import { agentBaseName } from "../../lib/agent-names.js";
