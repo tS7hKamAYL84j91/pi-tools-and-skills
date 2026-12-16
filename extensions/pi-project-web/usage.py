@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import time
 
-ACTIONS = {'create', 'search', 'read', 'links', 'activate'}
+ACTIONS = {'create', 'search', 'read', 'links', 'activate', 'inspect', 'edit', 'delete'}
 
 
 def action(args):

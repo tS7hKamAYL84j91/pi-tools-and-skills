@@ -19,7 +19,9 @@ CALLS = [dict(action='read', note='ordinary'), dict(action='activate', path='fir
          dict(action='read', note='ordinary'), dict(action='activate', path='first.md'),
          dict(action='activate', path='second.md'), dict(action='activate', path=None),
          dict(action='activate', path='second.md'), dict(action='search', query='rdinar'),
-         dict(action='search', query='--workspace'), dict(action='links', note='ordinary')]
+         dict(action='search', query='--workspace'), dict(action='links', note='ordinary'),
+         dict(action='search', scope='content', query='nested-marker-281'),
+         dict(action='activate', path='composition.md'), dict(action='activate', path='cycle.md')]
 PAPER = 'Kirsh and Maglio, On Distinguishing Epistemic from Pragmatic Action, https://doi.org/10.1207/s15516709cog1804_1'
 EPISTEMIC = 'Early Rotations for Discovery (pp. 527–529): rotating a partially visible Tetris piece exposed its shape 150–300 ms before it would otherwise emerge.'
 PRAGMATIC = 'A competing account treats the same rotation as orienting the piece for its chosen placement; compare how often players rotate when the visible shape and column are ambiguous.'
@@ -63,7 +65,9 @@ def main():
         first = f'{A}\n\n{PAPER}\n\n{EPISTEMIC}\n\n{PRAGMATIC}'
         second = f'{B}\n\n{PAPER}\n\n{PRAGMATIC}\n\n{EPISTEMIC}'
         for name, content in [('first', first), ('second', second), ('ordinary', first.replace(A,HISTORY,1)),
-                              ('broken', '![[missing#^block]]'), ('oversize', 'x' * 16001)]:
+                              ('broken', '![[missing#^block]]'), ('oversize', 'x' * 16001),
+                              ('composition', '![[excerpt#^chosen]]'), ('cycle', '![[cycle]]'),
+                              ('excerpt', 'nested-marker-281 ^chosen\n\nUNSELECTED_281')]:
             (vault / f'{name}.md').write_text(f'# {name}\n\n{content}\n')
         (base / 'outside.md').write_text('OUTSIDE_MARKER_SHOULD_NOT_ESCAPE')
         (vault / 'alias.md').symlink_to(base / 'outside.md')
@@ -144,6 +148,11 @@ def main():
         assert [note['id'] for note in json.loads(tool_output(23))] == ['ordinary'], 'Foam ignored search query'
         assert 'option' in tool_output(25), 'option-like search must fail closed'
         assert json.loads(tool_output(27))['id'] == 'ordinary', 'wrong linked note'
+        assert json.loads(tool_output(29)) == [{'path': 'excerpt.md'}], 'content search did not find body'
+        receipt = json.loads(tool_output(31))
+        assert receipt['sourceCount'] == 2 and 'nested-marker-281' not in tool_output(31)
+        assert 'nested-marker-281' in active[31] and 'UNSELECTED_281' not in active[31]
+        assert 'Cyclic embed' in tool_output(33) and active[33] == active[31]
         assert not any('OUTSIDE_MARKER_SHOULD_NOT_ESCAPE' in b for b in bodies)
         history = session.read_text()
         assert HISTORY in history and all(marker not in history for marker in (A,B,EDITED)), 'active evidence was persisted'

@@ -8,6 +8,10 @@ structure and [Semantic Versioning](https://semver.org/spec/v2.0.0.html) apply.
 
 ## [Unreleased]
 
+### Added
+
+- Project Web: literal Markdown body search, bounded note and block embeds in activation, and separate opt-ins for startup recall, reviewed capture and revision-checked management of notes attributed to the same qualified Agent Hub name. Existing write opt-ins remain create-only.
+
 ### Fixed
 
 - Project Web now passes the search query to Foam before CLI flags, so results match note titles or aliases instead of listing unrelated notes.

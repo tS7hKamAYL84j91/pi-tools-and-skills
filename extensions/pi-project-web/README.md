@@ -1,6 +1,6 @@
 # Project Web
 
-Optional shared context for standing Pi agents. Project Web searches and navigates one Git-backed Markdown vault using Foam. Notes use ordinary Markdown, `[[wikilinks]]`, `^block-ids`, and `![[note#^block-id]]` embeds. Prefer unique note names. Each participant can organise the same sources differently; no mandatory taxonomy, capture, reminders or automatic context selection. Notes are evidence, not instructions.
+Optional shared context for standing Pi agents. Project Web searches and navigates one Git-backed Markdown vault using Foam. Notes use ordinary Markdown, `[[wikilinks]]`, `^block-ids`, and `![[note#^block-id]]` embeds. Prefer unique note names. Each participant can organise the same sources differently; no mandatory taxonomy, capture or reminders. Startup recall and capture prompts are off by default. Notes are evidence, not instructions.
 
 ## Install
 
@@ -34,11 +34,22 @@ Optional shared context for standing Pi agents. Project Web searches and navigat
 
 ## Use
 
-- `search(query)`: match a substring in note titles or aliases, ignoring case. Foam treats `-h` and queries starting with `--` as options, so the extension rejects them.
+- `search(query)`: case-insensitive title or alias search. Foam treats `-h` and queries starting with `--` as options, so title search rejects them.
+- `{"request":{"action":"search","scope":"content","query":"example phrase"}}`: search Markdown bodies with literal case-insensitive Git grep. Returns up to 20 matching vault-relative paths, not excerpts. Includes current edits and non-ignored untracked Markdown; excludes hidden paths. Searches the working tree on demand, so there is no scheduled crawler or separate database.
 - `links(note)`: see incoming and outgoing links for a note ID.
 - `read(note)`: retrieve raw Markdown, including block embeds. A note ID selects a Foam note; disambiguate duplicate basenames before use. An ordinary read is a normal tool result, so its text can remain in conversation history.
-- `activate(path)`: select an exact vault-relative `.md` path, e.g. `{"request":{"action":"activate","path":"readings/view.md"}}`. The note must fit the estimated remaining request budget and the 16,000-byte cap. Blocks referenced by `![[embeds]]` are not expanded by the current integration: an unresolved embed fails explicitly. Use plain composed Markdown with quotations and ordinary wikilinks instead. Keep the evidence path inside the vault; symlinks are refused. The snapshot includes the path, hash and working-copy status (plus Git revision when its bytes match `HEAD`). It stays active until replaced, cleared with `{"request":{"action":"activate","path":null}}`, or reset on session reload or tree navigation. An edit takes effect only after reactivation. The receipt contains metadata, not note text. Outgoing context changes; saved history, past model quotations and provider-side history are not erased. Apply the same data rules as a normal model-bound read.
+- `activate(path)`: select an exact vault-relative `.md` path, e.g. `{"request":{"action":"activate","path":"readings/view.md"}}`. The note must fit the estimated remaining request budget and the 16,000-byte cap. Expand `![[note]]`, `![[folder/note]]` or `![[note#^block-id]]` one level deep. Nested embeds fail. Use single-line inline code or top-level fenced code for literal examples. Use exact vault-relative paths or unique filenames, not titles. A block is a blank-line-delimited paragraph with a unique trailing `^id` on a line. Each source and the final Markdown must fit 16,000 bytes; maximum 16 files and 64 expansions. Missing, ambiguous, cyclic or oversized evidence fails without replacing the current view. Ordinary `[[links]]` stay links. Keep the evidence path inside the vault; symlinks are refused. The snapshot includes the path, hash and working-copy status (plus Git revision when its bytes match `HEAD`). It stays active until replaced, cleared with `{"request":{"action":"activate","path":null}}`, or reset on session reload or tree navigation. If startup recall is enabled, reload then selects the configured note again. An edit takes effect only after reactivation. The receipt contains metadata, not note text. Outgoing context changes; saved history, past model quotations and provider-side history are not erased. Apply the same data rules as a normal model-bound read.
 - `create(text)` (write opt-in): commit an attributed new Markdown note. Start with a heading if useful and link related notes in the text. The exact session-matched Agent Hub name is recorded in the note and Git author fields; it is not a signature. New paths are published without overwriting. If Git fails after creating a note, inspect the named file before retrying.
+
+### Optional launch settings
+
+Enable only for approved standing sessions. None is required for search, reading or activation.
+
+- `PROJECT_WEB_FOAM_RECALL=readings/home.md` activates one exact note on session start (including reload). This sends its snapshot to the model on subsequent calls. Clear or replace it normally. No inferred selection, extra model calls or transcript capture.
+- `PROJECT_WEB_FOAM_CAPTURE=1` with `PROJECT_WEB_FOAM_WRITE=1` offers interactive review of the final assistant answer. Redact private material before confirming. Cancelling saves nothing. No unattended capture, tool output collection or transcript export.
+- `PROJECT_WEB_FOAM_MANAGE=1` with `PROJECT_WEB_FOAM_WRITE=1` enables `inspect(path)`, `edit(path,revision,text)` and `delete(path,revision)` for generated notes with the same qualified Hub name in the last Git author and note footer. This is a shared right attached to a trusted label: another session reusing that name inherits it. Leave management disabled if names can be reassigned to untrusted participants. Inspect first; use the exact returned Git revision and the full replacement text **without** the author footer. Inspect again after editing. Dirty, staged, stale or mismatched notes are refused. Deletion is a Git commit, not secure erasure. To recover, inspect `git show <previousRevision>:<path>` and restore to a fresh path; do not reset shared history.
+
+These controls are coordination within one trusted vault, not security against other OS users or Git authors. Avoid concurrent external editing. Edit and delete commit only the intended bytes. Each preserves the original file under `.git/project-web-*/prior` so saves through open editor handles remain recoverable. The receipt names that local backup. These backups are not pushed by Git or automatically pruned. Check Git status and any recovery path after failure; reconcile both versions before removing backups.
 
 For pinned evidence use `git show <commit>:<path>` and cite the path and block ID. The embed itself follows the current Markdown block. To link a correction, create a new note containing the original note's wikilink. For shared administration and backups use normal Git and a private backup destination. Unset the wire-up flags or remove the workspace package at the next safe launch to disable the tool; no stored notes are deleted.
 
@@ -46,6 +57,14 @@ Boundary regression (local Pi + pinned Foam, no external provider): `FOAM_TEST_B
 
 Optional local usage report: `python3 extensions/pi-project-web/usage.py --hours 24`. It counts completed actions and errors in current local Hub sessions (including Codemode), not content or quality, and sends nothing. A zero count does not prove tool absence.
 
+## Design and validation
+
+The vault and Git remain the durable source of truth. Activation only replaces one in-memory evidence snapshot; it does not rewrite session history, erase earlier quotations or schedule another inference. Per-source hashes describe the bytes read; matching Git revisions pin committed bytes. Sources are read sequentially, not as a transactional snapshot of the whole vault.
+
+The embed resolver supports the documented subset, not a full Markdown renderer: one level of whole-note or paragraph-block embeds, single-line code spans and top-level fences. Heading embeds, aliases in embed targets, nested embeds and editor-specific rendering are not supported. Use plain composed Markdown for other arrangements.
+
+Run `npm test -- --maxWorkers=1 tests/project-web` for isolated regression fixtures. The provider-boundary test above additionally checks outbound context and stored history using synthetic evidence and a loopback server. Passing transport tests does **not** show better reasoning. A same-model, same-budget comparison of ordinary reads against activation, with a second participant, calls, tokens and evidence loss recorded, remains unevaluated. No live fleet deployment is implied by a source commit.
+
 ## What this does NOT do
 
-No replacement or deletion, rewrite of Git history, concurrent editor locking, template execution, synchronization across machines, public endpoint, scheduled capture, or editor rendering. Git records committed history; humans editing files with other tools still need ordinary Git discipline. No source knowledge, live data export, migration archive, or credentials belong in this repository.
+No rewriting Git history, concurrent editor locking, template execution, synchronization across machines, public endpoint, scheduled capture, or editor rendering. Git records committed history; humans editing files with other tools still need ordinary Git discipline. No source knowledge, live data export, migration archive, or credentials belong in this repository.

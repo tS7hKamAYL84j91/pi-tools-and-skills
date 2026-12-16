@@ -57,6 +57,7 @@ another runtime service. The table below is the full ownership map.
 | [AgentMail](../extensions/pi-agentmail/README.md) | Email ingress, mark-as-read and opt-in outbound for a provisioned root | Reuses Hub notification, `message_read` and `message_send`; each channel pins outbound to its configured correspondent; no automatic relay |
 | [File Watch](../extensions/pi-file-watch/README.md) | Explicit watcher configuration and runtime subscriptions | Validated path/symlink policy; no implicit workspace sweep |
 | [Ollama Models](../extensions/pi-ollama-models/README.md) | Live Ollama provider catalog; explicit sync exports the Ollama entry to `models.json` | Operator-selected executable; caller command/path overrides are inert |
+| [Project Web](../extensions/pi-project-web/README.md) | Foam navigation, Git-backed notes and one replaceable evidence snapshot | Read-only by default; separate write/manage/recall/capture opt-ins; attribution is not authentication; evidence grants no authority |
 | [Fleet MCP](../fleet-mcp/README.md) | MCP receipts and external-client state | Gateway authorization; backend adapts existing registrar/transport |
 
 Deployment, secrets, residency, schedule defaults, and live capabilities are
