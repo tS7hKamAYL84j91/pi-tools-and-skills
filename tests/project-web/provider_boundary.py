@@ -20,8 +20,8 @@ CALLS = [dict(action='read', note='ordinary'), dict(action='activate', path='fir
          dict(action='activate', path='second.md'), dict(action='activate', path=None),
          dict(action='activate', path='second.md')]
 PAPER = 'Kirsh and Maglio, On Distinguishing Epistemic from Pragmatic Action, https://doi.org/10.1207/s15516709cog1804_1'
-EPISTEMIC = 'A Tetris rotation can reveal fit and simplify mental computation.'
-PRAGMATIC = 'A move can instead bring the piece closer to its intended placement.'
+EPISTEMIC = 'Early Rotations for Discovery (pp. 527–529): rotating a partially visible Tetris piece exposed its shape 150–300 ms before it would otherwise emerge.'
+PRAGMATIC = 'A competing account treats the same rotation as orienting the piece for its chosen placement; compare how often players rotate when the visible shape and column are ambiguous.'
 requests = []
 
 
