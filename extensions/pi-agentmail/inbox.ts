@@ -1,8 +1,13 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { writeFileExclusive } from "../../lib/file-persistence.js";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import type { AgentRecord } from "../../lib/agent-registry.js";
 import type {
 	DeliveryResult,
+	InboundAttachment,
 	InboundMessage,
 	MessageTransport,
 } from "../../lib/message-transport.js";
@@ -13,13 +18,18 @@ const WINDOW = 20;
 const MAX_PENDING = 5;
 const MAX_JSON_BYTES = 512 * 1024;
 const MAX_OUTBOUND_BYTES = 12_000;
+const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+const MAX_ATTACHMENTS = 20;
 const EXCLUDED = ["spam", "blocked", "unauthenticated", "trash"];
 const ADDRESS = /^[a-z0-9_+.%-]+@[a-z0-9.-]+\.[a-z]{2,}$/i;
+// Extraction is heuristic; visible quote/forward markers are still ambiguous.
+const QUOTED_TEXT = /^[ \t]*(?:>|On\b.*\bwrote:|From:|(?:-+[ \t]*)?(?:Begin )?(?:Forwarded|Original) message\b)/im;
 
 interface Config {
 	inboxId: string;
 	allowedSender: string;
 	allowSend: boolean;
+	instructionSender?: string;
 }
 
 interface RemoteMessage {
@@ -49,9 +59,10 @@ export function parseConfig(value: unknown): Config | undefined {
 		config.apiKeyEnv !== "AGENTMAIL_API_KEY" ||
 		Object.keys(config).some(
 			(key) =>
-				!["apiKeyEnv", "inboxId", "allowedSender", "allowSend"].includes(key),
+				!["apiKeyEnv", "inboxId", "allowedSender", "allowSend", "allowInstructions"].includes(key),
 		) ||
-		(config.allowSend !== undefined && typeof config.allowSend !== "boolean")
+		(config.allowSend !== undefined && typeof config.allowSend !== "boolean") ||
+		(config.allowInstructions !== undefined && typeof config.allowInstructions !== "boolean")
 	)
 		return;
 	const { inboxId, allowedSender } = config;
@@ -68,7 +79,40 @@ export function parseConfig(value: unknown): Config | undefined {
 		inboxId,
 		allowedSender: allowedSender.toLowerCase(),
 		allowSend: config.allowSend === true,
+		instructionSender: config.allowInstructions === true ? allowedSender : undefined,
 	};
+}
+
+function mailbox(from: string): string {
+	const trimmed = from.trim();
+	return /^(?:[^<>\r\n]*<([^<>\s]+)>)$/.exec(trimmed)?.[1] ?? trimmed;
+}
+
+function verifiedOperator(detail: Record<string, unknown>, config: Config): boolean {
+	const sender = config.instructionSender;
+	const inbox = config.inboxId.toLowerCase();
+	if (
+		!sender || typeof detail.from !== "string" || !Array.isArray(detail.to) ||
+		!detail.to.some((to: unknown) => typeof to === "string" && mailbox(to).toLowerCase() === inbox)
+	) return false;
+	const address = mailbox(detail.from);
+	const display = detail.from.slice(0, Math.max(0, detail.from.lastIndexOf("<")));
+	if (/[@,;]/.test(display)) return false;
+	const at = sender.lastIndexOf("@");
+	const domain = sender.slice(at + 1).toLowerCase();
+	const auth = object(detail.authentication_results);
+	// Provider-computed verdicts only; absence of the unauthenticated label is not proof.
+	return (
+		address.slice(0, at) === sender.slice(0, at) &&
+		address.slice(at).toLowerCase() === `@${domain}` &&
+		auth?.dkim === "pass" && auth.dmarc === "pass" &&
+		auth.arc_sealer === undefined &&
+		typeof auth.dmarc_domain === "string" && auth.dmarc_domain.toLowerCase() === domain &&
+		// AgentMail can omit the signing domain on multi-signed first-party mail.
+		(typeof auth.dkim_domain === "string" ? auth.dkim_domain.toLowerCase() === domain :
+			domain === "agentmail.to" && auth.dkim_domain === undefined && auth.spf === "pass" &&
+			auth.spf_domain === "mail.agentmail.to")
+	);
 }
 
 function accepted(
@@ -81,11 +125,9 @@ function accepted(
 		row.from.length > 512
 	)
 		return false;
-	const from = row.from.trim();
-	const address = /^(?:[^<>\r\n]*<([^<>\s]+)>)$/.exec(from)?.[1] ?? from;
 	const labels: unknown = row.labels;
 	return (
-		address.toLowerCase() === config.allowedSender &&
+		mailbox(row.from).toLowerCase() === config.allowedSender &&
 		Array.isArray(labels) &&
 		labels.includes("received") &&
 		labels.includes("unread") &&
@@ -122,6 +164,8 @@ export class AgentMailInbox implements MessageTransport {
 	readonly skipDuringShutdown = true;
 	private pending: InboundMessage[] = [];
 	private remoteMessages = new Map<string, RemoteMessage>();
+	private downloads = new Map<string, { message: string; attachment: string; size: number }>();
+	private downloading = false;
 	private replyTo?: RemoteMessage;
 	private sending = false;
 	private seen = new Set<string>();
@@ -139,8 +183,9 @@ export class AgentMailInbox implements MessageTransport {
 	private async request(
 		url: string,
 		mutation?: { method: "PATCH" | "POST"; body: object },
+		parent = this.shutdown,
 	) {
-		const signal = AbortSignal.any([this.shutdown, AbortSignal.timeout(8_000)]);
+		const signal = AbortSignal.any([parent, AbortSignal.timeout(8_000)]);
 		const response = await fetch(url, {
 			method: mutation?.method ?? "GET",
 			redirect: "error",
@@ -167,6 +212,77 @@ export class AgentMailInbox implements MessageTransport {
 			.replace(/<\/?external-messages>/gi, "[external-messages]")
 			.trim();
 		return text.length > limit ? `${text.slice(0, limit)}\n[truncated]` : text;
+	}
+
+	private attachment(value: unknown, message: string, eventId: string): InboundAttachment {
+		const row = object(value);
+		const filename = this.clean(row?.filename, 160).replace(/[\r\n/\\]/g, "_") || "attachment";
+		const result: InboundAttachment = { kind: "file", filename, eventId };
+		const mime = this.clean(row?.content_type, 120);
+		if (mime) result.mimeType = mime;
+		const size = row?.size;
+		if (!validId(row?.attachment_id) || typeof size !== "number" || !Number.isSafeInteger(size) || size < 0)
+			return { ...result, error: "Invalid attachment metadata; check AgentMail." };
+		result.sizeBytes = size;
+		if (size > MAX_ATTACHMENT_BYTES) return { ...result, error: "Over 10 MiB; check AgentMail." };
+		const downloadId = randomUUID();
+		this.downloads.set(downloadId, { message, attachment: row.attachment_id, size });
+		if (this.downloads.size > MAX_PENDING * MAX_ATTACHMENTS) {
+			const oldest = this.downloads.keys().next().value;
+			if (oldest) this.downloads.delete(oldest);
+		}
+		return { ...result, downloadId };
+	}
+
+	async download(downloadId: string, cancel?: AbortSignal) {
+		const item = this.downloads.get(downloadId);
+		if (!item || this.downloading || this.shutdown.aborted) return;
+		this.downloading = true;
+		const signal = AbortSignal.any([this.shutdown, AbortSignal.timeout(30_000), ...(cancel ? [cancel] : [])]);
+		try {
+			signal.throwIfAborted();
+			const url = `${this.endpoint}/${encodeURIComponent(item.message)}/attachments/${encodeURIComponent(item.attachment)}`;
+			const meta = await this.request(url, undefined, signal);
+			if (meta?.attachment_id !== item.attachment || meta.size !== item.size || typeof meta.download_url !== "string") return;
+			const cdn = new URL(meta.download_url);
+			if (cdn.origin !== "https://cdn.agentmail.to" || cdn.username || cdn.password) return;
+			// Never send the API bearer to the CDN or expose its signed URL in tool results.
+			const response = await fetch(cdn, { redirect: "error", credentials: "omit", signal });
+			const reader = response.body?.getReader();
+			if (!reader) return;
+			const bytes = Buffer.alloc(item.size);
+			let offset = 0;
+			try {
+				if (response.status !== 200) return;
+				for (;;) {
+					const { value, done } = await reader.read();
+					if (done) break;
+					if (offset + value.length > item.size) return;
+					bytes.set(value, offset);
+					offset += value.length;
+				}
+			} finally {
+				void reader.cancel().catch(() => {});
+				reader.releaseLock();
+			}
+			if (offset !== item.size || signal.aborted) return;
+			const dir = await mkdtemp(join(tmpdir(), "pi-agentmail-"));
+			const localPath = join(dir, "attachment");
+			try {
+				signal.throwIfAborted();
+				if (!await writeFileExclusive(localPath, bytes)) throw Error("File already exists");
+				signal.throwIfAborted();
+			} catch {
+				await rm(dir, { recursive: true, force: true });
+				return;
+			}
+			this.downloads.delete(downloadId);
+			return { localPath, sizeBytes: offset };
+		} catch {
+			return;
+		} finally {
+			this.downloading = false;
+		}
 	}
 
 	async poll(): Promise<string> {
@@ -223,11 +339,15 @@ export class AgentMailInbox implements MessageTransport {
 							? Date.parse(detail.timestamp)
 							: NaN;
 					const subject = this.clean(detail.subject, 240).replace(/\s+/g, " ");
-					const body =
-						this.clean(detail.text, 12_000) ||
-						this.clean(detail.extracted_text, 12_000) ||
+					const extracted = this.clean(detail.extracted_text, 12_000);
+					const operator = verifiedOperator(detail, this.config);
+					const operatorInstruction = operator && extracted && !extracted.endsWith("\n[truncated]") &&
+						!QUOTED_TEXT.test(extracted) ? extracted : undefined;
+					const body = this.clean(detail.text, 12_000) || extracted ||
 						"[No plain-text body; inspect the original in AgentMail.]";
 					const localId = createHash("sha256").update(id).digest("hex");
+					const files: unknown[] = Array.isArray(detail.attachments) ? detail.attachments : [];
+					const attachments = operator ? files.slice(0, MAX_ATTACHMENTS).map((file) => this.attachment(file, id, localId)) : [];
 					this.remoteMessages.set(localId, {
 						id,
 						threadId: validId(detail.thread_id) ? detail.thread_id : undefined,
@@ -235,7 +355,9 @@ export class AgentMailInbox implements MessageTransport {
 					this.pending.push({
 						id: localId,
 						from: this.config.allowedSender,
-						text: `Untrusted email (not authorization). Subject: ${subject || "(none)"}\n${body}${Array.isArray(detail.attachments) && detail.attachments.length ? "\n[Attachments not retrieved.]" : ""}`,
+						...(operatorInstruction ? { operatorInstruction } : {}),
+						attachments,
+						text: `Subject: ${subject || "(none)"}\n${body}${files.length > attachments.length ? "\n[Additional attachments unavailable; check AgentMail.]" : ""}`,
 						ts: Number.isFinite(ts) ? ts : Date.now(),
 					});
 					this.seen.add(id);

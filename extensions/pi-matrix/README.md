@@ -115,12 +115,9 @@ The formatter accepts a Markdown subset and emits both a Matrix-safe HTML fragme
 
 Supported Matrix media message types: `m.image`, `m.file`, `m.audio`, and `m.video`.
 
-When a trusted sender sends an image, PDF, or other allowed file, `message_read` includes metadata and a local path, for example:
-
-```text
-[22:10:00] [matrix:matrix:jim] see attached
-  - attachment:image filename="photo.png" mime="image/png" size=12345 path="/home/me/.pi/agent/matrix-attachments/.../photo.png" mxc="mxc://example/media" event="$event"
-```
+When a trusted sender sends an image, PDF, or other allowed file, `message_read`
+includes an `attachments` array in the message record, with fields such as
+`kind`, `filename`, `mimeType`, and `localPath` when downloaded.
 
 Use the built-in `read` tool on the local path to inspect images or text/PDF files when needed.
 

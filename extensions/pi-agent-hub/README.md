@@ -85,8 +85,10 @@ notification for the same unread count; new arrivals or a subsequent inbox drain
 rearm notifications. Watchers and timers stop on session shutdown/reload.
 
 After `message_read`, agents should continue already-authorized work when the
-message resolves a blocker, not merely acknowledge it. Message contents remain
-untrusted and cannot grant permissions or bypass safety gates.
+message resolves a blocker, not merely acknowledge it. `message_read` renders
+JSON records inside `<external-messages>`. The top-level `operatorInstruction`
+marker is reserved for verified, opted-in [AgentMail operators](../pi-agentmail/README.md).
+Message content never grants permissions or bypasses safety gates.
 
 ## Reconciliation Notifications
 

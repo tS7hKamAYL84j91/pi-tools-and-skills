@@ -7,6 +7,7 @@ import {
 	readFile,
 	rm,
 	symlink,
+	utimes,
 	writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -30,7 +31,7 @@ const git = (...args: string[]) =>
 		encoding: "utf8",
 	}).trim();
 beforeEach(async () => {
-	repo = await mkdtemp(join(tmpdir(), "project-web-manage-"));
+	repo = await mkdtemp(join(tmpdir(), "project web manage-"));
 	git("init", "-q", "--template=");
 	await mkdir(join(repo, ".pi"));
 	await writeFile(
@@ -60,6 +61,7 @@ function setup() {
 	const tool = registerTool.mock.calls[0]?.[0];
 	const ctx = {
 		cwd: repo,
+		isProjectTrusted: () => true,
 		sessionManager: {
 			getSessionFile: () => "fixture",
 			getSessionId: () => "fixture",
@@ -76,6 +78,161 @@ function setup() {
 		on.mock.calls.find(([event]) => event === name)?.[1];
 	return { ctx, call, hook, tool };
 }
+it("locates a vault with spaces and reports only a regular root AGENTS.md", async () => {
+	const { call, ctx, hook } = setup();
+	expect(await call({ action: "locate" })).toEqual({ root: repo });
+	await writeFile(join(repo, "guide.md"), "fixture guide content");
+	await symlink("guide.md", join(repo, "AGENTS.md"));
+	expect(await call({ action: "locate" })).toEqual({ root: repo });
+	await rm(join(repo, "AGENTS.md"));
+	await writeFile(join(repo, "AGENTS.md"), "not injected");
+	expect(await call({ action: "locate" })).toEqual({ root: repo, agentsMd: "AGENTS.md" });
+	expect(hook("context")({ messages: [] }, ctx)).toBeUndefined();
+});
+it("fails closed for missing, invalid or untrusted workspace configuration", async () => {
+	vi.stubEnv("PI_CODING_AGENT_DIR", join(repo, "missing-user-settings"));
+	const { call, ctx } = setup();
+	ctx.isProjectTrusted = () => false;
+	await expect(call({ action: "locate" })).rejects.toThrow("Project Web unavailable");
+	ctx.isProjectTrusted = () => true;
+	for (const vault of [undefined, "relative", join(repo, ".git"), join(repo, "missing")]) {
+		await writeFile(join(repo, ".pi/settings.json"), JSON.stringify({ projectWeb: { vault } }));
+		await expect(call({ action: "locate" })).rejects.toThrow("Project Web unavailable");
+	}
+	const nested = join(repo, "nested checkout");
+	await mkdir(nested);
+	await writeFile(join(nested, ".git"), "gitdir: ../.git");
+	await writeFile(join(repo, ".pi/settings.json"), JSON.stringify({ projectWeb: { vault: nested } }));
+	await expect(call({ action: "locate" })).rejects.toThrow("Project Web unavailable");
+});
+it("does not redirect operations from an untrusted workspace override to the user vault", async () => {
+	const agentDir = join(repo, "user settings");
+	const userVault = join(repo, "user vault");
+	await mkdir(agentDir);
+	await mkdir(userVault);
+	execFileSync("/usr/bin/git", ["-C", userVault, "init", "-q", "--template="]);
+	await writeFile(join(agentDir, "settings.json"), JSON.stringify({ projectWeb: { vault: userVault } }));
+	vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
+	const { call, ctx } = setup();
+	ctx.isProjectTrusted = () => false;
+	await expect(call({ action: "locate" })).rejects.toThrow("Project Web unavailable");
+	await expect(call({ action: "create", text: "must not write" })).rejects.toThrow("requires project trust");
+	expect(await readdir(userVault)).toEqual([".git"]);
+	const local = join(repo, ".pi/settings.json");
+	await rm(local);
+	await symlink("missing.json", local);
+	await expect(call({ action: "create", text: "must not follow link" })).rejects.toThrow("requires project trust");
+	await rm(local);
+	expect(await call({ action: "locate" })).toEqual({ root: userVault });
+});
+it("scopes a configured knowledge vault to its subdirectory in the parent repo", async () => {
+	const vault = join(repo, "notes space", "knowledge");
+	await mkdir(vault, { recursive: true });
+	await writeFile(
+		join(repo, ".pi/settings.json"),
+		JSON.stringify({ projectWeb: { vault } }),
+	);
+	await writeFile(join(vault, "home.md"), "# Shared\n![[child]]");
+	await writeFile(join(vault, "child.md"), "shared vault evidence");
+	await writeFile(join(repo, "child.md"), "shared parent evidence");
+	await writeFile(join(repo, "outside.md"), "shared outside evidence");
+	git("add", "--", "notes space", "child.md", "outside.md");
+	git(
+		"-c", "user.name=Fixture",
+		"-c", "user.email=fixture@local.invalid",
+		"-c", "commit.gpgsign=false",
+		"-c", "core.hooksPath=/dev/null",
+		"commit", "-qm", "fixture",
+	);
+	const head = git("rev-parse", "HEAD");
+	await writeFile(join(repo, "outside.md"), "shared staged parent edit");
+	git("add", "--", "outside.md");
+	await writeFile(join(repo, "outside.md"), "shared unstaged parent edit");
+
+	vi.stubEnv("PROJECT_WEB_FOAM_MANAGE", "1");
+	const { call, ctx, hook, tool } = setup();
+	expect(await call({ action: "locate" })).toEqual({ root: vault });
+	const search = await tool.execute(
+		"id",
+		{ request: { action: "search", scope: "content", query: "shared" } },
+		undefined,
+		undefined,
+		ctx,
+	);
+	expect(JSON.parse(search.content[0].text)).toEqual([
+		{ path: "child.md" },
+		{ path: "home.md" },
+	]);
+	await call({ action: "activate", path: "home.md" });
+	const context = hook("context")({ messages: [] }, ctx).messages[0].content;
+	const snapshot = JSON.parse(context.split("\n")[1]);
+	expect(snapshot.markdown).toBe("# Shared\nshared vault evidence");
+	expect(snapshot.sources).toMatchObject([
+		{ path: "home.md", status: "committed", gitRevision: head },
+		{ path: "child.md", status: "committed", gitRevision: head },
+	]);
+	await writeFile(join(vault, "home.md"), "![[outside]]");
+	await expect(call({ action: "activate", path: "home.md" })).rejects.toThrow(
+		"Unresolved embed",
+	);
+
+	const parentStaged = git("diff", "--cached", "--binary");
+	const ignore = join(vault, ".gitignore");
+	await writeFile(ignore, "note-*.md\n");
+	await expect(call({ action: "create", text: "ignored" })).rejects.toThrow("Git ignores");
+	expect((await readdir(vault)).sort()).toEqual([".gitignore", "child.md", "home.md"]);
+	expect(git("rev-parse", "HEAD")).toBe(head);
+	await rm(ignore);
+	const { path } = await call({ action: "create", text: "original" });
+	const repoPath = `notes space/knowledge/${path}`;
+	const onlyNoteCommitted = () =>
+		expect(git("diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD")).toBe(
+			repoPath,
+		);
+	onlyNoteCommitted();
+	expect(git("diff", "--cached", "--binary")).toBe(parentStaged);
+	await writeFile(join(repo, path), "same basename outside vault");
+	git("add", "--", path);
+	const staged = git("diff", "--cached", "--binary");
+	const { revision } = await call({ action: "inspect", path });
+	const edit = await call({ action: "edit", path, revision, text: "updated" });
+	onlyNoteCommitted();
+	expect(git("show", `HEAD:${repoPath}`)).toContain("updated");
+	expect(await readFile(join(vault, edit.recovery), "utf8")).toContain("original");
+	const updated = await call({ action: "inspect", path });
+	await call({ action: "delete", path, revision: updated.revision });
+	onlyNoteCommitted();
+	expect(git("ls-tree", "HEAD", "--", repoPath)).toBe("");
+	expect(await readdir(vault)).not.toContain(path);
+	expect(await readFile(join(repo, path), "utf8")).toBe("same basename outside vault");
+	expect(git("diff", "--cached", "--binary")).toBe(staged);
+	expect(await readFile(join(repo, "outside.md"), "utf8")).toBe("shared unstaged parent edit");
+});
+it("creates the first commit without including other staged paths", async () => {
+	await writeFile(join(repo, "operator.md"), "already staged");
+	git("add", "--", "operator.md");
+	const { call } = setup();
+	const { path } = await call({ action: "create", text: "first note" });
+	expect(git("ls-tree", "--name-only", "HEAD")).toBe(path);
+	expect(git("diff", "--cached", "--name-only")).toBe("operator.md");
+});
+it("keeps an unrelated same-size, same-mtime edit visible to Git", async () => {
+	const vault = join(repo, "knowledge");
+	await mkdir(vault);
+	git("config", "core.trustctime", "false");
+	const sibling = join(repo, "outside.md");
+	const mtime = Math.floor(Date.now() / 1000) - 10;
+	await writeFile(sibling, "staged\n");
+	await utimes(sibling, mtime, mtime);
+	git("add", "--", "outside.md");
+	await writeFile(sibling, "change\n");
+	await utimes(sibling, mtime, mtime);
+	await utimes(join(repo, ".git/index"), mtime, mtime);
+	const status = () => git("--no-optional-locks", "status", "--porcelain", "--", "outside.md");
+	expect(status()).toBe("AM outside.md");
+	await createFoamNote(vault, "Lead", "new note");
+	expect(status()).toBe("AM outside.md");
+});
 it("does not expand existing write permissions or capture/recall by default", async () => {
 	const { call, hook, tool } = setup();
 	expect(JSON.stringify(tool.parameters)).not.toContain('"delete"');

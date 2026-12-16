@@ -18,6 +18,7 @@ structure and [Semantic Versioning](https://semver.org/spec/v2.0.0.html) apply.
 
 ### Changed
 
+- Project Web supports vault subdirectories tracked directly by a parent Git checkout, without a nested `.git`; note commits exclude unrelated staged paths.
 - Fleet MCP workspace routing no longer requires a Zellij pane. Registered native Agent Hub peers remain subject to the same workspace, namespace, visibility, and liveness checks.
 
 ## [2.0.0] - 2026-12-11

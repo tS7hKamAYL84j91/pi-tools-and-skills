@@ -61,6 +61,7 @@ it("limits worker registration to an opted-in session, with no capture, recall o
 	expect(registerTool).toHaveBeenCalledOnce();
 	const tool = registerTool.mock.calls[0]?.[0];
 	expect(JSON.stringify(tool.parameters)).toContain('"sources"');
+	expect(JSON.stringify(tool.parameters)).toContain('"locate"');
 	expect(JSON.stringify(tool.parameters)).not.toContain('"delete"');
 	expect(on.mock.calls.map(([key]) => key)).toEqual([
 		"session_start",
@@ -70,7 +71,7 @@ it("limits worker registration to an opted-in session, with no capture, recall o
 	await expect(
 		tool.execute(
 			"id",
-			{ request: { action: "activate", path: null } },
+			{ request: { action: "locate" } },
 			undefined,
 			undefined,
 			ctx("other"),

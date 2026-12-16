@@ -35,6 +35,14 @@ describe("Kanban directory resolution", () => {
 		);
 	});
 
+	it("uses the configured renamed kanban directory ahead of the fallback", () => {
+		const board = join(tmpDir, "kanban");
+		mkdirSync(board);
+		mkdirSync(join(tmpDir, "pi-kanban"));
+		process.env.KANBAN_DIR = board;
+		expect(boardLogPath()).toBe(join(board, "board.events.jsonl"));
+	});
+
 	it("uses the strict pi-kanban cwd fallback", () => {
 		mkdirSync(join(tmpDir, "kanban"), { recursive: true });
 		mkdirSync(join(tmpDir, "pi-kanban"), { recursive: true });

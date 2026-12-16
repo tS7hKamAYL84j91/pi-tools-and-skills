@@ -13,7 +13,7 @@ AgentMail, Automations, File Watch, and Kanban are project-scoped in the setup h
 | Schedule work or manage workspace context | [Automations](pi-automations/README.md) |
 | Give a human an overview of active tasks | [Kanban](pi-kanban/README.md) |
 | Receive or send messages through a configured Matrix channel | [Matrix](pi-matrix/README.md) |
-| Receive email or enable opt-in replies through Agent Hub | [AgentMail](pi-agentmail/README.md) |
+| Receive email, opt in to operator instructions and attachment downloads, or enable replies through Agent Hub | [AgentMail](pi-agentmail/README.md) |
 | Get notified when explicitly watched files change | [File Watch](pi-file-watch/README.md) |
 | Switch models for a prompt and restore the previous model afterward | [Boost](pi-boost/README.md) |
 | Search, activate and manage shared Git-backed Markdown notes with Foam | [Project Web](pi-project-web/README.md) |

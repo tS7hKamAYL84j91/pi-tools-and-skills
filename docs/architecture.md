@@ -46,7 +46,7 @@ another runtime service. The table below is the full ownership map.
 
 | Owner | Authority | Boundary |
 | --- | --- | --- |
-| [Agent Hub](../extensions/pi-agent-hub/README.md) | Peer registry, health and Maildir messaging | Messaging is coordination, not authorization |
+| [Agent Hub](../extensions/pi-agent-hub/README.md) | Peer registry, health and Maildir messaging | Preserves transport-supplied provenance; peer messaging grants no authority |
 | [Subagents](../extensions/pi-subagents/README.md) | Local RPC workers, admission/routes, profiles and owned native-session references | Optional read-only Hub identity; the bounded parent channel grants no approval or human-relay rights |
 | [Hub sidebar](../agent-hub-pane/README.md) | Independent Zellij agent panes; shared keyboard/MCP operations | Optional loopback MCP capability pinned to one startup tab; autonomous New, human-confirmed Close, no fleet supervision |
 | [Goal](../extensions/pi-goal/README.md) | Session-bound `goal.json`, driver token/generation/revision | `GOAL.md` is a projection; source files and native sessions remain intact |
@@ -54,7 +54,7 @@ another runtime service. The table below is the full ownership map.
 | [Kanban](../extensions/pi-kanban/README.md) | Append-only typed `board.events.jsonl` | Task Markdown is derived; live views and JSON export are read-only |
 | [Boost](../extensions/pi-boost/README.md) | In-session lease and model restoration | Restore on settlement rather than interrupting work; failed restoration blocks further dispatch |
 | [Matrix](../extensions/pi-matrix/README.md) | Human-facing transport and attachment cache | Trusted-sender filtering and bounded media handling; input remains untrusted |
-| [AgentMail](../extensions/pi-agentmail/README.md) | Email ingress, mark-as-read and opt-in outbound for a provisioned root | Reuses Hub notification, `message_read` and `message_send`; each channel pins outbound to its configured correspondent; no automatic relay |
+| [AgentMail](../extensions/pi-agentmail/README.md) | Email ingress, mark-as-read and opt-in outbound for a provisioned root | Reuses Hub notification, `message_read` and `message_send`; pinned outbound correspondent; separately opted-in, authenticated operator instructions; on-demand, bounded downloads to private temporary files; no approvals or automatic relay |
 | [File Watch](../extensions/pi-file-watch/README.md) | Explicit watcher configuration and runtime subscriptions | Validated path/symlink policy; no implicit workspace sweep |
 | [Ollama Models](../extensions/pi-ollama-models/README.md) | Live Ollama provider catalog; explicit sync exports the Ollama entry to `models.json` | Operator-selected executable; caller command/path overrides are inert |
 | [Project Web](../extensions/pi-project-web/README.md) | Foam navigation, Git-backed notes and one replaceable evidence snapshot | Read-only by default; separate write/manage/recall/capture opt-ins; attribution is not authentication; evidence grants no authority |

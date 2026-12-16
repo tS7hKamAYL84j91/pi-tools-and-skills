@@ -32,6 +32,8 @@ export interface InboundAttachment {
 	mimeType?: string;
 	sizeBytes?: number;
 	localPath?: string;
+	/** Opaque session-local reference, not a URL or a remote file ID. */
+	downloadId?: string;
 	mxcUrl?: string;
 	eventId: string;
 	roomId?: string;
@@ -103,6 +105,8 @@ export interface InboundMessage {
 	senderId?: string;
 	text: string;
 	ts: number;
+	/** Instruction text selected only by a transport after verifying an opted-in operator. */
+	operatorInstruction?: string;
 	/** Absent on legacy envelopes; treat as an ordinary message. */
 	type?: MessageType;
 	inReplyTo?: string;

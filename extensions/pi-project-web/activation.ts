@@ -3,6 +3,7 @@ import { constants } from "node:fs";
 import { open, realpath } from "node:fs/promises";
 import { basename, isAbsolute, join } from "node:path";
 import { spawnRuntimeChildProcess } from "../../lib/runtime-child-process.js";
+import { findVaultGit } from "./vault-git.js";
 
 const LIMIT = 16_000;
 const sha256 = (text: string) =>
@@ -136,15 +137,13 @@ export async function activationSnapshot(
 	if (!rootText.trim())
 		throw Error(`Evidence file ${JSON.stringify(path)} is empty`);
 
+	const repo = await findVaultGit(vault);
 	const git = (args: string[]) => {
 		const timeout = AbortSignal.timeout(5_000);
 		return spawnRuntimeChildProcess({
 			command: "/usr/bin/git",
-			args: [
-				`--git-dir=${join(vault, ".git")}`,
-				`--work-tree=${vault}`,
-				...args,
-			],
+			args: [...repo.args, ...args],
+			env: repo.env,
 			cwd: vault,
 			label: "Project Web evidence",
 			signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
@@ -176,7 +175,7 @@ export async function activationSnapshot(
 					`Could not inspect Git provenance for ${JSON.stringify(rel)}`,
 				);
 			if (tracked.stdout) {
-				const stored = await git(["cat-file", "blob", `${commit}:${rel}`]);
+				const stored = await git(["cat-file", "blob", `${commit}:./${rel}`]);
 				if (!stored.ok)
 					throw Error(
 						`Could not read committed bytes for ${JSON.stringify(rel)}`,

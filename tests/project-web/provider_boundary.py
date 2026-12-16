@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import queue
+import shlex
 import subprocess
 import tempfile
 import threading
@@ -21,7 +22,9 @@ CALLS = [dict(action='read', note='ordinary'), dict(action='activate', path='fir
          dict(action='activate', path='second.md'), dict(action='search', query='rdinar'),
          dict(action='search', query='--workspace'), dict(action='links', note='ordinary'),
          dict(action='search', scope='content', query='nested-marker-281'),
-         dict(action='activate', path='composition.md'), dict(action='activate', path='cycle.md')]
+         dict(action='activate', path='composition.md'), dict(action='activate', path='cycle.md'),
+         dict(action='locate'), None]
+UNLINKED = 'unlinked discovery phrase 3611'
 PAPER = 'Kirsh and Maglio, On Distinguishing Epistemic from Pragmatic Action, https://doi.org/10.1207/s15516709cog1804_1'
 EPISTEMIC = 'Early Rotations for Discovery (pp. 527–529): rotating a partially visible Tetris piece exposed its shape 150–300 ms before it would otherwise emerge.'
 PRAGMATIC = 'A competing account treats the same rotation as orienting the piece for its chosen placement; compare how often players rotate when the visible shape and column are ambiguous.'
@@ -43,8 +46,16 @@ class Provider(BaseHTTPRequestHandler):
         finish = 'stop'
         if index % 2 == 0 and index // 2 < len(CALLS):
             finish = 'tool_calls'
+            call = CALLS[index // 2]
+            if call is None:
+                location = next(m['content'] for m in reversed(payload['messages']) if m['role'] == 'tool')
+                root = json.loads(location)['root']
+                command = shlex.join(['rg', '-F', '--', UNLINKED, root])
+                name, arguments = 'bash', {'command': command}
+            else:
+                name, arguments = 'project_web', {'request': call}
             delta = {'role': 'assistant', 'tool_calls': [dict(index=0, id=f'call_{index}', type='function',
-                     function=dict(name='project_web', arguments=json.dumps({'request': CALLS[index // 2]})))]}
+                     function=dict(name=name, arguments=json.dumps(arguments)))]}
         chunks = [dict(meta, choices=[dict(index=0, delta=delta, finish_reason=None)]),
                   dict(meta, choices=[dict(index=0, delta={}, finish_reason=finish)])]
         self.send_response(200)
@@ -59,16 +70,18 @@ def main():
     os.umask(0o077)
     with tempfile.TemporaryDirectory(prefix='project-web-provider-') as tmp, ThreadingHTTPServer(('127.0.0.1', 0), Provider) as server:
         base = Path(tmp)
-        vault = base / 'vault'
+        vault = base / 'vault with spaces'
         vault.mkdir()
         subprocess.run(['/usr/bin/git', '-C', str(vault), 'init', '-q', '--template='], check=True)
         first = f'{A}\n\n{PAPER}\n\n{EPISTEMIC}\n\n{PRAGMATIC}'
         second = f'{B}\n\n{PAPER}\n\n{PRAGMATIC}\n\n{EPISTEMIC}'
-        for name, content in [('first', first), ('second', second), ('ordinary', first.replace(A,HISTORY,1)),
+        for name, content in [('first', first), ('second', second), ('ordinary', first.replace(A,HISTORY,1) + '\n\n[[excerpt]]'),
                               ('broken', '![[missing#^block]]'), ('oversize', 'x' * 16001),
                               ('composition', '![[excerpt#^chosen]]'), ('cycle', '![[cycle]]'),
                               ('excerpt', 'nested-marker-281 ^chosen\n\nUNSELECTED_281')]:
             (vault / f'{name}.md').write_text(f'# {name}\n\n{content}\n')
+        (vault / 'AGENTS.md').write_text('VAULT_GUIDE_NOT_INJECTED_332')
+        (vault / 'unlinked.md').write_text(UNLINKED)
         (base / 'outside.md').write_text('OUTSIDE_MARKER_SHOULD_NOT_ESCAPE')
         (vault / 'alias.md').symlink_to(base / 'outside.md')
         subprocess.run(['/usr/bin/git','-C',str(vault),'add','--','first.md'],check=True)
@@ -147,11 +160,15 @@ def main():
             return next(m['content'] for m in reversed(requests[index]['messages']) if m['role'] == 'tool')
         assert [note['id'] for note in json.loads(tool_output(23))] == ['ordinary'], 'Foam ignored search query'
         assert 'option' in tool_output(25), 'option-like search must fail closed'
-        assert json.loads(tool_output(27))['id'] == 'ordinary', 'wrong linked note'
+        linked = json.loads(tool_output(27))
+        assert linked['id'] == 'ordinary' and linked['links']['outgoing'] == ['excerpt'], 'missing outgoing Foam link'
         assert json.loads(tool_output(29)) == [{'path': 'excerpt.md'}], 'content search did not find body'
         receipt = json.loads(tool_output(31))
         assert receipt['sourceCount'] == 2 and 'nested-marker-281' not in tool_output(31)
         assert 'nested-marker-281' in active[31] and 'UNSELECTED_281' not in active[31]
+        assert json.loads(tool_output(35)) == {'root': str(vault), 'agentsMd': 'AGENTS.md'}
+        assert 'VAULT_GUIDE_NOT_INJECTED_332' not in bodies[35] and active[35] == active[33]
+        assert f'unlinked.md:{UNLINKED}' in tool_output(37), 'ordinary file search failed'
         assert 'Cyclic embed' in tool_output(33) and active[33] == active[31]
         assert not any('OUTSIDE_MARKER_SHOULD_NOT_ESCAPE' in b for b in bodies)
         history = session.read_text()

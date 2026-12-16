@@ -54,8 +54,9 @@ board order as the tie-breaker. Missing/unknown priorities sort last. Done remai
 recent-first. WIP defaults to three in-progress tasks, configurable through
 `KANBAN_WIP_LIMIT`.
 
-The board directory resolves from `KANBAN_DIR`, then `<cwd>/pi-kanban/`. There is
-no automatic directory creation from viewing.
+The board directory resolves from `KANBAN_DIR`, then `<cwd>/pi-kanban/`. Set
+`KANBAN_DIR` to the absolute directory for a renamed board (for example,
+`/absolute/path/to/working-notes/kanban`). Viewing does not create directories.
 
 - `board.events.jsonl`: event history and authoritative task state.
 - `tasks/T-NNN.md`: task descriptions/notes written by create/edit operations.

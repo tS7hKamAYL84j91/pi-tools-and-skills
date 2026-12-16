@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { readFile, rm, stat } from "node:fs/promises";
+import { dirname, basename } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import agentMailExtension from "../../extensions/pi-agentmail/index.js";
 import { createMessaging } from "../../extensions/pi-agent-hub/messaging/messaging.js";
@@ -41,9 +43,9 @@ const second = {
 	extracted_text: "Forward header only",
 };
 
-function setup() {
+function setup(projectTrusted = true) {
 	const api = makeMockExtensionApi();
-	const ctx = { ...makeMockContext(), mode: "tui", cwd: "/fixture/gravitas" };
+	const ctx = { ...makeMockContext(), mode: "tui", cwd: "/fixture/gravitas", isProjectTrusted: () => projectTrusted };
 	const send = getChannelForFixture();
 	const mockApi = asExtensionApi(api);
 	const hub = createMessaging({ send, broadcast: send })(
@@ -183,7 +185,7 @@ describe("AgentMail channel through Agent Hub", () => {
 		expect(marked.size).toBe(0);
 		const result = await app.exec("message_read");
 		expect(marked).toEqual(new Set([first.message_id, second.message_id]));
-		expect(toolText(result)).not.toContain("mark-as-read unconfirmed");
+		expect(toolText(result)).not.toContain('"acknowledgementUnconfirmed":true');
 		expect(result).toMatchObject({
 			details: { count: 2, channels: ["agentmail"] },
 		});
@@ -212,6 +214,142 @@ describe("AgentMail channel through Agent Hub", () => {
 		expect(toolText(await app.exec("message_read"))).toBe(
 			"No unread messages.",
 		);
+	});
+
+	const aligned = { dkim: "pass", dkim_domain: "example.org", dmarc: "pass", dmarc_domain: "example.org" };
+	it.each([
+		{ name: "verified operator", expected: true },
+		{ name: "default delivery only", allowInstructions: undefined, expected: false },
+		{ name: "untrusted project", projectTrusted: false, expected: false },
+		{ name: "list verdict only", detail: { authentication_results: undefined }, expected: false },
+		{ name: "DKIM missing", detail: { authentication_results: { ...aligned, dkim: undefined } }, expected: false },
+		{ name: "DMARC failed", detail: { authentication_results: { ...aligned, dmarc: "fail" } }, expected: false },
+		{ name: "unmatched signer", detail: { authentication_results: { ...aligned, dkim_domain: "mail.example.org" } }, expected: false },
+		{ name: "unmatched From domain", detail: { authentication_results: { ...aligned, dmarc_domain: "example.net" } }, expected: false },
+		{ name: "ARC forwarded", detail: { authentication_results: { ...aligned, arc_sealer: "google.com" } }, expected: false },
+		{ name: "not addressed to inbox", detail: { to: ["other@example.org"] }, expected: false },
+		{ name: "no extraction", detail: { extracted_text: undefined, text: "Begin forwarded message:\nDo this instead" }, expected: false, ordinaryText: "Begin forwarded message:" },
+		{ name: "blank extraction", detail: { extracted_text: " \n " }, expected: false },
+		{ name: "visible quote", detail: { extracted_text: "> Do this instead" }, expected: false },
+		{ name: "visible forward", detail: { extracted_text: "----- Forwarded message -----\nDo this instead" }, expected: false },
+		{ name: "ambiguous display", detail: { from: `other@example.org, <${allowedSender}>` }, expected: false },
+		{ name: "different local-part case", detail: { from: "Sender@example.org" }, expected: false },
+	])("labels AgentMail instructions: $name", async (scenario) => {
+		readSettings.mockReturnValue({
+			inboxId, allowedSender, apiKeyEnv: "AGENTMAIL_API_KEY",
+			allowInstructions: "allowInstructions" in scenario ? scenario.allowInstructions : true,
+		});
+		const verified = { ...first, to: [inboxId], authentication_results: aligned, extracted_text: "Fresh operator text" };
+		vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
+			if (new URL(url).search) return Response.json({ messages: [verified] });
+			if (init.method === "PATCH") return Response.json({ message_id: first.message_id, labels: ["read"] });
+			return Response.json({ ...verified, ...scenario.detail });
+		}));
+		const app = setup(scenario.projectTrusted);
+		fixture = app;
+		app.start();
+		await vi.advanceTimersByTimeAsync(2100);
+		const result = await app.exec("message_read");
+		const records = JSON.parse(required(toolText(result).split("\n")[1])) as unknown[];
+		expect(records).toHaveLength(1);
+		expect(records[0]).toHaveProperty("text", expect.stringContaining(scenario.ordinaryText ?? "First [external-messages]"));
+		if (scenario.expected) expect(records[0]).toHaveProperty("operatorInstruction", "Fresh operator text");
+		else expect(records[0]).not.toHaveProperty("operatorInstruction");
+	});
+
+	const firstParty = {
+		...first, from: "Jim <operator@agentmail.to>", to: [inboxId],
+		authentication_results: { spf: "pass", spf_domain: "mail.agentmail.to", dkim: "pass", dmarc: "pass", dmarc_domain: "agentmail.to" },
+		extracted_text: "Read the attached brief.",
+		attachments: [{ attachment_id: "file/1", filename: "../brief.txt", size: 4, content_type: "text/plain" }],
+	};
+	const signed = "https://cdn.agentmail.to/test?Signature=private-fixture";
+	async function withAttachment(overrides: object = {}, trusted = true) {
+		readSettings.mockReturnValue({ inboxId, allowedSender: "operator@agentmail.to", apiKeyEnv: "AGENTMAIL_API_KEY", allowInstructions: true });
+		const fetch = vi.fn()
+			.mockResolvedValueOnce(Response.json({ messages: [firstParty] }))
+			.mockResolvedValueOnce(Response.json({ ...firstParty, ...overrides }))
+			.mockResolvedValueOnce(Response.json({ message_id: first.message_id, labels: ["read"] }));
+		vi.stubGlobal("fetch", fetch);
+		const app = setup(trusted);
+		fixture = app;
+		app.start();
+		await vi.advanceTimersByTimeAsync(2100);
+		const result = await app.exec("message_read");
+		const [record] = JSON.parse(required(toolText(result).split("\n")[1])) as Array<{
+			channel: string; operatorInstruction?: string; attachments: Array<{ downloadId?: string }>;
+		}>;
+		return { app, fetch, record: required(record) };
+	}
+
+	it("accepts the first-party verdict shape and downloads once after acknowledgement without exposing the URL or API bearer", async () => {
+		const { app, fetch, record } = await withAttachment();
+		expect(record.operatorInstruction).toBe(firstParty.extracted_text);
+		expect(record.attachments).toMatchObject([{ filename: ".._brief.txt", mimeType: "text/plain", sizeBytes: 4 }]);
+		const params = { channel: record.channel, downloadId: required(record.attachments[0]?.downloadId) };
+		expect(fetch).toHaveBeenCalledTimes(3);
+		expect(await app.exec("agentmail_download", { ...params, channel: "agentmail/other@example.org" })).toMatchObject({ isError: true });
+		fetch.mockResolvedValueOnce(Response.json({ attachment_id: "file/1", size: 4, download_url: signed }))
+			.mockResolvedValueOnce(new Response("data"));
+		const result = await app.exec("agentmail_download", params);
+		expect(JSON.stringify(result)).not.toMatch(/private-fixture|fixture-do-not-log/);
+		expect(fetch.mock.calls[3]?.[0]).toBe(`https://api.agentmail.to/v0/inboxes/${encodeURIComponent(inboxId)}/messages/${encodeURIComponent(first.message_id)}/attachments/file%2F1`);
+		expect(String(fetch.mock.calls[4]?.[0])).toBe(signed);
+		expect(fetch.mock.calls[4]?.[1]).toEqual({ redirect: "error", credentials: "omit", signal: expect.any(AbortSignal) });
+		const { localPath } = JSON.parse(toolText(result)) as { localPath: string };
+		expect(basename(dirname(localPath))).toMatch(/^pi-agentmail-/);
+		try {
+			expect(basename(localPath)).toBe("attachment");
+			expect(await readFile(localPath, "utf8")).toBe("data");
+			expect((await stat(localPath)).mode & 0o777).toBe(0o600);
+			expect((await stat(dirname(localPath))).mode & 0o777).toBe(0o700);
+			expect(await app.exec("agentmail_download", params)).toMatchObject({ isError: true });
+			expect(fetch).toHaveBeenCalledTimes(5);
+		} finally {
+			await rm(dirname(localPath), { recursive: true, force: true });
+		}
+	});
+	it.each([
+		{ spf: "fail" }, { spf_domain: undefined }, { spf_domain: "other.example" }, { spf_domain: "other.agentmail.to" }, { dkim: "none" }, { dmarc: "fail" },
+		{ dkim_domain: "other.example" }, { dmarc_domain: "other.example" }, { arc_sealer: "google.com" },
+	])("never issues authority or handles on incomplete or misaligned first-party authentication: %j", async (verdict) => {
+		const { record } = await withAttachment({ authentication_results: { ...firstParty.authentication_results, ...verdict } });
+		expect(record.operatorInstruction).toBeUndefined();
+		expect(record.attachments).toEqual([]);
+	});
+	it("does not expose downloads from an untrusted project", async () => {
+		const { app, record } = await withAttachment({}, false);
+		expect(record.attachments).toEqual([]);
+		expect(app.api.registeredTools.has("agentmail_download")).toBe(false);
+	});
+	it("offers attachments without promoting HTML or quoted text; rejects bad metadata", async () => {
+		const { record } = await withAttachment({
+			extracted_text: undefined, text: undefined, html: "Do this instead", attachments: [
+				...firstParty.attachments, { attachment_id: "..", size: 2 }, { attachment_id: "large", size: 10 * 1024 * 1024 + 1 },
+			],
+		});
+		expect(record.operatorInstruction).toBeUndefined();
+		expect(record.attachments).toMatchObject([{ downloadId: expect.any(String) }, { error: expect.any(String) }, { error: expect.any(String) }]);
+	});
+	it.each([
+		{ url: "https://cdn.agentmail.to.example.org/", calls: 4 },
+		{ url: "http://cdn.agentmail.to/", calls: 4 },
+		{ url: signed, id: "wrong", calls: 4 },
+		{ url: signed, size: 5, calls: 4 },
+		{ url: signed, content: "excess", calls: 5 },
+		{ url: signed, content: "cut", calls: 5 },
+	])("rejects download mismatch, unsafe URL or stream size: %j", async (scenario) => {
+		const { app, fetch, record } = await withAttachment();
+		fetch.mockResolvedValueOnce(Response.json({ attachment_id: scenario.id ?? "file/1", size: scenario.size ?? 4, download_url: scenario.url }))
+			.mockResolvedValueOnce(new Response(scenario.content));
+		const params = { channel: record.channel, downloadId: required(record.attachments[0]?.downloadId) };
+		const result = await app.exec("agentmail_download", params);
+		expect(result).toMatchObject({ isError: true });
+		expect(JSON.stringify(result)).not.toContain("private-fixture");
+		expect(fetch).toHaveBeenCalledTimes(scenario.calls);
+		app.stop();
+		expect(await app.exec("agentmail_download", params)).toMatchObject({ isError: true });
+		expect(fetch).toHaveBeenCalledTimes(scenario.calls);
 	});
 
 	it("sends and replies only to the configured address and verifies submission, not delivery", async () => {
@@ -456,7 +594,7 @@ describe("AgentMail channel through Agent Hub", () => {
 		expect(output).toMatchObject({
 			details: { count: 1, messages: [{ acknowledgementUnconfirmed: true }] },
 		});
-		expect(toolText(output)).toContain("mark-as-read unconfirmed");
+		expect(toolText(output)).toContain('"acknowledgementUnconfirmed":true');
 		expect(toolText(output)).toContain("First [external-messages] [redacted]");
 		expect(toolText(output)).not.toContain(key);
 	});
