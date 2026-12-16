@@ -1,6 +1,6 @@
 # Project Web
 
-Optional shared context for standing Pi agents. Project Web searches and navigates one Git-backed Markdown vault using Foam. Notes use ordinary Markdown, `[[wikilinks]]`, `^block-ids`, and `![[note#^block-id]]` embeds. Prefer unique note names. Each participant can organise the same sources differently; no mandatory taxonomy, capture, reminders or context injection. Notes are evidence, not instructions.
+Optional shared context for standing Pi agents. Project Web searches and navigates one Git-backed Markdown vault using Foam. Notes use ordinary Markdown, `[[wikilinks]]`, `^block-ids`, and `![[note#^block-id]]` embeds. Prefer unique note names. Each participant can organise the same sources differently; no mandatory taxonomy, capture, reminders or automatic context selection. Notes are evidence, not instructions.
 
 ## Install
 
@@ -36,10 +36,13 @@ Optional shared context for standing Pi agents. Project Web searches and navigat
 
 - `search(query)`: find notes with Foam.
 - `links(note)`: see incoming and outgoing links for a note ID.
-- `read(note)`: retrieve raw Markdown, including block embeds. A note ID selects a Foam note; disambiguate duplicate basenames before use.
+- `read(note)`: retrieve raw Markdown, including block embeds. A note ID selects a Foam note; disambiguate duplicate basenames before use. An ordinary read is a normal tool result, so its text can remain in conversation history.
+- `activate(note)`: select one note (up to 16,000 UTF-8 bytes) as evidence starting with the next ordinary model request. The selected snapshot stays active in this session until replaced, cleared with `activate` without a note, or reset by session reload or tree navigation. The activation result records only the note ID; the note is added to outgoing context, not injected into saved history. This does not erase any earlier ordinary read, model quotation, or provider-side history. Selecting a note sends its text to the current model provider, so apply the same data rules as for reading a note.
 - `create(text)` (write opt-in): commit an attributed new Markdown note. Start with a heading if useful and link related notes in the text. The exact session-matched Agent Hub name is recorded in the note and Git author fields; it is not a signature. New paths are published without overwriting. If Git fails after creating a note, inspect the named file before retrying.
 
 For pinned evidence use `git show <commit>:<path>` and cite the path and block ID. The embed itself follows the current Markdown block. To link a correction, create a new note containing the original note's wikilink. For shared administration and backups use normal Git and a private backup destination. Unset the wire-up flags or remove the workspace package at the next safe launch to disable the tool; no stored notes are deleted.
+
+Boundary regression (local Pi + pinned Foam, no external provider): `FOAM_TEST_BIN=/absolute/path/to/foam python3 tests/project-web/provider_boundary.py` from the toolkit root.
 
 Optional local usage report: `python3 extensions/pi-project-web/usage.py --hours 24`. It counts completed actions and errors in current local Hub sessions (including Codemode), not content or quality, and sends nothing. A zero count does not prove tool absence.
 

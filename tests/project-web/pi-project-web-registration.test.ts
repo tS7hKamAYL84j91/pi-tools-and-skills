@@ -8,7 +8,7 @@ import {
 
 function register() {
 	const registerTool = vi.fn();
-	projectWeb({ registerTool } as unknown as ExtensionAPI);
+	projectWeb({ registerTool, on: vi.fn() } as unknown as ExtensionAPI);
 	return registerTool;
 }
 
