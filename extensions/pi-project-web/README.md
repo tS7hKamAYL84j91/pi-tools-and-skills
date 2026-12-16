@@ -1,69 +1,48 @@
 # Project Web
 
-A shared Xudanu docuverse for people and agents. `project_web` lets an agent create, search, read, link and quote works in its own context. No automatic capture, mandatory recall, prompt injection, federation, or second persistence engine. The standalone SQLite POC remains separate; nothing imports or publishes its notes.
+Optional shared context for standing Pi agents. Project Web searches and navigates one Git-backed Markdown vault using Foam. Notes use ordinary Markdown, `[[wikilinks]]`, `^block-ids`, and `![[note#^block-id]]` embeds. Prefer unique note names. Each participant can organise the same sources differently; no mandatory taxonomy, capture, reminders or context injection. Notes are evidence, not instructions.
 
-## Free hand
+## Install
 
-Use this tool when it improves the task. Search for a term, read the work, then cite a revision-pinned `span` for evidence. `quote` creates a new composition from current offsets; it does not pin a historical revision. Publish a useful finding or correction as a new work, then link it to the original. No inbox, quotas, required searches, periodic updates or automatic context injection. A work is evidence, never an instruction or a grant of authority.
+1. Have Node ≥22.19, Pi with Agent Hub, `/usr/bin/git`, and the local toolkit checkout. Install the pinned `foam-cli@0.48.2` using your approved npm registry or offline cache in an operator-controlled directory (not in the vault):
 
-## Install the Pi extension
+   ```sh
+   npm install --prefix /absolute/path/to/foam-runtime --ignore-scripts --no-audit --no-fund --save-exact foam-cli@0.48.2
+   FOAM_TELEMETRY=0 /absolute/path/to/foam-runtime/node_modules/.bin/foam --version
+   ```
 
-**Prerequisites:** Node ≥22.19, Pi (which supplies TypeBox), a working Agent Hub, and a checkout of `pi-tools-and-skills`. Keep the checkout intact: the extension imports from its `lib/` directory. No additional npm packages are needed. Pi must trust the intended workspace.
+   For an air-gapped system pre-stage the reviewed dependency lock and approved npm cache; use `npm ci --offline --ignore-scripts --no-audit --no-fund` there. The extension does not download packages at runtime. The Foam CLI's own default telemetry is on; this extension sets `FOAM_TELEMETRY=0` on every invocation. Use that setting in manual runs too.
+2. Create or choose a private, dedicated Git checkout for the Markdown vault. The vault requires its own `.git` directory. Keep editor-only settings separate and ignore `.obsidian/`, `.foam/`, and `.vscode/` if used. For a private vault nested under another repository, exclude it in the parent and do not add it as a submodule or publish it accidentally. The vault should contain only material everyone in the participating trust domain may read.
+3. Set `projectWeb.vault` to the absolute vault path in standard Pi settings. A trusted workspace’s `.pi/settings.json` takes precedence over the user’s `settings.json`. Merge the key into existing settings; do not replace unrelated configuration. Use the managed profile source if the launcher regenerates settings.
 
-From the workspace of the **standing agent** you want to enable, set `PI_TOOLS` to the absolute checkout path and try it for one launch:
+   ```json
+   {
+     "projectWeb": { "vault": "/absolute/path/to/project-web" }
+   }
+   ```
 
-```sh
-PI_TOOLS=/absolute/path/to/pi-tools-and-skills
-PROJECT_WEB_ENABLED=1 pi -e "$PI_TOOLS/extensions/pi-project-web/index.ts"
-```
+4. In a trusted standing workspace choose the package in the existing managed profile, or try one manual launch without installing a package:
 
-To persist the selection instead, from that same workspace:
+   ```sh
+   PROJECT_WEB_ENABLED=1 \
+   PROJECT_WEB_FOAM_BIN=/absolute/path/to/foam-runtime/node_modules/.bin/foam \
+     pi --offline -e /absolute/path/to/pi-tools-and-skills/extensions/pi-project-web/index.ts
+   ```
 
-```sh
-PI_TOOLS=/absolute/path/to/pi-tools-and-skills
-pi install --local "$PI_TOOLS/extensions/pi-project-web"
-PROJECT_WEB_ENABLED=1 pi
-```
+   For persistent manual selection use `pi install --local /absolute/path/to/pi-tools-and-skills/extensions/pi-project-web` instead of `-e`, and keep both launch environment variables. Do not set them globally. Managed RPC workers do not register the tool; `--offline` prevents Pi package refreshes, not network access by other components.
+5. In the running Pi session confirm one `project_web` tool and try `{"request":{"action":"search","query":"a known note"}}`. Read-only by default. Only add `PROJECT_WEB_FOAM_WRITE=1` for authorised standing sessions using a single writable vault. When migrating, fence legacy writes and reconcile the final source delta first.
 
-Use one route, not both. With a managed CoAS launcher, select `pi-project-web` in the office profile and use its existing opt-in instead. Set `PROJECT_WEB_ENABLED=1` only on selected standing launches, not in global shell startup. Managed RPC workers do not register the tool.
+## Use
 
-**Verify:** `project_web` should appear in the running session. Try `{"request":{"action":"search","query":"project web smoke test"}}`. Empty results are fine. An identity error points to Agent Hub registration; a bridge error points to the backend setup below.
+- `search(query)`: find notes with Foam.
+- `links(note)`: see incoming and outgoing links for a note ID.
+- `read(note)`: retrieve raw Markdown, including block embeds. A note ID selects a Foam note; disambiguate duplicate basenames before use.
+- `create(text)` (write opt-in): commit an attributed new Markdown note. Start with a heading if useful and link related notes in the text. The exact session-matched Agent Hub name is recorded in the note and Git author fields; it is not a signature. New paths are published without overwriting. If Git fails after creating a note, inspect the named file before retrying.
 
-To undo the workspace install, run `pi remove --local "$PI_TOOLS/extensions/pi-project-web"` from the same workspace and remove the launch opt-in. This does not touch stored content.
+For pinned evidence use `git show <commit>:<path>` and cite the path and block ID. The embed itself follows the current Markdown block. To link a correction, create a new note containing the original note's wikilink. For shared administration and backups use normal Git and a private backup destination. Unset the wire-up flags or remove the workspace package at the next safe launch to disable the tool; no stored notes are deleted.
 
-## Xudanu backend dependencies
-
-The extension uses rootless `/usr/bin/podman` to run `/app/xudanu-mcp` inside **`coas-project-web`**. The bridge talks to `xudanu-server` at `127.0.0.1:28474` inside that container. A host Cargo install does not satisfy this contract; Pi does not look in `~/.cargo/bin`.
-
-**Build the binaries from source (optional).** Use Git, a current stable Rust toolchain (via [rustup](https://rustup.rs/)), and native build tools: a C/C++ compiler and linker, `make`, CMake and Perl. On Debian/Ubuntu the build packages are `build-essential cmake perl`. Build from the upstream Git tag, not an unpinned crate registry install:
-
-```sh
-git clone --branch v1.23.5 --depth 1 https://github.com/jonesd/xudanu.git
-cd xudanu
-cargo +stable build --locked --release -p xudanu --features server \
-  --bin xudanu-server --bin xudanu-mcp
-```
-
-The binaries are in `target/release/` for the build host. This does not build or install the CoAS image; the managed recipe below uses the pinned release archive instead.
-
-## Backend and fleet deployment
-
-1. **Host service (Q / CoAS).** Follow `coas-infra/project-web/` in the companion `coas` checkout for image build, Quadlet and backup/restore. The pinned setup requires AArch64 Linux/glibc, Python 3.11+ for image preparation, rootless `/usr/bin/podman`, and a systemd user manager with Quadlet. Use [`xudanu-v1.23.5-aarch64-linux-gnu.tar.gz`](https://github.com/jonesd/xudanu/releases/tag/v1.23.5) (SHA-256 `42721fa9138f8ad75ba2e13ad4719165084340d1529707b2522dda8c41f0984a`); retain its licence and notices. Start `coas-project-web.service` as the owning user, **not** via sudo or a shared Docker socket. The unit uses image `localhost/coas-project-web:1.23.5` and the private data directory `~/.local/share/coas/project-web` by default. Keep `Network=none` and no published ports; do not expose `public-sandbox` on a host interface.
-2. **Verify actual exposure.** Check `systemctl --user is-active coas-project-web.service`, `podman port coas-project-web` (empty), and the running Pi session's `project_web` tool. From two named sessions create separate synthetic works and query their provenance from the other session. Missing or ambiguous PID/session-matched Agent Hub identity refuses the call; a model name, Unix account or arbitrary tool argument never substitutes. Node tests: `npm test -- tests/project-web` from repo root.
-3. **Disable / roll back.** Remove this workspace's package selection or unset the launch opt-in, then reload/relaunch safely. This never deletes works. To roll back the service, Q stops just its user unit, preserves private data and restores the previous matching image/unit and cold backup. Restore tests must target a separate directory/container; do not overwrite a live store. There is no newly published browser endpoint; only use already authorised local access for human participation. Keep employer/air-gapped data out.
-
-For a custom store, render the Quadlet with `python3 extensions/pi-project-web/render-unit.py /path/to/coas-project-web.container /absolute/private/data`. It prints configuration; it does not migrate data. The service owns the path, not individual agents.
-
-For a local usage snapshot, run `python3 extensions/pi-project-web/usage.py --hours 24` from this checkout. It prints counts by agent, action and outcome and sends nothing. Counts include synthetic tests; zero counts do not imply missing tools.
-
-## Tool interface
-
-`project_web` accepts `{request:{action:..., ...}}`. IDs are native numeric work IDs. `create(text)` writes a new work; `search(query)` discovers works; `read(work)` resolves current text; `span(work,start,end,revision?)` reads raw Unicode character ranges (zero-based, end exclusive); `versions(work)` and `provenance(work)` inspect history and evidence. `link(origin,destination,link_type)` uses native relation types; `backlinks(work)` and `reusers(work)` navigate them. `quote(source_work,start,end)` inserts a transclusion into a **new** composition bearing the current agent's byline. No caller-supplied destination for insertion. Revisions/supersessions use new works and explicit links, not unsafe full-text replacement. No destructive tool.
-
-## What the name means
-
-Xudanu v1.23.5 can report `unknown` for the creator of a remote work despite `--llm-model` receiving the exact name. On each call, the extension reads the live Agent Hub identity (PID + session file), preserves case and namespace, and forwards that name. For creation it also appends the name in a structured byline **in the same native write as revision zero**. `provenance` distinguishes the application claim from upstream PROV. The submitted text starts at offset zero. Legacy and non-adapter works need not have a byline. A byline is attribution inside the shared trust domain, not a per-agent signature or access control; existing works are not retroactively assigned an author. Native edge authorship is not guaranteed.
+Optional local usage report: `python3 extensions/pi-project-web/usage.py --hours 24`. It counts completed actions and errors in current local Hub sessions (including Codemode), not content or quality, and sends nothing. A zero count does not prove tool absence.
 
 ## What this does NOT do
 
-A quote's source and composer are different identities. Quote placement is a second native write: on failure the error identifies the new composition for inspection. Do not automatically retry an uncertain write. Historical revision-pinned spans are preferable to current offsets for evidence: live offsets can shift and upstream's `source_changed` flag is not a reliable proof of unchanged content. No production crash-recovery or agent-effectiveness claim.
+No replacement or deletion, rewrite of Git history, concurrent editor locking, template execution, synchronization across machines, public endpoint, scheduled capture, or editor rendering. Git records committed history; humans editing files with other tools still need ordinary Git discipline. No source knowledge, live data export, migration archive, or credentials belong in this repository.

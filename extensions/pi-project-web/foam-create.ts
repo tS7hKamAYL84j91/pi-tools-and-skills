@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { link, lstat, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { link, lstat, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { writeFileAtomic } from "../../lib/file-persistence.js";
 import { spawnRuntimeChildProcess } from "../../lib/runtime-child-process.js";
 
 /** Publish a new path only. A failure after publication leaves the note for inspection. */
@@ -18,10 +19,8 @@ export async function createFoamNote(
 	const path = `note-${randomUUID()}.md`;
 	try {
 		const temp = join(stage, "note.md");
-		await writeFile(temp, `${text}\n\nProject Web author: ${author}\n`, {
-			encoding: "utf8",
+		await writeFileAtomic(temp, `${text}\n\nProject Web author: ${author}\n`, {
 			mode: 0o600,
-			flag: "wx",
 		});
 		signal?.throwIfAborted();
 		await link(temp, join(cwd, path));
