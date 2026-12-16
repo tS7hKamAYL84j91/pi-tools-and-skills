@@ -29,7 +29,7 @@ Optional shared context for standing Pi agents. Project Web searches and navigat
      pi --offline -e /absolute/path/to/pi-tools-and-skills/extensions/pi-project-web/index.ts
    ```
 
-   For persistent manual selection use `pi install --local /absolute/path/to/pi-tools-and-skills/extensions/pi-project-web` instead of `-e`, and keep both launch environment variables. Do not set them globally. Managed RPC workers do not register the tool; `--offline` prevents Pi package refreshes, not network access by other components.
+   For persistent manual selection use `pi install --local /absolute/path/to/pi-tools-and-skills/extensions/pi-project-web` instead of `-e`, and keep both launch environment variables. Do not set them globally. Managed RPC workers are excluded by default. For a selected saved worker only, list its exact session UUID in `projectWeb.workerSessions` in the user's Pi `settings.json` (not the workspace) and resume it with `project_web` in its tool list. Inherited write permission allows attributed creation, never management, automatic recall or capture. Remove the UUID and restart that worker to withdraw access. `--offline` prevents Pi package refreshes, not network access by other components.
 5. In the running Pi session confirm one `project_web` tool and try `{"request":{"action":"search","query":"a known note"}}`. Read-only by default. Only add `PROJECT_WEB_FOAM_WRITE=1` for authorised standing sessions using a single writable vault. When migrating, fence legacy writes and reconcile the final source delta first.
 
 ## Use

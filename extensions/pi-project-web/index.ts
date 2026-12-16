@@ -56,19 +56,39 @@ function authorName(ctx: ExtensionContext) {
 
 export default function projectWeb(pi: ExtensionAPI) {
 	const foam = process.env.PROJECT_WEB_FOAM_BIN;
-	if (
-		process.env.PROJECT_WEB_ENABLED !== "1" ||
-		!foam ||
-		process.env[PANOPTICON_PARENT_ID_ENV] !== undefined ||
-		process.env[PANOPTICON_SPAWN_NAME_ENV] !== undefined
-	)
-		return;
+	if (process.env.PROJECT_WEB_ENABLED !== "1" || !foam) return;
 	if (!isAbsolute(foam))
 		throw Error("Foam executable must use an absolute path");
+	if (
+		process.env[PANOPTICON_PARENT_ID_ENV] !== undefined ||
+		process.env[PANOPTICON_SPAWN_NAME_ENV] !== undefined
+	) {
+		// Only the user's settings can opt in a specific saved worker session.
+		pi.on("session_start", async (_event, ctx) => {
+			const { workerSessions } = await readPiSettingsBlock(
+				"projectWeb",
+				join(getAgentDir(), "settings.json"),
+			);
+			const id = ctx.sessionManager.getSessionId();
+			if (id && Array.isArray(workerSessions) && workerSessions.includes(id))
+				registerProjectWeb(pi, foam, id);
+		});
+		return;
+	}
+	registerProjectWeb(pi, foam);
+}
+
+function registerProjectWeb(
+	pi: ExtensionAPI,
+	foam: string,
+	workerSession?: string,
+) {
 	const allowCreate = process.env.PROJECT_WEB_FOAM_WRITE === "1";
 	const allowManage =
-		allowCreate && process.env.PROJECT_WEB_FOAM_MANAGE === "1";
-	const recall = process.env.PROJECT_WEB_FOAM_RECALL;
+		!workerSession &&
+		allowCreate &&
+		process.env.PROJECT_WEB_FOAM_MANAGE === "1";
+	const recall = !workerSession && process.env.PROJECT_WEB_FOAM_RECALL;
 	let selection:
 		| { sessionId: string; content: string; timestamp: number }
 		| undefined;
@@ -155,7 +175,11 @@ export default function projectWeb(pi: ExtensionAPI) {
 			}
 		});
 
-	if (allowCreate && process.env.PROJECT_WEB_FOAM_CAPTURE === "1")
+	if (
+		!workerSession &&
+		allowCreate &&
+		process.env.PROJECT_WEB_FOAM_CAPTURE === "1"
+	)
 		pi.on("agent_end", async (event, ctx) => {
 			if (!ctx.hasUI) return;
 			const last = event.messages.at(-1);
@@ -277,6 +301,8 @@ export default function projectWeb(pi: ExtensionAPI) {
 			{ additionalProperties: false },
 		),
 		async execute(_id, { request }, signal, _update, ctx) {
+			if (workerSession && workerSession !== ctx.sessionManager.getSessionId())
+				throw Error("Project Web worker session changed");
 			if (request.action === "activate") {
 				const activation = ++generation;
 				if (request.path !== null)
