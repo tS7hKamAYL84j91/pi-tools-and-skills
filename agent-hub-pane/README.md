@@ -8,8 +8,9 @@ this Node sidebar; it does not require or expose the Rust/WASI owner.
 
 ## Usage
 
-From the repository root, run `npm ci` before launching the pane. If you only
-need runtime dependencies, `npm ci --omit=dev` also works.
+From the repository root, run `npm ci --omit=dev` before launching the pane.
+The pane imports `@earendil-works/pi-tui` from this checkout’s runtime dependencies;
+a global Pi installation does not provide it. Use `npm ci` if you also need test tools.
 
 ```sh
 ./agent-hub-pane/pi-agents-pane --scope <canonical-lead> [--registry <dir>] [--interval <seconds>] [--once] [--json] [--no-color] [--mcp-config <private-json>]
