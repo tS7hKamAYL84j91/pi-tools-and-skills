@@ -30,6 +30,7 @@ import {
 } from "./status.js";
 import { MatrixTransport } from "./transport.js";
 import type { MatrixConfig } from "./types.js";
+import { registerMatrixVoice, type MatrixVoiceBootstrap } from "./voice-runtime.js";
 
 // ── Extension state ─────────────────────────────────────────────
 
@@ -67,7 +68,9 @@ function emitMatrixMessage(context: ExtensionContext, message: string, level: "i
 
 // ── Extension ───────────────────────────────────────────────────
 
-export default function (pi: ExtensionAPI): void {
+/** Compose with an independently authenticated voice device; the normal extension is text-only. */
+export function installMatrixExtension(pi: ExtensionAPI, voice?: MatrixVoiceBootstrap): void {
+	if (voice) registerMatrixVoice(pi, voice);
 
 	// ── Lifecycle ───────────────────────────────────────────────
 
@@ -194,4 +197,8 @@ export default function (pi: ExtensionAPI): void {
 			emitMatrixMessage(c, summary, state === "connected" ? "info" : "warning");
 		},
 	});
+}
+
+export default function (pi: ExtensionAPI): void {
+	installMatrixExtension(pi);
 }

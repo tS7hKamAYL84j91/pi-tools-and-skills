@@ -1,0 +1,510 @@
+import { spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { PassThrough, Writable } from "node:stream";
+import {
+	ClientEvent, createClient, EventType, KnownMembership, MatrixEvent, RelationType, Room, RoomEvent, RoomStateEvent, SyncState, type IContent,
+} from "matrix-js-sdk";
+import { EventShieldColour, EventShieldReason, type CryptoApi } from "matrix-js-sdk/lib/crypto-api/index.js";
+import { MatrixRTCSessionEvent } from "matrix-js-sdk/lib/matrixrtc/index.js";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { bindPiVoice, type VoiceCallInput } from "../../../lib/voice.js";
+import * as matrixConfig from "../config.js";
+import { installMatrixExtension } from "../index.js";
+import { bindPiMatrixVoice } from "../voice-host.js";
+import { attachMatrixRtcRingAdmission, type RingPolicy } from "../voice-ring.js";
+import { fixtureJoin } from "./voice-fixture.js";
+
+vi.mock("node:child_process", async (actual) => ({ ...await actual<typeof import("node:child_process")>(), spawn: vi.fn() }));
+
+const ROOM = "!private:example.invalid";
+const JIM = "@jim:example.invalid";
+const BOT = "@gravitas:example.invalid";
+const OTHER = "@other:example.invalid";
+const PHONE = "ELEMENTX";
+const POLICY = { enabled: true, roomId: ROOM, sharedRoomId: "!shared:example.invalid", operatorMxid: JIM, operatorDeviceId: PHONE, botMxid: BOT, trustedSenders: [JIM] };
+const cleanups: (() => void | Promise<void>)[] = [];
+
+beforeEach(() => {
+	vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+	vi.setSystemTime(new Date("2026-12-19T14:00:00Z"));
+});
+afterEach(async () => {
+	for (const stop of cleanups.splice(0).reverse()) await stop();
+	vi.clearAllTimers();
+	vi.useRealTimers();
+	vi.restoreAllMocks();
+	vi.mocked(spawn).mockReset();
+});
+
+function state(type: EventType, key: string, content: IContent, policy: RingPolicy = POLICY) {
+	return new MatrixEvent({ type, state_key: key, room_id: policy.roomId, sender: policy.botMxid, origin_server_ts: Date.now(), content });
+}
+
+function membership(id = "$member", device = PHONE, age = 0, stickyKey = device, roomId = ROOM, mxid = JIM) {
+	return new MatrixEvent({
+		type: EventType.RTCMembership, room_id: roomId, sender: mxid, event_id: id, origin_server_ts: Date.now() - age,
+		msc4354_sticky: { duration_ms: 120_000 },
+		content: { slot_id: "m.call#ROOM", member: { user_id: mxid, device_id: device, id: device }, application: { type: "m.call" },
+			rtc_transports: [], versions: ["1"], msc4354_sticky_key: stickyKey },
+	});
+}
+
+function fixture(options: Partial<RingPolicy> = {}, member?: MatrixEvent | null, lazyLoadMembers = false) {
+	const policy: RingPolicy = { ...POLICY, ...options };
+	const { roomId, botMxid, operatorMxid, operatorDeviceId, provisioningBotMxid } = policy;
+	const client = createClient({ baseUrl: "https://matrix.example.invalid", userId: botMxid, deviceId: "VOICE" });
+	const sync = vi.spyOn(client, "getSyncState").mockReturnValue(SyncState.Syncing);
+	const syncData = vi.spyOn(client, "getSyncStateData").mockReturnValue({ catchingUp: false });
+	const room = new Room(roomId, client, botMxid, { lazyLoadMembers });
+	room.updateMyMembership(KnownMembership.Join);
+	client.store.storeRoom(room);
+	const seats = provisioningBotMxid ? [operatorMxid, botMxid, provisioningBotMxid] : [operatorMxid, botMxid];
+	room.currentState.setStateEvents([
+		state(EventType.RoomJoinRules, "", { join_rule: "invite" }, policy),
+		state(EventType.RoomEncryption, "", { algorithm: "m.megolm.v1.aes-sha2" }, policy),
+		...seats.map((seat) => state(EventType.RoomMember, seat, { membership: "join" }, policy)),
+	]);
+	if (member === undefined) member = membership("$member", operatorDeviceId, 0, operatorDeviceId, roomId, operatorMxid);
+	if (member) room._unstable_addStickyEvents([member]);
+	client.reEmitter.reEmit(room, [RoomEvent.Timeline, RoomEvent.TimelineReset]);
+	const ciphertext = new WeakMap<MatrixEvent, { type: EventType; content: IContent }>();
+	const decrypt = vi.spyOn(client, "decryptEventIfNeeded").mockImplementation(async (event) => {
+		await event.attemptDecryption({ decryptEvent: async () => ({ clearEvent: ciphertext.get(event) }) } as never);
+	});
+	const shield = vi.fn(async () => ({ shieldColour: EventShieldColour.NONE, shieldReason: null } as Awaited<ReturnType<CryptoApi["getEncryptionInfoForEvent"]>>));
+	vi.spyOn(client, "getCrypto").mockReturnValue({ getEncryptionInfoForEvent: shield } as unknown as CryptoApi);
+	const attestDevice = vi.fn<Parameters<typeof attachMatrixRtcRingAdmission>[2]["attestDevice"]>().mockResolvedValue(true);
+	const proof = new AbortController();
+	const leave = vi.fn();
+	const makeGrant = (peer: string) => ({ join: fixtureJoin(peer), revoked: proof.signal, leave });
+	const issueGrant = vi.fn<Parameters<typeof attachMatrixRtcRingAdmission>[2]["issueGrant"]>().mockImplementation(async (caller) => makeGrant(caller.mediaPeer));
+	const hangup = vi.fn();
+	const accept = vi.fn(() => ({ hangup }));
+	const adapter = attachMatrixRtcRingAdmission(client, policy, { attestDevice, issueGrant }, { accept });
+	cleanups.push(() => { adapter?.close(); client.matrixRTC.stop(); });
+	vi.setSystemTime(Date.now() + 10);
+
+	function ring(input: { id?: string; sender?: string; age?: number; parent?: string; content?: IContent; type?: EventType } = {}) {
+		const ts = Date.now() - (input.age ?? 0);
+		const relation = { event_id: input.parent ?? "$member", rel_type: RelationType.Reference };
+		const event = new MatrixEvent({ type: EventType.RoomMessageEncrypted, room_id: roomId, sender: input.sender ?? operatorMxid,
+			event_id: input.id ?? "$ring", origin_server_ts: ts, content: { "m.relates_to": relation } });
+		ciphertext.set(event, { type: input.type ?? EventType.RTCNotification, content: {
+			"m.mentions": { user_ids: [], room: true }, "m.relates_to": relation, notification_type: "ring", sender_ts: ts, lifetime: 30_000,
+			...input.content,
+		} });
+		return event;
+	}
+	const completeSync = (token = "T1") => {
+		client.store.setSyncToken(token);
+		client.emit(ClientEvent.Sync, client.getSyncState() ?? SyncState.Error, SyncState.Syncing, { nextSyncToken: token, catchingUp: false });
+	};
+	const deliver = (event: MatrixEvent, liveEvent = true, source = room) => {
+		client.emit(RoomEvent.Timeline, event, source, false, false, { liveEvent, timeline: source.getLiveTimeline() });
+		completeSync();
+	};
+	return { client, room, policy, sync, syncData, decrypt, shield, attestDevice, issueGrant, makeGrant, proof, leave, accept, hangup, adapter, ring, deliver, completeSync };
+}
+
+async function flush() {
+	await vi.advanceTimersByTimeAsync(50);
+	await new Promise<void>((finish) => setImmediate(finish));
+}
+
+it("admits a live SDK 41.9 phone-style ring in the two-person invite room and revokes on sticky replacement", async () => {
+	const f = fixture();
+	const ring = f.ring();
+	f.deliver(ring);
+	await vi.waitFor(() => expect(f.accept).toHaveBeenCalledOnce());
+	const [event, member, signal] = f.attestDevice.mock.calls[0] ?? [];
+	expect(event).toBe(ring);
+	expect(member).toMatchObject({ userId: JIM, deviceId: PHONE, eventId: "$member" });
+	const [caller] = f.issueGrant.mock.calls[0] ?? [];
+	expect(caller).toMatchObject({ roomId: ROOM, senderMxid: JIM, deviceId: PHONE, ringEventId: "$ring", membershipEventId: "$member" });
+	expect(caller).not.toHaveProperty("token");
+	expect(signal?.aborted).toBe(false);
+	f.room._unstable_addStickyEvents([membership("$replacement")]);
+	expect(signal?.aborted).toBe(true);
+	expect(f.hangup).toHaveBeenCalledOnce();
+});
+
+it("ignores disabled, shared, historical, boot-backlog, and wrong-sender events before decryption", async () => {
+	for (const options of [{ enabled: false }, { sharedRoomId: ROOM }, { trustedSenders: [] }]) {
+		const f = fixture(options);
+		f.deliver(f.ring());
+		expect(f.adapter).toBeUndefined();
+		expect(f.decrypt).not.toHaveBeenCalled();
+	}
+	const f = fixture();
+	f.deliver(f.ring(), false);
+	f.deliver(f.ring({ age: 11 }));
+	f.deliver(f.ring({ sender: OTHER }));
+	expect(f.decrypt).not.toHaveBeenCalled();
+	f.deliver(f.ring());
+	await vi.waitFor(() => expect(f.accept).toHaveBeenCalledOnce());
+});
+
+it.each(["not directed", "legacy", "clear room", "stale membership", "second caller device", "extra room member", "wrong device", "wrong parent", "expired ring"])("fails closed for %s", async (scenario) => {
+	const f = fixture({}, scenario === "stale membership" ? membership("$member", PHONE, 31_000) :
+		scenario === "wrong device" ? membership("$member", "WEB") : membership());
+	if (scenario === "second caller device") f.room._unstable_addStickyEvents([membership("$extra", "WEB")]);
+	if (scenario === "extra room member") f.room.currentState.setStateEvents([state(EventType.RoomMember, OTHER, { membership: "join" })]);
+	if (scenario === "clear room") vi.spyOn(f.room, "hasEncryptionStateEvent").mockReturnValue(false);
+	f.deliver(f.ring({
+		...(scenario === "not directed" ? { content: { "m.mentions": { user_ids: [OTHER] } } } : {}),
+		...(scenario === "legacy" ? { type: EventType.CallNotify } : {}),
+		...(scenario === "wrong parent" ? { parent: "$unrelated" } : {}),
+		...(scenario === "expired ring" ? { content: { sender_ts: Date.now() - 30_000 } } : {}),
+	}));
+	await flush();
+	expect(f.attestDevice).not.toHaveBeenCalled();
+	expect(f.issueGrant).not.toHaveBeenCalled();
+	expect(f.accept).not.toHaveBeenCalled();
+});
+
+it("requires both the SDK shield and independent device/media attestation", async () => {
+	const a = fixture();
+	a.shield.mockResolvedValue({ shieldColour: EventShieldColour.GREY, shieldReason: EventShieldReason.UNSIGNED_DEVICE });
+	a.deliver(a.ring());
+	await vi.waitFor(() => expect(a.shield).toHaveBeenCalledOnce());
+	await flush();
+	expect(a.attestDevice).not.toHaveBeenCalled();
+	const b = fixture();
+	b.attestDevice.mockResolvedValue(false);
+	b.deliver(b.ring());
+	await vi.waitFor(() => expect(b.attestDevice).toHaveBeenCalledOnce());
+	await flush();
+	expect(b.issueGrant).not.toHaveBeenCalled();
+	expect(b.accept).not.toHaveBeenCalled();
+});
+
+it("rejects a pending grant when the SDK store token advances beyond the completed sync", async () => {
+	const f = fixture();
+	let grant: Awaited<ReturnType<typeof f.issueGrant>>;
+	let finish!: (value: typeof grant) => void;
+	f.issueGrant.mockImplementation((caller) => {
+		grant = f.makeGrant(caller.mediaPeer);
+		return new Promise((resolve) => { finish = resolve; });
+	});
+	f.deliver(f.ring());
+	await vi.waitFor(() => expect(f.issueGrant).toHaveBeenCalledOnce());
+	// A newer sync batch begins and advances the store token before its target-room events/Sync land.
+	f.client.store.setSyncToken("T2");
+	finish(grant);
+	await flush();
+	expect(f.accept).not.toHaveBeenCalled();
+	expect(f.leave).toHaveBeenCalledOnce();
+});
+
+it("rejects queued rings when the batch emitted SyncUnexpectedError even if Syncing follows", async () => {
+	const f = fixture();
+	const ring = f.ring();
+	f.client.emit(RoomEvent.Timeline, ring, f.room, false, false, { liveEvent: true, timeline: f.room.getLiveTimeline() });
+	f.client.emit(ClientEvent.SyncUnexpectedError, new Error("boom"));
+	f.completeSync();
+	await flush();
+	expect(f.attestDevice).not.toHaveBeenCalled();
+	expect(f.accept).not.toHaveBeenCalled();
+	f.deliver(f.ring({ id: "$ring2" }));
+	await vi.waitFor(() => expect(f.accept).toHaveBeenCalledOnce());
+});
+
+it("rejects mismatched grants and replay of the ring or its membership", async () => {
+	const f = fixture();
+	f.issueGrant.mockResolvedValue(f.makeGrant("wrong peer"));
+	f.deliver(f.ring());
+	await vi.waitFor(() => expect(f.issueGrant).toHaveBeenCalledOnce());
+	await flush();
+	f.deliver(f.ring());
+	await flush();
+	f.deliver(f.ring({ id: "$re-ring" }));
+	await flush();
+	expect(f.attestDevice).toHaveBeenCalledOnce();
+	expect(f.issueGrant).toHaveBeenCalledOnce();
+	expect(f.accept).not.toHaveBeenCalled();
+});
+
+it.each(["sync loss", "summary count increases"])("revokes a pending grant independently of transcript on %s", async (scenario) => {
+	const f = fixture();
+	let grant: Awaited<ReturnType<typeof f.issueGrant>>;
+	let finish!: (value: typeof grant) => void;
+	f.issueGrant.mockImplementation((caller) => {
+		grant = f.makeGrant(caller.mediaPeer);
+		return new Promise((resolve) => { finish = resolve; });
+	});
+	f.deliver(f.ring());
+	await vi.waitFor(() => expect(f.issueGrant).toHaveBeenCalledOnce());
+	if (scenario === "sync loss") f.sync.mockReturnValue(SyncState.Reconnecting);
+	else f.room.setSummary({ "m.joined_member_count": 3, "m.heroes": [] });
+	f.client.emit(ClientEvent.Sync, f.client.getSyncState() ?? SyncState.Error, SyncState.Syncing);
+	expect(f.issueGrant.mock.calls[0]?.[1].aborted).toBe(true);
+	finish(grant);
+	await flush();
+	expect(f.accept).not.toHaveBeenCalled();
+	expect(f.leave).toHaveBeenCalledOnce();
+});
+
+it("rejects partial room rosters and a larger sync-summary count even when two user records are loaded", () => {
+	const lazy = fixture({}, membership(), true);
+	lazy.room.setSummary({ "m.joined_member_count": 2, "m.heroes": [] });
+	expect(lazy.room.getJoinedMembers()).toHaveLength(2);
+	lazy.deliver(lazy.ring());
+	expect(lazy.decrypt).not.toHaveBeenCalled();
+	const hidden = fixture();
+	hidden.room.setSummary({ "m.joined_member_count": 3, "m.heroes": [] });
+	expect(hidden.room.getJoinedMembers()).toHaveLength(2);
+	hidden.deliver(hidden.ring());
+	expect(hidden.decrypt).not.toHaveBeenCalled();
+});
+
+it("ignores catch-up while Syncing and rejects rings from a prior sync window", async () => {
+	const f = fixture();
+	const backlogRing = f.ring({ id: "$backlog" });
+	f.syncData.mockReturnValue({ catchingUp: true });
+	f.client.emit(ClientEvent.Sync, SyncState.Syncing, SyncState.Syncing);
+	f.deliver(backlogRing);
+	vi.setSystemTime(Date.now() + 10);
+	f.syncData.mockReturnValue({ catchingUp: false });
+	f.client.emit(ClientEvent.Sync, SyncState.Syncing, SyncState.Syncing);
+	f.deliver(backlogRing);
+	expect(f.decrypt).not.toHaveBeenCalled();
+	vi.setSystemTime(Date.now() + 10);
+	f.deliver(f.ring());
+	await vi.waitFor(() => expect(f.accept).toHaveBeenCalledOnce());
+});
+
+it("waits for the SDK to install a sticky membership from the ring's own sync batch", async () => {
+	const f = fixture({}, null);
+	await f.room.addLiveEvents([f.ring()], { addToState: true });
+	await flush();
+	expect(f.decrypt).not.toHaveBeenCalled();
+	f.room._unstable_addStickyEvents([membership("$member", PHONE, 50)]);
+	f.completeSync();
+	await vi.waitFor(() => expect(f.accept).toHaveBeenCalledOnce());
+});
+
+it.each(["ordinary batch", "limited timeline"])("rejects a ring before the %s's joined count is authoritative", async (scenario) => {
+	const f = fixture();
+	if (scenario === "limited timeline") {
+		f.room.resetLiveTimeline(null, null);
+		vi.setSystemTime(Date.now() + 10);
+	}
+	await f.room.addLiveEvents([f.ring()], { addToState: true });
+	await flush();
+	expect(f.decrypt).not.toHaveBeenCalled();
+	f.room.setSummary({ "m.joined_member_count": 3, "m.heroes": [] });
+	f.completeSync();
+	await flush();
+	expect(f.attestDevice).not.toHaveBeenCalled();
+	expect(f.accept).not.toHaveBeenCalled();
+});
+
+it.each(["public join rule", "bot left"])("revokes an active call on %s", async (scenario) => {
+	const f = fixture();
+	f.deliver(f.ring({ content: { "m.mentions": { user_ids: [BOT] } } }));
+	await vi.waitFor(() => expect(f.accept).toHaveBeenCalledOnce());
+	if (scenario === "bot left") f.room.updateMyMembership(KnownMembership.Leave);
+	else {
+		const event = state(EventType.RoomJoinRules, "", { join_rule: "public" });
+		f.room.currentState.setStateEvents([event]);
+		f.client.emit(RoomStateEvent.Events, event, f.room.currentState, null);
+	}
+	expect(f.hangup).toHaveBeenCalledOnce();
+	f.adapter?.close();
+	expect(f.hangup).toHaveBeenCalledOnce();
+});
+
+it("blocks new grants while the old owned membership is still leaving", async () => {
+	const f = fixture();
+	let finish!: () => void;
+	f.leave.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+	f.deliver(f.ring());
+	await vi.waitFor(() => expect(f.accept).toHaveBeenCalledOnce());
+	f.room._unstable_addStickyEvents([membership("$replacement")]);
+	await vi.waitFor(() => expect(f.leave).toHaveBeenCalledOnce());
+	f.deliver(f.ring({ id: "$blocked", parent: "$replacement" }));
+	await flush();
+	expect(f.issueGrant).toHaveBeenCalledOnce();
+	finish();
+	await flush();
+	f.deliver(f.ring({ id: "$after-leave", parent: "$replacement" }));
+	await vi.waitFor(() => expect(f.accept).toHaveBeenCalledTimes(2));
+});
+
+function installedVoice() {
+	const f = fixture({ enabled: false }); // Only the actual Pi extension lifecycle may attach this client.
+	const makeMedia = () => {
+		const frames: unknown[] = [];
+		const child = Object.assign(new EventEmitter(), {
+			stdin: new Writable({ write: (bytes, _, done) => { frames.push(JSON.parse(bytes.toString())); done(); } }),
+			stdout: new PassThrough(), kill: vi.fn(),
+		});
+		return { child, frames };
+	};
+	const media: ReturnType<typeof makeMedia>[] = [];
+	vi.mocked(spawn).mockImplementation(() => {
+		const output = makeMedia();
+		media.push(output);
+		return output.child as unknown as ReturnType<typeof spawn>;
+	});
+	vi.spyOn(matrixConfig, "loadMatrixConfig").mockReturnValue(null); // No project/global settings or text network.
+	const coreOn = vi.fn();
+	let on = vi.fn();
+	const core = bindPiVoice({ on: coreOn } as never, { enabled: true });
+	const modelAnswer = vi.fn((_model: unknown, _data: unknown) => ({
+		result: async () => ({ stopReason: "stop", content: [{ type: "text", text: "Spoken reply" }] }),
+	}));
+	const ctx = { cwd: "/disposable", model: { id: "fixture", provider: "fixture" }, modelRegistry: { streamSimple: modelAnswer },
+		ui: { setStatus: vi.fn() }, isProjectTrusted: () => true };
+	const lifecycle = async (name: string) => {
+		for (const [event, handler] of [...coreOn.mock.calls, ...on.mock.calls]) if (name === event) await handler({}, ctx);
+	};
+	const install = () => {
+		on = vi.fn();
+		installMatrixExtension({ on, registerCommand: vi.fn() } as never, {
+			enabled: true, owner: core,
+			getSession: () => ({ client: f.client, policy: POLICY, broker: { attestDevice: f.attestDevice, issueGrant: f.issueGrant },
+				launch: { executable: "/fixture/python", args: ["child.py"] } }),
+		});
+	};
+	install();
+	cleanups.push(() => lifecycle("session_shutdown"));
+	return { f, lifecycle, media, modelAnswer, install };
+}
+
+it.each(["child end", "SDK key change", "broker revocation", "Pi shutdown", "plaintext ready"])("composes Pi lifecycle, SDK ring, encrypted stdio and leave on %s", async (end) => {
+	const { f, lifecycle, media, modelAnswer } = installedVoice();
+	await lifecycle("session_start");
+	vi.setSystemTime(Date.now() + 1);
+	f.deliver(f.ring());
+	await vi.waitFor(() => expect(spawn).toHaveBeenCalledOnce());
+	const started = media[0];
+	if (!started) throw new Error("fixture media did not start");
+	const { frames, child } = started;
+	const [caller] = f.issueGrant.mock.calls[0] ?? [];
+	expect(spawn).toHaveBeenCalledWith("/fixture/python", ["child.py", "--require-e2ee"], {
+		shell: false, env: {}, stdio: ["pipe", "pipe", "ignore"],
+	});
+	expect(frames).toEqual([{ type: "join", ...fixtureJoin(caller?.mediaPeer) }]);
+	child.stdout.write(`${JSON.stringify({ type: "ready", encrypted: end !== "plaintext ready" })}\n{"type":"start","id":1}\n{"type":"turn","id":1,"text":"Hello"}\n`);
+	if (end === "plaintext ready") expect(modelAnswer).not.toHaveBeenCalled();
+	else {
+		await vi.waitFor(() => expect(frames.at(-1)).toEqual({ type: "reply", id: 1, text: "Spoken reply" }));
+		expect(modelAnswer.mock.calls[0]?.[1]).toMatchObject({ tools: [], messages: [{ content: '{"transcript":"Hello","previousExchanges":[]}' }] });
+	}
+	if (end === "child end") child.stdout.write('{"type":"end"}\n');
+	else if (end === "SDK key change") f.client.matrixRTC.getRoomSession(f.room).emit(MatrixRTCSessionEvent.EncryptionKeyChanged,
+		new Uint8Array(16), 1, { userId: JIM, deviceId: PHONE, memberId: PHONE }, caller?.mediaPeer ?? "fixture-peer");
+	else if (end === "broker revocation") f.proof.abort();
+	else await lifecycle("session_shutdown");
+	await vi.waitFor(() => expect(f.leave).toHaveBeenCalledOnce());
+	expect(child.kill).toHaveBeenCalledOnce();
+	child.emit("close");
+	await lifecycle("session_shutdown");
+	expect(f.leave).toHaveBeenCalledOnce();
+});
+
+it.each([
+	["pending grant", false], ["pending leave", false], ["pending grant", true], ["pending leave", true],
+] as const)("keeps the call device reserved across Pi replacement with %s (reinstall=%s)", async (pending, reinstall) => {
+	const { f, lifecycle, media, install } = installedVoice();
+	let finish!: () => void;
+	if (pending === "pending grant") {
+		f.issueGrant.mockImplementationOnce((caller) => new Promise((resolve) => { finish = () => resolve(f.makeGrant(caller.mediaPeer)); }));
+	} else {
+		f.leave.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+	}
+	await lifecycle("session_start");
+	vi.setSystemTime(Date.now() + 1);
+	f.deliver(f.ring());
+	await vi.waitFor(() => expect(f.issueGrant).toHaveBeenCalledOnce());
+	if (pending === "pending leave") await vi.waitFor(() => expect(spawn).toHaveBeenCalledOnce());
+	if (reinstall) {
+		await lifecycle("session_shutdown");
+		install();
+	}
+	await lifecycle("session_start");
+	expect(f.issueGrant.mock.calls[0]?.[1].aborted).toBe(true);
+	if (pending === "pending leave") {
+		await vi.waitFor(() => expect(f.leave).toHaveBeenCalledOnce());
+		media[0]?.child.emit("close");
+	}
+	vi.setSystemTime(Date.now() + 1);
+	f.room._unstable_addStickyEvents([membership("$next-member")]);
+	f.deliver(f.ring({ id: "$blocked", parent: "$next-member" }));
+	await flush();
+	expect(f.issueGrant).toHaveBeenCalledOnce();
+	const oldSpawns = pending === "pending leave" ? 1 : 0;
+	expect(spawn).toHaveBeenCalledTimes(oldSpawns);
+	finish();
+	await vi.waitFor(() => expect(f.leave).toHaveBeenCalledOnce());
+	await flush();
+	f.deliver(f.ring({ id: "$next-ring", parent: "$next-member" }));
+	await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(oldSpawns + 1));
+	expect(f.issueGrant).toHaveBeenCalledTimes(2);
+	await lifecycle("session_shutdown");
+	media[oldSpawns]?.child.emit("close");
+});
+
+it("isolates two trusted lead rooms, personas and call histories", async () => {
+	function lead(name: string, privateRoom: string, provisioningBotMxid?: string) {
+		const f = fixture({ enabled: false, roomId: privateRoom, botMxid: `@${name}:example.invalid`, provisioningBotMxid });
+		const on = vi.fn();
+		const core = bindPiVoice({ on } as never, { enabled: true, persona: `You are ${name}.` });
+		const streamSimple = vi.fn((_model: unknown, _data: unknown) => ({
+			result: async () => ({ stopReason: "stop", content: [{ type: "text", text: `${name} replies` }] }),
+		}));
+		on.mock.calls.find(([event]) => event === "session_start")?.[1]({}, {
+			isProjectTrusted: () => true, model: { id: name, provider: "fixture" }, modelRegistry: { streamSimple },
+		});
+		let call: VoiceCallInput | undefined;
+		const reply = vi.fn();
+		const voice = bindPiMatrixVoice(core, { enabled: true, operatorMxid: JIM, matrix: f.policy },
+			{ executable: "/fixture/python", args: [] }, (_launch, _join, hooks) => {
+				call = hooks;
+				return { reply, hangup: () => hooks.released() };
+			});
+		const ring = attachMatrixRtcRingAdmission(f.client, { ...f.policy, enabled: true }, { attestDevice: f.attestDevice, issueGrant: f.issueGrant }, voice);
+		cleanups.push(() => { ring?.close(); voice.close(); core.close(); });
+		return { f, streamSimple, reply, input: () => call };
+	}
+	const alpha = lead("alpha", "!alpha:example.invalid");
+	const beta = lead("beta", "!beta:example.invalid", "@provision:example.invalid");
+	vi.setSystemTime(Date.now() + 1);
+	alpha.f.deliver(beta.f.ring());
+	beta.f.deliver(alpha.f.ring());
+	beta.f.deliver(beta.f.ring({ sender: "@provision:example.invalid" }));
+	expect(alpha.f.decrypt).not.toHaveBeenCalled();
+	expect(beta.f.decrypt).not.toHaveBeenCalled();
+	for (const [name, item] of [["alpha", alpha], ["beta", beta]] as const) {
+		item.f.deliver(item.f.ring());
+		await vi.waitFor(() => expect(item.input()).toBeDefined());
+		const call = item.input();
+		if (!call) throw new Error("fixture call missing");
+		expect(call.start(1)).toBe(true);
+		expect(call.final(1, `Question for ${name}`)).toBe(true);
+		await vi.waitFor(() => expect(item.reply).toHaveBeenCalledExactlyOnceWith(1, `${name} replies`));
+		expect(item.streamSimple.mock.calls[0]?.[1]).toMatchObject({ systemPrompt: expect.stringContaining(`You are ${name}.`),
+			messages: [{ content: JSON.stringify({ transcript: `Question for ${name}`, previousExchanges: [] }) }] });
+	}
+});
+
+it("disallows the passive provisioning bot as an RTC participant", async () => {
+	const provision = "@provision:example.invalid";
+	const f = fixture({ provisioningBotMxid: provision });
+	f.room._unstable_addStickyEvents([membership("$observer", "PROVISION", 0, "observer", ROOM, provision)]);
+	f.deliver(f.ring());
+	await flush();
+	expect(f.attestDevice).not.toHaveBeenCalled();
+	expect(f.issueGrant).not.toHaveBeenCalled();
+});
+
+it("does not acquire a voice SDK session without explicit opt-in", async () => {
+	vi.spyOn(matrixConfig, "loadMatrixConfig").mockReturnValue(null);
+	const on = vi.fn();
+	const getSession = vi.fn();
+	installMatrixExtension({ on, registerCommand: vi.fn() } as never, { owner: { open: vi.fn() }, getSession });
+	for (const [event, handler] of on.mock.calls) if (event === "session_start") await handler({}, { cwd: "/disposable", ui: { setStatus: vi.fn() } });
+	expect(getSession).not.toHaveBeenCalled();
+	expect(spawn).not.toHaveBeenCalled();
+});

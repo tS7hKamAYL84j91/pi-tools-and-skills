@@ -1,0 +1,309 @@
+import {
+	ClientEvent, EventType, HistoryVisibility, JoinRule, KnownMembership, type MatrixClient, type MatrixEvent, MatrixEventEvent,
+	RelationType, RoomEvent, RoomStateEvent, RoomStickyEventsEvent, SyncState, type IRoomTimelineData, type Room, type StickyMatrixEvent,
+} from "matrix-js-sdk";
+import { EventShieldColour } from "matrix-js-sdk/lib/crypto-api/index.js";
+import { MatrixRTCSession, MatrixRTCSessionEvent, parseCallNotificationContent, type CallMembership } from "matrix-js-sdk/lib/matrixrtc/index.js";
+import { isMatrixSuppressed } from "./config.js";
+import type { VoiceJoin } from "./voice-stdio.js";
+import type { bindPiMatrixVoice } from "./voice-host.js";
+
+export interface RingPolicy {
+	readonly enabled?: boolean;
+	readonly roomId: string;
+	readonly sharedRoomId?: string;
+	readonly operatorMxid: string;
+	readonly operatorDeviceId: string;
+	readonly trustedSenders: readonly string[];
+	readonly botMxid: string;
+	/** Optional expected room member, never a caller or an RTC/media participant. */
+	readonly provisioningBotMxid?: string;
+}
+
+interface AdmittedCaller {
+	readonly roomId: string;
+	readonly senderMxid: string;
+	readonly deviceId: string;
+	readonly ringEventId: string;
+	readonly membershipEventId: string;
+	readonly mediaPeer: string;
+}
+
+interface RingGrant {
+	readonly join: VoiceJoin;
+	/** Aborts if the attested device, media, key or grant binding stops being valid. */
+	readonly revoked: AbortSignal;
+	/** Release only this grant and its owned MatrixRTC membership. */
+	leave(): void | Promise<void>;
+}
+
+export interface RingBroker {
+	/** Attest this exact decrypted ring and current membership as the same verified device and media peer. */
+	attestDevice(ring: MatrixEvent, membership: CallMembership, signal: AbortSignal): Promise<boolean>;
+	/** Acquire an owned membership/grant for the authenticated call device; honour cancellation before returning a lease. */
+	issueGrant(caller: AdmittedCaller, signal: AbortSignal): Promise<RingGrant | undefined>;
+}
+
+const RING_WINDOW_MS = 30_000;
+const MAX_REPLAY_KEYS = 256;
+const MAX_BATCH_CANDIDATES = 8;
+const SLOT = { application: "m.call", id: "ROOM" };
+
+function directed(content: ReturnType<typeof parseCallNotificationContent>, botMxid: string): boolean {
+	const mentions = content["m.mentions"];
+	if (!mentions) return false;
+	const ids = mentions.user_ids ?? [];
+	if (!Array.isArray(ids) || (ids.length !== 0 && (ids.length !== 1 || ids[0] !== botMxid))) return false;
+	// SDK 41.9 rings the room. The exact trusted lead roster and two-party RTC gate establish direction.
+	return mentions.room === true || ids.length === 1;
+}
+
+/**
+ * @public
+ * Attach only from the trusted private-call bootstrap, to an already-syncing SDK
+ * client and the single durable Pi voice host. No Matrix text handler, account
+ * setup, calls, or token acquisition are registered here.
+ */
+export function attachMatrixRtcRingAdmission(
+	client: MatrixClient,
+	policy: RingPolicy,
+	broker: RingBroker,
+	voice: Pick<ReturnType<typeof bindPiMatrixVoice>, "accept">,
+): { close(): void } | undefined {
+	const { enabled, roomId, sharedRoomId, operatorMxid, operatorDeviceId, botMxid, provisioningBotMxid } = policy;
+	const roster = new Set([operatorMxid, botMxid]);
+	if (provisioningBotMxid !== undefined) {
+		if (!/^@[^:\s]+:[^\s]+$/.test(provisioningBotMxid) || roster.has(provisioningBotMxid)) return;
+		roster.add(provisioningBotMxid);
+	}
+	const botDeviceId = client.getDeviceId();
+	if (enabled !== true || isMatrixSuppressed() || !roomId || roomId === sharedRoomId || !operatorDeviceId ||
+		!policy.trustedSenders.includes(operatorMxid) || operatorMxid === botMxid || !botDeviceId || client.getUserId() !== botMxid) return;
+	const synced = () => client.getSyncState() === SyncState.Syncing && client.getSyncStateData()?.catchingUp === false;
+	const targetRoom = client.getRoom(roomId);
+	if (!targetRoom || !synced()) return;
+	const room = targetRoom;
+	const session = client.matrixRTC.getRoomSession(room);
+	let armedAt = Date.now();
+	let wasSynced = true;
+	let gap = false;
+	let batchOpen = false;
+	let expectedToken: string | undefined;
+	let errored = false;
+	const queued: { event: MatrixEvent; observedAt: number }[] = [];
+	const seen = new Map<string, number>();
+	let closed = false;
+	let processing = false;
+	let retiring = false;
+	let active: { caller: AdmittedCaller; abort: AbortController; granted?: boolean; handle?: { hangup(): void } } | undefined;
+
+	// The SDK advances its store sync token before processing a batch's timeline events, so admission
+	// is only valid while the store token still equals the last completed Sync's nextSyncToken.
+	const tokenOk = (): boolean => {
+		const t = expectedToken;
+		return !errored && typeof t === "string" && t.length > 0 && client.store.getSyncToken() === t;
+	};
+
+	const privateRoom = (): boolean => {
+		if (closed || policy.enabled !== true || isMatrixSuppressed() || !policy.trustedSenders.includes(operatorMxid) ||
+			!synced() || client.getRoom(roomId) !== room || room.getMyMembership() !== KnownMembership.Join ||
+			!room.hasEncryptionStateEvent() || !client.getCrypto()) return false;
+		if (!room.membersLoaded() || room.getJoinedMemberCount() !== roster.size ||
+			!room.currentState.getStateEvents(EventType.RoomJoinRules, "") || room.getJoinRule() !== JoinRule.Invite ||
+			room.getHistoryVisibility() === HistoryVisibility.WorldReadable) return false;
+		const joined = room.getJoinedMembers();
+		return joined.length === roster.size && joined.every((member) => roster.has(member.userId));
+	};
+
+	function memberForCall(memberships = session.memberships): CallMembership | undefined {
+		const remote = memberships.filter((m) => m.userId !== botMxid);
+		const own = memberships.filter((m) => m.userId === botMxid);
+		if (remote.length !== 1 || own.length > 1 || own.some((m) => m.deviceId !== botDeviceId || m.isExpired())) return;
+		const member = remote[0];
+		return member?.userId === operatorMxid && member.deviceId === operatorDeviceId && !member.isExpired() &&
+			member.slotId === "m.call#ROOM" && member.rtcBackendIdentity ? member : undefined;
+	}
+
+	function revoke(): void {
+		const call = active;
+		active = undefined;
+		call?.abort.abort();
+		call?.handle?.hangup();
+	}
+
+	function stillAdmitted(caller: AdmittedCaller, memberships?: CallMembership[]): boolean {
+		const member = memberForCall(memberships);
+		return privateRoom() && member?.eventId === caller.membershipEventId && member.rtcBackendIdentity === caller.mediaPeer;
+	}
+
+	function recheck(): void {
+		if (active && !stillAdmitted(active.caller)) revoke();
+	}
+
+	async function processRing(event: MatrixEvent, observedAt: number): Promise<void> {
+		let call: typeof active;
+		let deadline: NodeJS.Timeout | undefined;
+		try {
+			const ts = event.getTs();
+			if (batchOpen || !tokenOk() || !privateRoom() || ts <= armedAt || Date.now() - ts >= RING_WINDOW_MS) return;
+			await client.decryptEventIfNeeded(event);
+			if (batchOpen || !privateRoom() || event.getType() !== EventType.RTCNotification || event.isRedacted() || event.isDecryptionFailure()) return;
+			const ringEventId = event.getId();
+			const relation = event.getRelation();
+			const member = memberForCall(await MatrixRTCSession.sessionMembershipsForSlot(room, SLOT));
+			if (batchOpen || ts <= armedAt || !privateRoom() || !ringEventId || ringEventId.length > 255 || !member || member.eventId.length > 255 ||
+				relation?.rel_type !== RelationType.Reference || relation.event_id !== member.eventId) return;
+			const ring = parseCallNotificationContent(event.getContent());
+			if (ring.notification_type !== "ring" || !directed(ring, botMxid) || !Number.isFinite(ring.sender_ts) ||
+				!Number.isFinite(ring.lifetime) || ring.lifetime <= 0 || !Number.isFinite(member.createdTs()) ||
+				member.createdTs() > ts || ts - member.createdTs() >= RING_WINDOW_MS) return;
+			const expires = Math.min(member.createdTs() + RING_WINDOW_MS,
+				Math.min(ts, ring.sender_ts) + Math.min(ring.lifetime, RING_WINDOW_MS));
+			const now = Date.now();
+			if (now >= expires || ring.sender_ts > observedAt + RING_WINDOW_MS) return;
+			for (const [id, expiry] of seen) if (now >= expiry) seen.delete(id);
+			if (seen.has(ringEventId) || seen.has(member.eventId) || seen.size + 2 > MAX_REPLAY_KEYS) return;
+			seen.set(ringEventId, ts + RING_WINDOW_MS);
+
+			const caller: AdmittedCaller = Object.freeze({ roomId, senderMxid: operatorMxid, deviceId: operatorDeviceId,
+				ringEventId, membershipEventId: member.eventId, mediaPeer: member.rtcBackendIdentity });
+			call = { caller, abort: new AbortController() };
+			active = call;
+			deadline = setTimeout(revoke, expires - now).unref();
+			const { signal } = call.abort;
+			const valid = () => !signal.aborted && !batchOpen && ts > armedAt && Date.now() < expires && !event.isRedacted() && privateRoom() && tokenOk();
+			const shield = await client.getCrypto()?.getEncryptionInfoForEvent(event);
+			// A clear shield is necessary, but is not a device ID or a media-participant binding.
+			if (shield?.shieldColour !== EventShieldColour.NONE || shield.shieldReason !== null || !valid()) return;
+			if (await broker.attestDevice(event, member, signal) !== true || !valid()) return;
+			seen.set(member.eventId, member.createdTs() + RING_WINDOW_MS);
+			const grant = await broker.issueGrant(caller, signal);
+			if (!grant) return;
+			const proof = grant.revoked instanceof AbortSignal ? grant.revoked : undefined;
+			const invalidate = () => { if (active === call) revoke(); };
+			const leave = () => {
+				proof?.removeEventListener("abort", invalidate);
+				retiring = true;
+				void Promise.resolve().then(() => grant.leave()).then(
+					() => { retiring = false; },
+					() => { /* Unknown membership state: keep this binding closed to new grants. */ },
+				);
+			};
+			if (signal.aborted) { leave(); return; }
+			signal.addEventListener("abort", leave, { once: true });
+			if (!proof || proof.aborted || typeof grant.leave !== "function" || grant.join?.peer !== caller.mediaPeer || !valid()) return;
+			proof.addEventListener("abort", invalidate, { once: true });
+			call.granted = true;
+			const current = await MatrixRTCSession.sessionMembershipsForSlot(room, SLOT);
+			if (!valid() || !stillAdmitted(caller, current)) return;
+			const handle = voice.accept(caller, grant.join, invalidate);
+			if (active !== call) handle?.hangup();
+			else call.handle = handle;
+		} catch {
+			// Untrusted SDK payloads and broker failures never become raw diagnostics.
+		} finally {
+			clearTimeout(deadline);
+			if (call && active === call && !call.handle) revoke();
+		}
+	}
+
+	async function drain(batch: typeof queued): Promise<void> {
+		processing = true;
+		try {
+			for (const { event, observedAt } of batch) {
+				if (active || closed || batchOpen || retiring) return;
+				await processRing(event, observedAt);
+			}
+		} finally { processing = false; }
+	}
+
+	const timeline = (event: MatrixEvent, source: Room | undefined, atStart: boolean | undefined, removed: boolean, data: IRoomTimelineData) => {
+		if (source !== room || atStart || removed || data?.liveEvent !== true || event.status !== null) return;
+		batchOpen = true;
+		if (gap || processing || active || retiring || queued.length >= MAX_BATCH_CANDIDATES || !privateRoom() ||
+			event.getRoomId() !== roomId || event.getSender() !== operatorMxid || event.getWireType() !== EventType.RoomMessageEncrypted) return;
+		const now = Date.now();
+		const ts = event.getTs();
+		if (!Number.isFinite(ts) || ts <= armedAt || ts > now || now - ts >= RING_WINDOW_MS) return;
+		queued.push({ event, observedAt: now });
+	};
+	const remoteMembershipEvent = (event: MatrixEvent) => event.getSender() !== botMxid &&
+		(event.getType() === EventType.RTCMembership || event.getType() === EventType.GroupCallMemberPrefix);
+	const stateChanged = (event: MatrixEvent, state: { roomId: string }) => {
+		if (state.roomId !== roomId) return;
+		batchOpen = true;
+		if (remoteMembershipEvent(event)) revoke();
+		else recheck();
+	};
+	const stickyChanged = (added: StickyMatrixEvent[], updated: { current: StickyMatrixEvent; previous: StickyMatrixEvent }[], removed: StickyMatrixEvent[]) => {
+		const changes = [...added, ...removed, ...updated.map((e) => e.current)];
+		if (changes.some((event) => event.getType() === EventType.RTCMembership)) batchOpen = true;
+		if (changes.some(remoteMembershipEvent)) revoke();
+	};
+	const redacted = (event: MatrixEvent) => {
+		if (active && (event.getId() === active.caller.ringEventId || event.getId() === active.caller.membershipEventId)) revoke();
+	};
+	const timelineReset = (source: Room | undefined) => {
+		if (source !== room) return;
+		gap = true;
+		batchOpen = true;
+		armedAt = Date.now();
+		queued.length = 0;
+		revoke();
+	};
+	const syncChanged = (_state: SyncState, _prev: SyncState | null, data?: { nextSyncToken?: string }) => {
+		// The SDK applies room summary and sticky memberships after timeline events.
+		const live = synced();
+		const token = data?.nextSyncToken;
+		const clean = live && !errored && typeof token === "string" && token.length > 0 && client.store.getSyncToken() === token;
+		const eligible = clean && wasSynced && !gap;
+		if (!eligible) armedAt = Date.now();
+		if (!clean) revoke();
+		expectedToken = clean ? token : undefined;
+		errored = false;
+		wasSynced = live;
+		gap = false;
+		batchOpen = false;
+		recheck();
+		const batch = queued.splice(0);
+		if (eligible && !processing && !active && !retiring && batch.length) void drain(batch);
+	};
+	const unexpectedError = () => {
+		errored = true;
+		expectedToken = undefined;
+		armedAt = Date.now();
+		queued.length = 0;
+		revoke();
+	};
+	const keyChanged = () => { if (active?.granted) revoke(); };
+	client.on(RoomEvent.Timeline, timeline);
+	client.on(RoomEvent.TimelineReset, timelineReset);
+	client.on(RoomStateEvent.Events, stateChanged);
+	client.on(RoomStateEvent.Members, stateChanged);
+	client.on(ClientEvent.Sync, syncChanged);
+	client.on(ClientEvent.SyncUnexpectedError, unexpectedError);
+	session.on(MatrixRTCSessionEvent.MembershipsChanged, recheck);
+	session.on(MatrixRTCSessionEvent.EncryptionKeyChanged, keyChanged);
+	room.on(RoomEvent.MyMembership, recheck);
+	room.on(RoomStickyEventsEvent.Update, stickyChanged);
+	room.on(MatrixEventEvent.BeforeRedaction, redacted);
+	return {
+		close() {
+			closed = true;
+			revoke();
+			client.off(RoomEvent.Timeline, timeline);
+			client.off(RoomEvent.TimelineReset, timelineReset);
+			client.off(RoomStateEvent.Events, stateChanged);
+			client.off(RoomStateEvent.Members, stateChanged);
+			client.off(ClientEvent.Sync, syncChanged);
+			client.off(ClientEvent.SyncUnexpectedError, unexpectedError);
+			session.off(MatrixRTCSessionEvent.MembershipsChanged, recheck);
+			session.off(MatrixRTCSessionEvent.EncryptionKeyChanged, keyChanged);
+			room.off(RoomEvent.MyMembership, recheck);
+			room.off(RoomStickyEventsEvent.Update, stickyChanged);
+			room.off(MatrixEventEvent.BeforeRedaction, redacted);
+			queued.length = 0;
+			seen.clear();
+		},
+	};
+}

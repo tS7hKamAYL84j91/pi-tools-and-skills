@@ -3,10 +3,16 @@ import { isAbsolute } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { MAX_VOICE_REPLY, MAX_VOICE_TRANSCRIPT, type VoiceCallInput, type VoiceCallOutput } from "../../lib/voice.js";
 
+export interface VoiceMediaKey {
+	readonly index: number;
+	readonly key: string;
+}
+
 export interface VoiceJoin {
 	readonly url: string;
 	readonly token: string;
 	readonly peer: string;
+	readonly mediaKeys: { readonly local: VoiceMediaKey; readonly remote: VoiceMediaKey };
 }
 
 interface VoiceLaunch {
@@ -33,6 +39,14 @@ function bounded(value: unknown, max: number): value is string {
 	return typeof value === "string" && value.length <= max && Boolean(value.trim());
 }
 
+export function cleanMediaKey(value: VoiceMediaKey | undefined, local: boolean): VoiceMediaKey | undefined {
+	if (!value || !Number.isInteger(value.index) || value.index < 0 || value.index > (local ? 0 : 255) ||
+		typeof value.key !== "string" || !/^[A-Za-z0-9+/]{22}==$/.test(value.key)) return;
+	const bytes = Buffer.from(value.key, "base64");
+	if (bytes.length !== 16 || bytes.toString("base64") !== value.key) return;
+	return { index: value.index, key: value.key };
+}
+
 function validId(value: unknown): value is number {
 	return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 }
@@ -47,12 +61,15 @@ export function openVoiceStdio(
 ): VoiceCallOutput | undefined {
 	const { url, token, peer } = join;
 	if (!isAbsolute(launch.executable) || !bounded(url, 2_048) || !bounded(token, 8_192) || !bounded(peer, 1_024)) return;
+	const local = cleanMediaKey(join.mediaKeys?.local, true);
+	const remote = cleanMediaKey(join.mediaKeys?.remote, false);
+	if (!local || !remote || local.key === remote.key) return;
 	try {
 		const endpoint = new URL(url);
 		if ((endpoint.protocol !== "https:" && endpoint.protocol !== "wss:") || endpoint.username || endpoint.password) return;
 	} catch { return; }
 	let child: VoiceChild;
-	try { child = startChild(launch); } catch { return; }
+	try { child = startChild({ ...launch, args: [...launch.args, "--require-e2ee"] }); } catch { return; }
 	let closed = false;
 	let ready = false;
 	let partial = Buffer.alloc(0);
@@ -77,7 +94,7 @@ export function openVoiceStdio(
 			const frame = value as Record<string, unknown>;
 			if (frame.type === "end") return stop();
 			if (frame.type === "ready") {
-				if (ready) return stop();
+				if (ready || frame.encrypted !== true) return stop();
 				ready = true;
 				clearTimeout(readyDeadline);
 				return;
@@ -119,7 +136,7 @@ export function openVoiceStdio(
 		}
 	});
 	// Once a child exists, its owner waits for close even if the first write fails.
-	if (!write({ type: "join", url, token, peer })) stop();
+	if (!write({ type: "join", url, token, peer, mediaKeys: { local, remote } })) stop();
 
 	return {
 		reply(id, text) {

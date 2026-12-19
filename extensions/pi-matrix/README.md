@@ -125,36 +125,74 @@ Skipped attachments include the filename, MIME type, size when known, concise re
 
 ## Provisional Surfaces
 
-- [Matrix voice adapter](voice-host.ts): opt-in in-process API for a trusted
-  MatrixRTC broker, not enabled by this extension or exposed as a command or
-  model tool. The broker must authenticate Jim's call/device and private-room
-  membership and bind the matching LiveKit peer/grant before `accept`. The Matrix
-  adapter enforces the exact room and allowlisted full MXID. Its `close()` revokes
-  only Matrix voice, not other adapters sharing the owner.
-  The trusted bootstrap must instantiate one [Pi voice owner](../../lib/voice.ts)
-  and share it across all authorized adapters. It handles call-scoped hangup and
-  Pi session replacement/shutdown. The answer uses the current Pi model registry
-  and its configured authentication without tools,
-  normal Pi transcript access, or authority from speech. The bootstrap can set
-  Gravitas's persona. At most two short exchanges are kept in memory and cleared
-  on disconnect; transports cannot supply their own system prompt.
-  Virtual models are rejected: they can route call history to different providers.
-  A provider must honor cancellation and deadlines. A request that does not
-  settle blocks new calls rather than allowing overlapping model requests.
-  [Local JSONL child protocol](voice-stdio.ts): Pi sends `join {url,token,peer}`
-  on stdin, `reply {id,text}`, and best-effort `hangup`. The child emits `ready`,
-  strictly increasing positive-safe-integer `start {id}` and one final
-  `turn {id,text}` per start, then `end` or EOF on disconnect. A new start
-  supersedes the older turn; the child must stop old playback and reject old-id
-  replies even if buffered. Use a trusted absolute executable and fixed args;
-  no inherited environment, raw audio, or child diagnostics go to Pi. Other
-  adapters share the same start/final/reply/hangup contract without using Matrix.
-  Across adapters, a new call cannot replace the old one until its media resources
-  and pending model answer both settle. Real
-  MatrixRTC admission, scoped grant issuance, audio/STT/TTS, and approval of
-  privacy and spend for a stable effective model endpoint remain separate integration requirements.
 - Encrypted media decryption pipeline (currently defers blobs).
 - HTML-to-Markdown inbound translation.
+
+### Incoming MatrixRTC rings (offline pilot)
+
+Voice is off by default and has no tool or command. A trusted launcher can
+compose [`installMatrixExtension(pi, bootstrap)`](index.ts) **instead of** the
+normal text-only registration. It supplies `enabled: true`, one durable
+[Pi voice owner](../../lib/voice.ts), and `getSession()` for a separate,
+authenticated crypto-capable SDK client, fixed launch command, private-room
+policy and trusted broker. The lead identity, room, caller allowlist and core
+persona come from that lead's trusted binding, not from call event text. The
+[voice lifecycle](voice-runtime.ts) attaches
+ring handling on clean sync and disposes it at Pi session replacement/shutdown;
+it neither configures nor changes the existing text client.
+
+[`attachMatrixRtcRingAdmission`](voice-ring.ts) targets the installed
+`matrix-js-sdk` 41.9.0 default `m.call#ROOM` slot. It accepts only fresh,
+live, decrypted `org.matrix.msc4075.rtc.notification` rings referencing the
+current caller membership. No legacy call invite, shared room, backlog, or
+re-ring of the same membership is accepted. The SDK's `room: true` mention is
+considered directed only in the configured encrypted invite-only Jim/lead room
+with its complete expected roster and matching joined-member count. An explicitly
+configured provisioning bot may be a room member but never a caller or an RTC
+participant. The host must preload lazy-loaded members; this gate never fetches
+the roster.
+The gate evaluates rings only after a clean sync completes, when the SDK has
+applied the batch's roster summary and sticky memberships. It drops limited,
+catch-up and failed batches, and checks that the SDK store cursor is still the
+last clean completed cursor before handoff.
+Opt-in selects Jim's exact full MXID and one expected device
+for the phone pilot; Element Web needs its own validation and opt-in.
+
+The SDK's clear encryption shield, Matrix sender and membership `device_id`
+are **not** proof that the ring and SFU participant came from the same device.
+The broker must independently attest the exact decrypted ring, verified device,
+current membership, LiveKit peer and sender-key lineage. It issues a scoped
+owned lease with `{ join, revoked, leave }` from the existing homeserver's
+approved grant route. Room/sync changes, redaction, media-key or membership
+changes, proof loss and child disconnect revoke the call. `leave()` must release
+only that lease and its owned SDK membership. The lifecycle keeps a grant
+reservation across Pi session and extension registration replacement until
+issuance and leave settle. An uncertain failure blocks new grants. The process
+fence covers the durable owner and the same authenticated SDK device; a live
+launcher must not duplicate that device in another process.
+
+[Local JSONL child protocol](voice-stdio.ts): `join {url,token,peer,mediaKeys}`
+goes only over stdin, never argv, environment, logs, Matrix events or model
+inputs. Keys must be distinct, canonical padded 16-byte base64, local index 0
+and remote index 0–255. Pi always adds `--require-e2ee` to the trusted absolute
+child executable and requires `{type:"ready",encrypted:true}` before any speech.
+The child sends increasing `start {id}`, one `turn {id,text}` and `end` or EOF;
+Pi sends correlated `reply {id,text}` and best-effort `hangup`. The child stops
+older playback on a new start. The shared owner answers without tools, normal
+Pi history or speech authority and keeps at most two short in-call exchanges.
+It prevents overlap until media and model work settle and rejects virtual models.
+
+**Not runnable on the deployed host yet.** No trusted production `getSession`,
+ring-device attestor, or membership-checking grant issuer for the current
+homeserver is supplied here. [SDK remote key evidence](voice-keys.ts) consumes
+only authenticated `ReceivedToDeviceMessage` events for the expected device
+and exact active member/room/default call; it does not prove the ring's device
+or the LiveKit peer. The existing unencrypted rooms are ineligible. Use the
+existing Tailscale/homeserver deployment, not a replacement. Before opt-in,
+prove Element X device/key/media interoperability,
+scoped leave and cancellation, and approve the stable effective model endpoint.
+Element Web follows separately. Tests run real SDK event processing with
+synthetic crypto, grants and child stdio, not a live call.
 
 ## Security model
 

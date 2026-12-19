@@ -3,9 +3,11 @@ import { PassThrough, Writable } from "node:stream";
 import { expect, it, vi } from "vitest";
 import type { VoiceCallInput } from "../../../lib/voice.js";
 import { openVoiceStdio } from "../voice-stdio.js";
+import { fixtureJoin } from "./voice-fixture.js";
 
 const launch = { executable: "/fixture/python", args: ["worker.py"], env: { LANG: "C" } };
-const join = { url: "wss://example.invalid", token: "fixture-only", peer: "fixture-peer" };
+const join = fixtureJoin();
+const encryptedReady = { type: "ready", encrypted: true };
 
 function fixture(overrides: Partial<Pick<VoiceCallInput, "start" | "final">> = {}) {
 	const frames: unknown[] = [];
@@ -29,12 +31,25 @@ it("rejects an insecure grant URL before starting the process", () => {
 	expect(begin).not.toHaveBeenCalled();
 });
 
-it("keeps join data on stdin and routes accepted start/final frames to the hooks", () => {
+it("does not start without distinct, well-formed sender keys and permitted indexes", () => {
+	for (const mediaKeys of [
+		{ ...join.mediaKeys, local: { ...join.mediaKeys.local, index: 1 } },
+		{ ...join.mediaKeys, remote: { ...join.mediaKeys.remote, index: 256 } },
+		{ ...join.mediaKeys, remote: { ...join.mediaKeys.remote, key: join.mediaKeys.local.key } },
+		{ ...join.mediaKeys, remote: { ...join.mediaKeys.remote, key: `${join.mediaKeys.remote.key.slice(0, -3)}B==` } },
+	]) {
+		const begin = vi.fn();
+		expect(openVoiceStdio(launch, { ...join, mediaKeys }, { start: vi.fn(), final: vi.fn(), disconnected: vi.fn(), released: vi.fn() }, begin)).toBeUndefined();
+		expect(begin).not.toHaveBeenCalled();
+	}
+});
+
+it("keeps grant and keys on stdin and routes accepted start/final frames to the hooks", () => {
 	const { child, frames, hooks, begin, feed } = fixture();
-	expect(begin).toHaveBeenCalledExactlyOnceWith(launch);
+	expect(begin).toHaveBeenCalledExactlyOnceWith({ ...launch, args: [...launch.args, "--require-e2ee"] });
 	expect(frames).toEqual([{ type: "join", ...join }]);
 	child.stdout.write(Buffer.from('{"ty'));
-	child.stdout.write(Buffer.from('pe":"ready"}\n'));
+	child.stdout.write(Buffer.from('pe":"ready","encrypted":true}\n'));
 	feed({ type: "start", id: 10 }, { type: "turn", id: 10, text: "first" }, { type: "start", id: 12 }, { type: "turn", id: 12, text: " next " });
 	expect(hooks.start.mock.calls.map(([id]) => id)).toEqual([10, 12]);
 	expect(hooks.final.mock.calls.map(([id, text]) => [id, text])).toEqual([[10, "first"], [12, "next"]]);
@@ -42,7 +57,7 @@ it("keeps join data on stdin and routes accepted start/final frames to the hooks
 
 it("writes bounded replies for the given id, dropping invalid sender output", () => {
 	const { frames, adapter, feed } = fixture();
-	feed({ type: "ready" }, { type: "start", id: 12 }, { type: "turn", id: 12, text: "ok" });
+	feed(encryptedReady, { type: "start", id: 12 }, { type: "turn", id: 12, text: "ok" });
 	adapter.reply(12, "new");
 	adapter.reply(12, "x".repeat(2_001));
 	adapter.reply(-1, "bad");
@@ -51,10 +66,12 @@ it("writes bounded replies for the given id, dropping invalid sender output", ()
 
 it.each([
 	[{ type: "turn", id: 1, text: "no ready" }],
-	[{ type: "ready" }, { type: "start", id: -1 }],
-	[{ type: "ready" }, { type: "ready" }],
-	[{ type: "ready" }, { type: "start", id: 1 }, { type: "turn", id: 1, text: "x".repeat(4_001) }],
-	[{ type: "ready" }, { type: "start", id: 1 }, { type: "reply", id: 1, text: "unsolicited" }],
+	[{ type: "ready" }],
+	[{ type: "ready", encrypted: false }],
+	[encryptedReady, { type: "start", id: -1 }],
+	[encryptedReady, encryptedReady],
+	[encryptedReady, { type: "start", id: 1 }, { type: "turn", id: 1, text: "x".repeat(4_001) }],
+	[encryptedReady, { type: "start", id: 1 }, { type: "reply", id: 1, text: "unsolicited" }],
 ])("disconnects on invalid frames %j", (...events) => {
 	const { child, hooks, feed } = fixture();
 	feed(...events);
@@ -64,14 +81,14 @@ it.each([
 
 it("disconnects when the core rejects a start", () => {
 	const { child, hooks, feed } = fixture({ start: () => false });
-	feed({ type: "ready" }, { type: "start", id: 1 });
+	feed(encryptedReady, { type: "start", id: 1 });
 	expect(hooks.disconnected).toHaveBeenCalledOnce();
 	expect(child.kill).toHaveBeenCalledOnce();
 });
 
 it("disconnects when the core rejects a final transcript", () => {
 	const { child, hooks, feed } = fixture({ final: () => false });
-	feed({ type: "ready" }, { type: "start", id: 1 }, { type: "turn", id: 1, text: "hi" });
+	feed(encryptedReady, { type: "start", id: 1 }, { type: "turn", id: 1, text: "hi" });
 	expect(hooks.disconnected).toHaveBeenCalledOnce();
 	expect(child.kill).toHaveBeenCalledOnce();
 });
@@ -103,7 +120,7 @@ it("drops private errors and closes on oversized lines, EOF, child error or Pi h
 
 it("fires released only when the child actually closes, after logical stop", () => {
 	const { child, hooks, feed } = fixture();
-	feed({ type: "ready" }, { type: "start", id: 1 }, { type: "end" });
+	feed(encryptedReady, { type: "start", id: 1 }, { type: "end" });
 	expect(hooks.disconnected).toHaveBeenCalledOnce();
 	expect(hooks.released).not.toHaveBeenCalled();
 	child.emit("close");

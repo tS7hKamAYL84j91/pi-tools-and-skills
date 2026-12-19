@@ -14,7 +14,7 @@ export function bindPiMatrixVoice(
 	options: {
 		readonly enabled?: boolean;
 		readonly operatorMxid: string;
-		readonly matrix: Pick<MatrixConfig, "roomId" | "sharedRoomId" | "trustedSenders">;
+		readonly matrix: Pick<MatrixConfig, "roomId" | "sharedRoomId"> & { readonly trustedSenders: readonly string[] };
 	},
 	launch: Parameters<typeof openVoiceStdio>[0],
 	openBackend = openVoiceStdio,
@@ -22,12 +22,18 @@ export function bindPiMatrixVoice(
 	let lease: ReturnType<typeof voice.open>;
 	let closed = false;
 	return {
-		accept(peer: { roomId: string; senderMxid: string }, join: VoiceJoin): { hangup(): void } | undefined {
+		accept(peer: { roomId: string; senderMxid: string }, join: VoiceJoin, onDisconnect?: () => void): { hangup(): void } | undefined {
 			if (closed || options.enabled !== true || isMatrixSuppressed()) return;
 			const { operatorMxid, matrix } = options;
 			if (!matrix.roomId || peer.roomId !== matrix.roomId || peer.roomId === matrix.sharedRoomId ||
 				peer.senderMxid !== operatorMxid || !/^@[^:\s]+:[^\s]+$/.test(operatorMxid) || !matrix.trustedSenders.includes(operatorMxid)) return;
-			const call = voice.open((hooks) => openBackend(launch, join, hooks));
+			const call = voice.open((hooks) => openBackend(launch, join, {
+				...hooks,
+				disconnected() {
+					hooks.disconnected();
+					onDisconnect?.();
+				},
+			}));
 			if (!call) return;
 			if (closed) {
 				call.hangup();

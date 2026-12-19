@@ -4,9 +4,11 @@ import { afterEach, expect, it, vi } from "vitest";
 import { bindPiVoice, type VoiceCallInput } from "../../../lib/voice.js";
 import { bindPiMatrixVoice } from "../voice-host.js";
 import { openVoiceStdio } from "../voice-stdio.js";
+import { fixtureJoin } from "./voice-fixture.js";
 
 const peer = { roomId: "!private:example.invalid", senderMxid: "@jim:example.invalid" };
-const join = { url: "wss://example.invalid", token: "fixture-only", peer: "fixture-peer" };
+const join = fixtureJoin();
+const encryptedReady = { type: "ready", encrypted: true };
 
 afterEach(() => vi.unstubAllEnvs());
 
@@ -57,7 +59,7 @@ it("shares one Pi session across Matrix stdio and a fake transport with cross-tr
 	expect(core.open(fakeAdapter)).toBeUndefined();
 	expect(fakeAdapter).not.toHaveBeenCalled();
 	const feed = (...frames: object[]) => child.stdout.write(frames.map((f) => `${JSON.stringify(f)}\n`).join(""));
-	feed({ type: "ready" }, { type: "start", id: 1 }, { type: "turn", id: 1, text: "first question" });
+	feed(encryptedReady, { type: "start", id: 1 }, { type: "turn", id: 1, text: "first question" });
 	feed({ type: "start", id: 2 }, { type: "turn", id: 2, text: "second question" });
 	expect(streamSimple.mock.calls[0]?.[2].signal.aborted).toBe(true);
 	finishFirst(reply("do not speak"));
@@ -74,7 +76,7 @@ it("shares one Pi session across Matrix stdio and a fake transport with cross-tr
 	let finishLast!: (message: ReturnType<typeof reply>) => void;
 	const last = new Promise<ReturnType<typeof reply>>((resolve) => { finishLast = resolve; });
 	streamSimple.mockReturnValueOnce({ result: () => last });
-	secondChild.stdout.write('{"type":"ready"}\n{"type":"start","id":1}\n{"type":"turn","id":1,"text":"pending"}\n');
+	secondChild.stdout.write('{"type":"ready","encrypted":true}\n{"type":"start","id":1}\n{"type":"turn","id":1,"text":"pending"}\n');
 	handler("session_start")({}, ctx);
 	expect(secondChild.kill).toHaveBeenCalledOnce();
 	expect(streamSimple.mock.calls[2]?.[2].signal.aborted).toBe(true);
