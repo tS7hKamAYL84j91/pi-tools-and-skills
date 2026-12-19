@@ -217,7 +217,14 @@ Tailscale, WSS and DTLS-SRTP protect transport, not audio from the SFU.
 for the caller account/device, exact room/slot/ring/member events, broker session
 and SFU room/peer. The receipt is short-lived and separate from the join token. Its issuer session
 nonce is single-use across re-registration in one Pi process. The issuer still
-owns replay protection across process restarts.
+owns replay protection across process restarts. For the Client-Server issuer
+set `trustedLocalSfu.peerIdentity: "msc4195"` explicitly. The caller's published
+transports and the SDK-selected transport must all match the pinned URL, with
+no legacy JWT-service fallback. The
+[MSC4195 peer mapping](https://github.com/matrix-org/matrix-spec-proposals/blob/main/proposals/4195-matrixrtc-livekit.md#livekit-participant-identities)
+uses exact sender and member ID even for classic member state. This mapping
+is not device or peer authentication; receipt and live-seat proof are still
+required. A legacy `MXID:device` peer cannot substitute in this profile.
 The issuer may provision a narrowly scoped seat before the stock caller
 publishes membership, but media waits for an authenticated binding after the
 fresh ring. A clear room event, reusable member ID, `whoami` or JWT alone is not
@@ -245,6 +252,18 @@ memory store; it never joins or modifies the room. Compose `installMatrixExtensi
 with the returned bootstrap instead of loading the text extension twice. A
 separate call-only Pi host must register voice only, never a second text sync.
 The owner must approve its effective voice model endpoint separately from text.
+[`createUnixTrustedLocalBroker`](voice-lease-client.ts) is an optional owner-side
+client for the isolated authority: `POST /leases` streams one NDJSON grant and
+then revocation over an owned 0600 Unix socket under a 0700 directory. It uses
+no TCP or bearer in requests. Stream loss stops usable audio through the
+lease's revocation signal. A 403 confirms no seat; ambiguous acquisition or
+a failed teardown stays fenced. Reuse requires an exact owned `DELETE` 204
+confirming teardown (or terminal expiry proved by the authority), never token
+expiry alone. The process fences active lease IDs and receipt nonces across
+clients for the same socket path or verified inode, retaining active IDs
+through teardown.
+The socket path and same-UID process boundary must belong to
+the trusted launcher; this is not a public authorization interface.
 For rollback, disarm the broker and revoke only its leases, wait for media and
 leave to settle, then close the owned SDK and omit the voice bootstrap from the
 next authorized launch. The current host still lacks the final verified issuer,

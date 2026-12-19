@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
 	ClientEvent, EventType, HistoryVisibility, JoinRule, KnownMembership, type MatrixClient, type MatrixEvent, MatrixEventEvent,
 	RelationType, RoomEvent, RoomStateEvent, RoomStickyEventsEvent, SyncState, type IRoomTimelineData, type Room, type StickyMatrixEvent,
@@ -86,6 +87,13 @@ function rememberLocalReceipt(receipt: LocalReceipt): boolean {
 	return true;
 }
 
+/** MSC4195 participant mapping: canonical JSON of two strings, standard unpadded Base64. Not authentication. */
+export function msc4195MediaPeer(sender: string, memberId: string): string | undefined {
+	const tuple = [sender, memberId];
+	if (tuple.some((value) => !value || value.length > 255 || Buffer.from(value, "utf8").toString("utf8") !== value)) return;
+	return createHash("sha256").update(JSON.stringify(tuple), "utf8").digest("base64").replace(/=+$/, "");
+}
+
 function directed(content: ReturnType<typeof parseCallNotificationContent>, botMxid: string): boolean {
 	const mentions = content["m.mentions"];
 	if (!mentions) return false;
@@ -109,6 +117,7 @@ export function attachMatrixRtcRingAdmission(
 ): { close(): void } | undefined {
 	const { enabled, roomId, sharedRoomId, operatorMxid, operatorDeviceId, botMxid, provisioningBotMxid } = policy;
 	const trustedLocalSfu = policy.trustedLocalSfu && { ...policy.trustedLocalSfu };
+	if (trustedLocalSfu?.peerIdentity !== undefined && trustedLocalSfu.peerIdentity !== "msc4195") return;
 	const localBroker = trustedLocalSfu && "issueTrustedLocalGrant" in broker ? broker : undefined;
 	const encryptedBroker = !trustedLocalSfu && "issueGrant" in broker ? broker : undefined;
 	if (trustedLocalSfu ? !localBroker || !matchesTrustedLocalSfu(trustedLocalSfu.sfuUrl, trustedLocalSfu) : !encryptedBroker || !operatorDeviceId) return;
@@ -156,13 +165,25 @@ export function attachMatrixRtcRingAdmission(
 		return joined.length === roster.size && joined.every((member) => roster.has(member.userId));
 	};
 
-	function memberForCall(memberships = session.memberships): CallMembership | undefined {
+	function memberForCall(memberships = session.memberships): { member: CallMembership; mediaPeer: string } | undefined {
 		const remote = memberships.filter((m) => m.userId !== botMxid);
 		const own = memberships.filter((m) => m.userId === botMxid);
 		if (remote.length !== 1 || own.length > 1 || own.some((m) => m.deviceId !== botDeviceId || m.isExpired())) return;
 		const member = remote[0];
-		return member?.userId === operatorMxid && member.deviceId.trim() && (!operatorDeviceId || member.deviceId === operatorDeviceId) && !member.isExpired() &&
-			member.slotId === "m.call#ROOM" && member.rtcBackendIdentity ? member : undefined;
+		if (member?.userId !== operatorMxid || !member.deviceId.trim() || (operatorDeviceId && member.deviceId !== operatorDeviceId) ||
+			member.isExpired() || member.slotId !== "m.call#ROOM") return;
+		if (trustedLocalSfu?.peerIdentity === "msc4195") {
+			const pinned = (transport: ReturnType<CallMembership["getTransport"]>) => Boolean(transport &&
+				(transport.type === "m.livekit" || transport.type === "livekit") && !("livekit_service_url" in transport) &&
+				"url" in transport && typeof transport.url === "string" && matchesTrustedLocalSfu(transport.url, trustedLocalSfu));
+			// The SDK can select an older member's route; that does not bless the caller's own fallback.
+			const advertised = member.transports;
+			if (!advertised?.length || !advertised.every(pinned)) return;
+			try { if (!pinned(member.getTransport(memberships[0] ?? member))) return; } catch { return; }
+			const mediaPeer = msc4195MediaPeer(operatorMxid, member.memberId);
+			return mediaPeer ? { member, mediaPeer } : undefined;
+		}
+		return member.rtcBackendIdentity ? { member, mediaPeer: member.rtcBackendIdentity } : undefined;
 	}
 
 	function revoke(): void {
@@ -173,8 +194,8 @@ export function attachMatrixRtcRingAdmission(
 	}
 
 	function stillAdmitted(caller: AdmittedCaller, memberships?: CallMembership[]): boolean {
-		const member = memberForCall(memberships);
-		return privateRoom() && member?.eventId === caller.membershipEventId && member.rtcBackendIdentity === caller.mediaPeer;
+		const current = memberForCall(memberships);
+		return privateRoom() && current?.member.eventId === caller.membershipEventId && current.mediaPeer === caller.mediaPeer;
 	}
 
 	function recheck(): void {
@@ -191,9 +212,10 @@ export function attachMatrixRtcRingAdmission(
 			if (batchOpen || !privateRoom() || event.getType() !== EventType.RTCNotification || event.isRedacted() || event.isDecryptionFailure()) return;
 			const ringEventId = event.getId();
 			const relation = event.getRelation();
-			const member = memberForCall(await MatrixRTCSession.sessionMembershipsForSlot(room, SLOT));
-			if (batchOpen || ts <= armedAt || !privateRoom() || !ringEventId || ringEventId.length > 255 || !member || member.eventId.length > 255 ||
-				relation?.rel_type !== RelationType.Reference || relation.event_id !== member.eventId) return;
+			const current = memberForCall(await MatrixRTCSession.sessionMembershipsForSlot(room, SLOT));
+			if (batchOpen || ts <= armedAt || !privateRoom() || !ringEventId || ringEventId.length > 255 || !current || current.member.eventId.length > 255 ||
+				relation?.rel_type !== RelationType.Reference || relation.event_id !== current.member.eventId) return;
+			const { member, mediaPeer } = current;
 			const ring = parseCallNotificationContent(event.getContent());
 			if (ring.notification_type !== "ring" || !directed(ring, botMxid) || !Number.isFinite(ring.sender_ts) ||
 				!Number.isFinite(ring.lifetime) || ring.lifetime <= 0 || !Number.isFinite(member.createdTs()) ||
@@ -207,7 +229,7 @@ export function attachMatrixRtcRingAdmission(
 			seen.set(ringEventId, ts + RING_WINDOW_MS);
 
 			const binding: CallerBinding = Object.freeze({ roomId, senderMxid: operatorMxid,
-				ringEventId, membershipEventId: member.eventId, slotId: "m.call#ROOM", mediaPeer: member.rtcBackendIdentity });
+				ringEventId, membershipEventId: member.eventId, slotId: "m.call#ROOM", mediaPeer });
 			const caller: AdmittedCaller = Object.freeze({ ...binding, deviceId: member.deviceId });
 			call = { caller, abort: new AbortController() };
 			active = call;
@@ -258,8 +280,8 @@ export function attachMatrixRtcRingAdmission(
 			seen.set(member.eventId, member.createdTs() + RING_WINDOW_MS);
 			proof.addEventListener("abort", invalidate, { once: true });
 			call.granted = true;
-			const current = await MatrixRTCSession.sessionMembershipsForSlot(room, SLOT);
-			if (!valid() || !localReceipt() || !stillAdmitted(caller, current)) return;
+			const latest = await MatrixRTCSession.sessionMembershipsForSlot(room, SLOT);
+			if (!valid() || !localReceipt() || !stillAdmitted(caller, latest)) return;
 			if (trustedLocalSfu && "receipt" in grant && !rememberLocalReceipt(grant.receipt)) return;
 			const readyBy = trustedLocalSfu && "receipt" in grant ? grant.receipt.expiresAt : undefined;
 			const handle = voice.accept(caller, grant.join, invalidate, readyBy);

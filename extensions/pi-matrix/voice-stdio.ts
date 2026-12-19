@@ -26,6 +26,8 @@ export interface TrustedLocalVoiceJoin {
 export interface TrustedLocalSfuPolicy {
 	readonly sfuUrl: string;
 	readonly sfuRoom: string;
+	/** Explicit client-server issuer identity profile; omission retains legacy. */
+	readonly peerIdentity?: "msc4195";
 }
 
 interface VoiceLaunch {

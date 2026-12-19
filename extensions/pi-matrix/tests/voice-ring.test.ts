@@ -5,7 +5,7 @@ import {
 	ClientEvent, createClient, EventType, KnownMembership, MatrixEvent, RelationType, Room, RoomEvent, RoomStateEvent, SyncState, type IContent,
 } from "matrix-js-sdk";
 import { EventShieldColour, EventShieldReason, type CryptoApi } from "matrix-js-sdk/lib/crypto-api/index.js";
-import { MatrixRTCSessionEvent } from "matrix-js-sdk/lib/matrixrtc/index.js";
+import { MatrixRTCSession, MatrixRTCSessionEvent } from "matrix-js-sdk/lib/matrixrtc/index.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { bindPiVoice, type VoiceCallInput } from "../../../lib/voice.js";
 import * as matrixConfig from "../config.js";
@@ -13,7 +13,7 @@ import { installMatrixExtension } from "../index.js";
 import { bindPiMatrixVoice } from "../voice-host.js";
 import { prepareOwnedLocalMatrixVoice } from "../voice-owned-sdk.js";
 import type { MatrixVoiceBootstrap } from "../voice-runtime.js";
-import { attachMatrixRtcRingAdmission, type EncryptedRingBroker, type RingPolicy, type TrustedLocalRingBroker } from "../voice-ring.js";
+import { attachMatrixRtcRingAdmission, msc4195MediaPeer, type EncryptedRingBroker, type RingPolicy, type TrustedLocalRingBroker } from "../voice-ring.js";
 import { fixtureJoin } from "./voice-fixture.js";
 
 vi.mock("node:child_process", async (actual) => ({ ...await actual<typeof import("node:child_process")>(), spawn: vi.fn() }));
@@ -84,7 +84,7 @@ function fixture(options: Partial<RingPolicy> = {}, member?: MatrixEvent | null,
 	const issueGrant = vi.fn<EncryptedRingBroker["issueGrant"]>().mockImplementation(async (caller) => makeGrant(caller.mediaPeer));
 	const makeLocalGrant = (binding: Parameters<TrustedLocalRingBroker["issueTrustedLocalGrant"]>[0], sessionId = `fixture-server-session-${++fixtureSession}`) => ({
 		join: { url: LOCAL_SFU.sfuUrl, token: "fixture-only", peer: binding.mediaPeer, policy: "trusted-local-sfu" as const, sfuRoom: LOCAL_SFU.sfuRoom },
-		receipt: { ...binding, authenticatedDeviceId: PHONE, sessionId, sfuRoom: LOCAL_SFU.sfuRoom, verifiedAt: Date.now(), expiresAt: Date.now() + 5_000 },
+		receipt: { ...binding, authenticatedDeviceId: operatorDeviceId ?? PHONE, sessionId, sfuRoom: LOCAL_SFU.sfuRoom, verifiedAt: Date.now(), expiresAt: Date.now() + 5_000 },
 		revoked: proof.signal, leave,
 	});
 	const issueTrustedLocalGrant = vi.fn<TrustedLocalRingBroker["issueTrustedLocalGrant"]>().mockImplementation(async (binding) => makeLocalGrant(binding));
@@ -570,6 +570,60 @@ it.each(["prior-call receipt", "wrong authenticated device", "expired receipt", 
 	await vi.waitFor(() => expect(f.leave).toHaveBeenCalledOnce());
 	expect(f.accept).not.toHaveBeenCalled();
 	expect(f.issueGrant).not.toHaveBeenCalled();
+});
+
+// Golden results from the independent isolated MSC4195 C-S issuer (no JWTs).
+const CS_JIM = "@jim-fixture:pilot-issuer.invalid";
+const CS_PHONE = "PINNED-PHONE";
+const CS_PEER = "L2EZqVptS66junyKAAU2qObgOkhUSRnMoIn902VFF/k";
+
+it("matches the MSC4195 vector and independent issuer publisher/subscriber identities", () => {
+	expect(msc4195MediaPeer("@alice:example.com", "memberABC")).toBe("M3VnsLXrkbxIDINXO64u8PZzFyD9ZYFiQULR2dshWYs");
+	expect(msc4195MediaPeer(CS_JIM, `${CS_JIM}:${CS_PHONE}`)).toBe(CS_PEER);
+	expect(msc4195MediaPeer("@lead-fixture:pilot-issuer.invalid", "@lead-fixture:pilot-issuer.invalid:PINNED-VOICE"))
+		.toBe("6V8QYYfp450vCVsFmiLt9QubAzpWYhkowZ8dpkLHVUo");
+});
+
+it.each(["verified C-S", "wrong device", "legacy peer", "dual transport", "older seat masks dual transport"])("applies explicit MSC4195 policy to classic state (%s)", async (scenario) => {
+	const f = fixture({ trustedLocalSfu: { ...LOCAL_SFU, peerIdentity: "msc4195" }, operatorMxid: CS_JIM,
+		operatorDeviceId: CS_PHONE, trustedSenders: [CS_JIM] }, null);
+	const masking = scenario === "older seat masks dual transport";
+	const dual = masking || scenario === "dual transport";
+	if (masking) f.room.currentState.setStateEvents([new MatrixEvent({ type: EventType.GroupCallMemberPrefix,
+		state_key: `_${BOT}_VOICE_m.call`, room_id: ROOM, sender: BOT, event_id: "$old-own", origin_server_ts: Date.now() - 1_000,
+		content: { application: "m.call", call_id: "", scope: "m.room", device_id: "VOICE",
+			focus_active: { type: "livekit", focus_selection: "multi_sfu" }, foci_preferred: [{ type: "livekit", url: LOCAL_SFU.sfuUrl }] },
+	})]);
+	f.room.currentState.setStateEvents([new MatrixEvent({ type: EventType.GroupCallMemberPrefix,
+		state_key: `_${CS_JIM}_${CS_PHONE}_m.call`, room_id: ROOM, sender: CS_JIM, event_id: "$cs-member", origin_server_ts: Date.now(),
+		content: { application: "m.call", call_id: "", device_id: CS_PHONE, scope: "m.room",
+			focus_active: { type: "livekit", focus_selection: masking ? "oldest_membership" : "multi_sfu" },
+			foci_preferred: [{ type: "livekit", url: LOCAL_SFU.sfuUrl,
+				...(dual ? { livekit_service_url: "https://other.example.invalid/" } : {}) }] },
+	})]);
+	if (masking) {
+		const [oldest, caller] = await MatrixRTCSession.sessionMembershipsForSlot(f.room, { application: "m.call", id: "ROOM" });
+		if (!oldest || !caller) throw new Error("missing masking fixture membership");
+		expect(caller.transports[0]).toHaveProperty("livekit_service_url");
+		expect(caller.getTransport(oldest)).toEqual({ type: "livekit", url: LOCAL_SFU.sfuUrl });
+	}
+	f.issueTrustedLocalGrant.mockImplementationOnce(async (binding) => {
+		const grant = f.makeLocalGrant(binding);
+		const peer = scenario === "legacy peer" ? `${CS_JIM}:${CS_PHONE}` : CS_PEER;
+		return { ...grant, join: { ...grant.join, peer }, receipt: { ...grant.receipt, mediaPeer: peer,
+			authenticatedDeviceId: scenario === "wrong device" ? "WRONG-PHONE" : CS_PHONE } };
+	});
+	f.deliver(f.ring({ parent: "$cs-member" }));
+	if (dual) {
+		await flush();
+		expect(f.issueTrustedLocalGrant).not.toHaveBeenCalled();
+	} else {
+		await vi.waitFor(() => expect(f.issueTrustedLocalGrant).toHaveBeenCalledOnce());
+		expect(f.issueTrustedLocalGrant.mock.calls[0]?.[0].mediaPeer).toBe(CS_PEER);
+		if (scenario === "verified C-S") await vi.waitFor(() => expect(f.accept).toHaveBeenCalledOnce());
+		else await vi.waitFor(() => expect(f.leave).toHaveBeenCalledOnce());
+	}
+	if (scenario !== "verified C-S") expect(f.accept).not.toHaveBeenCalled();
 });
 
 it("denies a recycled issuer session nonce on a new same-device local ring", async () => {
