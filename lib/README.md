@@ -36,6 +36,9 @@ their tests create a second caller:
 
 - `event-log.ts` — Kanban's transaction consumer (`board-transactions.ts`) delegates generic lock-held
   append behavior to this persistence primitive; the typed codec contract is used by `board-events.ts`.
+- `voice.ts` — one opt-in Pi session owner for voice model requests, per-call history,
+  and interruption/close interlocks shared across trusted adapters. Matrix is the
+  first adapter; speech transports, credentials and device proof stay outside this module.
 - `automations-schedule-target.ts` — one production consumer (the shared approval-inbox
   reader) needs the schedule `TARGET_AGENT` lookup; it stays beside the approval-inbox
   contract rather than being copied into Agent Hub.

@@ -1,64 +1,78 @@
 import { EventEmitter } from "node:events";
 import { PassThrough, Writable } from "node:stream";
 import { expect, it, vi } from "vitest";
+import type { VoiceCallInput } from "../../../lib/voice.js";
 import { openVoiceStdio } from "../voice-stdio.js";
 
 const launch = { executable: "/fixture/python", args: ["worker.py"], env: { LANG: "C" } };
 const join = { url: "wss://example.invalid", token: "fixture-only", peer: "fixture-peer" };
 
-function fixture() {
+function fixture(overrides: Partial<Pick<VoiceCallInput, "start" | "final">> = {}) {
 	const frames: unknown[] = [];
 	const child = Object.assign(new EventEmitter(), {
 		stdin: new Writable({ write: (bytes, _, done) => { frames.push(JSON.parse(bytes.toString())); done(); } }),
 		stdout: new PassThrough(), kill: vi.fn(),
 	});
-	const start = vi.fn(() => child);
-	const hooks = { turn: vi.fn<(id: number, text: string, signal: AbortSignal) => void>(), closed: vi.fn(), reaped: vi.fn() };
-	const adapter = openVoiceStdio(launch, join, hooks, start);
+	const begin = vi.fn(() => child);
+	const start = vi.fn<VoiceCallInput["start"]>(overrides.start ?? (() => true));
+	const final = vi.fn<VoiceCallInput["final"]>(overrides.final ?? (() => true));
+	const hooks = { start, final, disconnected: vi.fn(), released: vi.fn() };
+	const adapter = openVoiceStdio(launch, join, hooks, begin);
 	if (!adapter) throw new Error("fixture adapter did not start");
 	const feed = (...events: object[]) => child.stdout.write(events.map((event) => `${JSON.stringify(event)}\n`).join(""));
-	return { child, frames, hooks, adapter, start, feed };
+	return { child, frames, hooks, adapter, begin, feed };
 }
 
 it("rejects an insecure grant URL before starting the process", () => {
-	const start = vi.fn();
-	expect(openVoiceStdio(launch, { ...join, url: "ws://example.invalid" }, { turn: vi.fn(), closed: vi.fn(), reaped: vi.fn() }, start)).toBeUndefined();
-	expect(start).not.toHaveBeenCalled();
+	const begin = vi.fn();
+	expect(openVoiceStdio(launch, { ...join, url: "ws://example.invalid" }, { start: vi.fn(), final: vi.fn(), disconnected: vi.fn(), released: vi.fn() }, begin)).toBeUndefined();
+	expect(begin).not.toHaveBeenCalled();
 });
 
-it("keeps join data on stdin and accepts one final and reply for the newest turn", () => {
-	const { child, frames, hooks, adapter, start, feed } = fixture();
-	expect(start).toHaveBeenCalledExactlyOnceWith(launch);
+it("keeps join data on stdin and routes accepted start/final frames to the hooks", () => {
+	const { child, frames, hooks, begin, feed } = fixture();
+	expect(begin).toHaveBeenCalledExactlyOnceWith(launch);
 	expect(frames).toEqual([{ type: "join", ...join }]);
 	child.stdout.write(Buffer.from('{"ty'));
 	child.stdout.write(Buffer.from('pe":"ready"}\n'));
-	feed({ type: "start", id: 10 }, { type: "turn", id: 10, text: "first" }, { type: "start", id: 12 });
-	const oldSignal = hooks.turn.mock.calls[0]?.[2];
-	expect(oldSignal?.aborted).toBe(true);
-	feed({ type: "turn", id: 10, text: "stale" }, { type: "turn", id: 12, text: " next " });
-	expect(hooks.turn.mock.calls.map(([id, text]) => [id, text])).toEqual([[10, "first"], [12, "next"]]);
-	adapter.reply(10, "stale");
+	feed({ type: "start", id: 10 }, { type: "turn", id: 10, text: "first" }, { type: "start", id: 12 }, { type: "turn", id: 12, text: " next " });
+	expect(hooks.start.mock.calls.map(([id]) => id)).toEqual([10, 12]);
+	expect(hooks.final.mock.calls.map(([id, text]) => [id, text])).toEqual([[10, "first"], [12, "next"]]);
+});
+
+it("writes bounded replies for the given id, dropping invalid sender output", () => {
+	const { frames, adapter, feed } = fixture();
+	feed({ type: "ready" }, { type: "start", id: 12 }, { type: "turn", id: 12, text: "ok" });
 	adapter.reply(12, "new");
-	adapter.reply(12, "duplicate");
+	adapter.reply(12, "x".repeat(2_001));
+	adapter.reply(-1, "bad");
 	expect(frames.slice(1)).toEqual([{ type: "reply", id: 12, text: "new" }]);
-	feed({ type: "end" });
-	expect(hooks.turn.mock.calls[1]?.[2].aborted).toBe(true);
-	expect(hooks.closed).toHaveBeenCalledOnce();
-	expect(hooks.reaped).not.toHaveBeenCalled();
-	child.emit("close");
-	expect(hooks.reaped).toHaveBeenCalledOnce();
-	expect(child.kill).toHaveBeenCalledOnce();
 });
 
 it.each([
 	[{ type: "turn", id: 1, text: "no ready" }],
 	[{ type: "ready" }, { type: "start", id: -1 }],
+	[{ type: "ready" }, { type: "ready" }],
 	[{ type: "ready" }, { type: "start", id: 1 }, { type: "turn", id: 1, text: "x".repeat(4_001) }],
-	[{ type: "ready" }, { type: "start", id: 1 }, { type: "turn", id: 1, text: "first" }, { type: "turn", id: 1, text: "duplicate" }],
+	[{ type: "ready" }, { type: "start", id: 1 }, { type: "reply", id: 1, text: "unsolicited" }],
 ])("disconnects on invalid frames %j", (...events) => {
 	const { child, hooks, feed } = fixture();
 	feed(...events);
-	expect(hooks.closed).toHaveBeenCalledOnce();
+	expect(hooks.disconnected).toHaveBeenCalledOnce();
+	expect(child.kill).toHaveBeenCalledOnce();
+});
+
+it("disconnects when the core rejects a start", () => {
+	const { child, hooks, feed } = fixture({ start: () => false });
+	feed({ type: "ready" }, { type: "start", id: 1 });
+	expect(hooks.disconnected).toHaveBeenCalledOnce();
+	expect(child.kill).toHaveBeenCalledOnce();
+});
+
+it("disconnects when the core rejects a final transcript", () => {
+	const { child, hooks, feed } = fixture({ final: () => false });
+	feed({ type: "ready" }, { type: "start", id: 1 }, { type: "turn", id: 1, text: "hi" });
+	expect(hooks.disconnected).toHaveBeenCalledOnce();
 	expect(child.kill).toHaveBeenCalledOnce();
 });
 
@@ -68,7 +82,7 @@ it("kills a child that never becomes ready", () => {
 		const { child, hooks } = fixture();
 		vi.advanceTimersByTime(10_000);
 		expect(child.kill).toHaveBeenCalledOnce();
-		expect(hooks.closed).toHaveBeenCalledOnce();
+		expect(hooks.disconnected).toHaveBeenCalledOnce();
 	} finally {
 		vi.useRealTimers();
 	}
@@ -81,8 +95,17 @@ it("drops private errors and closes on oversized lines, EOF, child error or Pi h
 		if (reason === "eof") child.stdout.emit("end");
 		if (reason === "error") child.emit("error", new Error("private diagnostics"));
 		if (reason === "hangup") adapter.hangup();
-		expect(hooks.closed).toHaveBeenCalledExactlyOnceWith();
+		expect(hooks.disconnected).toHaveBeenCalledExactlyOnceWith();
 		expect(child.kill).toHaveBeenCalledOnce();
 		expect(frames.slice(1)).toEqual(reason === "hangup" ? [{ type: "hangup" }] : []);
 	}
+});
+
+it("fires released only when the child actually closes, after logical stop", () => {
+	const { child, hooks, feed } = fixture();
+	feed({ type: "ready" }, { type: "start", id: 1 }, { type: "end" });
+	expect(hooks.disconnected).toHaveBeenCalledOnce();
+	expect(hooks.released).not.toHaveBeenCalled();
+	child.emit("close");
+	expect(hooks.released).toHaveBeenCalledOnce();
 });

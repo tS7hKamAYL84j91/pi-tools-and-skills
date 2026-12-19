@@ -1,6 +1,6 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { expect, it, vi } from "vitest";
-import { createPiVoiceAnswer } from "../voice-answer.js";
+import { bindPiVoice, createPiVoiceAnswer, type VoiceCallInput } from "../../lib/voice.js";
 
 function fixture() {
 	const model = { id: "voice-test", provider: "fixture", api: "openai-completions" };
@@ -12,13 +12,13 @@ function fixture() {
 
 it("uses the current Pi model registry without tools or normal Pi history, retaining two bounded exchanges per call", async () => {
 	const { host, context, streamSimple } = fixture();
-	const { answer, close } = createPiVoiceAnswer(context);
+	const { answer, close } = createPiVoiceAnswer(context, "You are Gravitas, Jim’s thinking partner.");
 	const { signal } = new AbortController();
 	const long = "a".repeat(501);
 	for (const question of [long, "two", "three", "four"]) await expect(answer(question, signal)).resolves.toBe("spoken answer");
 	close();
 	await expect(answer("old call", signal)).resolves.toBe("");
-	await createPiVoiceAnswer(context).answer("new call", signal);
+	await createPiVoiceAnswer(context, "You are Gravitas, Jim’s thinking partner.").answer("new call", signal);
 	const inputs = streamSimple.mock.calls as unknown as [unknown, { messages: [{ content: string }]; tools: unknown[]; systemPrompt: string }, unknown][];
 	expect(inputs.map(([, request]) => JSON.parse(request.messages[0].content))).toEqual([
 		{ transcript: long, previousExchanges: [] },
@@ -33,6 +33,30 @@ it("uses the current Pi model registry without tools or normal Pi history, retai
 		expect(request.systemPrompt).toContain("Gravitas, Jim’s thinking partner");
 		expect(opts).toMatchObject({ toolChoice: "none", disableContinuation: true, cacheRetention: "none", maxTokens: 240 });
 	}
+});
+
+it("hangs up acquired media if Pi replaces the session during synchronous launch", () => {
+	const on = vi.fn();
+	const core = bindPiVoice({ on } as never, { enabled: true });
+	const startSession = () => on.mock.calls.find(([event]) => event === "session_start")?.[1]({}, {
+		isProjectTrusted: () => true, model: {},
+	});
+	startSession();
+	let input: VoiceCallInput | undefined;
+	const media = { hangup: vi.fn(), reply: vi.fn() };
+	expect(core.open((hooks) => {
+		input = hooks;
+		startSession();
+		return media;
+	})).toBeUndefined();
+	expect(media.hangup).toHaveBeenCalledOnce();
+	expect(input?.start(1)).toBe(false);
+	const next = vi.fn(() => ({ hangup: vi.fn(), reply: vi.fn() }));
+	expect(core.open(next)).toBeUndefined();
+	expect(next).not.toHaveBeenCalled();
+	input?.released();
+	expect(core.open(next)).toBeDefined();
+	core.close();
 });
 
 it("suppresses aborted and tool-call results, and does not switch providers within a call", async () => {

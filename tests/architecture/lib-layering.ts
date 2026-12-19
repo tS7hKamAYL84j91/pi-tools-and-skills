@@ -13,6 +13,7 @@ const CORE_LIB_FILES = new Set([
 	"task-brief.ts",
 	"tool-result.ts",
 	"tui-confirmation.ts",
+	"voice.ts",
 ]);
 
 /** Generic infrastructure kept central for the reasons in lib/README.md. */
@@ -21,6 +22,7 @@ const SINGLE_CONSUMER_PRIMITIVES = new Set([
 	"event-log.ts",
 	"runtime-child-process.ts",
 	"automations-schedule-target.ts",
+	"voice.ts",
 ]);
 
 const NODE_IO_IMPORT = /from\s+["']node:(?:fs|fs\/promises|child_process|os)["']/;

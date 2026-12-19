@@ -125,16 +125,19 @@ Skipped attachments include the filename, MIME type, size when known, concise re
 
 ## Provisional Surfaces
 
-- [Voice host binding](voice-host.ts): opt-in in-process API for a trusted
+- [Matrix voice adapter](voice-host.ts): opt-in in-process API for a trusted
   MatrixRTC broker, not enabled by this extension or exposed as a command or
   model tool. The broker must authenticate Jim's call/device and private-room
-  membership and bind the matching LiveKit peer/grant before `accept`. The host
-  enforces the exact configured room and allowlisted full MXID, disconnects on
-  Pi session replacement/shutdown, and returns a call-specific `hangup()`
-  handle. Use host `close()` to revoke the whole binding. The answer uses the
-  current Pi model registry and its configured authentication without tools,
-  normal Pi transcript access, or authority from speech. It speaks as Gravitas,
-  retaining at most two short exchanges in memory, cleared on disconnect.
+  membership and bind the matching LiveKit peer/grant before `accept`. The Matrix
+  adapter enforces the exact room and allowlisted full MXID. Its `close()` revokes
+  only Matrix voice, not other adapters sharing the owner.
+  The trusted bootstrap must instantiate one [Pi voice owner](../../lib/voice.ts)
+  and share it across all authorized adapters. It handles call-scoped hangup and
+  Pi session replacement/shutdown. The answer uses the current Pi model registry
+  and its configured authentication without tools,
+  normal Pi transcript access, or authority from speech. The bootstrap can set
+  Gravitas's persona. At most two short exchanges are kept in memory and cleared
+  on disconnect; transports cannot supply their own system prompt.
   Virtual models are rejected: they can route call history to different providers.
   A provider must honor cancellation and deadlines. A request that does not
   settle blocks new calls rather than allowing overlapping model requests.
@@ -144,10 +147,12 @@ Skipped attachments include the filename, MIME type, size when known, concise re
   `turn {id,text}` per start, then `end` or EOF on disconnect. A new start
   supersedes the older turn; the child must stop old playback and reject old-id
   replies even if buffered. Use a trusted absolute executable and fixed args;
-  no inherited environment, raw audio, or child diagnostics go to Pi. A new
-  call cannot replace a child until the previous process and stdio close. Real
-  MatrixRTC admission, scoped grant issuance, audio/STT/TTS, and privacy and
-  spend approval for the model route are separate integration requirements.
+  no inherited environment, raw audio, or child diagnostics go to Pi. Other
+  adapters share the same start/final/reply/hangup contract without using Matrix.
+  Across adapters, a new call cannot replace the old one until its media resources
+  and pending model answer both settle. Real
+  MatrixRTC admission, scoped grant issuance, audio/STT/TTS, and approval of
+  privacy and spend for a stable effective model endpoint remain separate integration requirements.
 - Encrypted media decryption pipeline (currently defers blobs).
 - HTML-to-Markdown inbound translation.
 

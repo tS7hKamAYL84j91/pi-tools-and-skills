@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { isAbsolute } from "node:path";
 import type { Readable, Writable } from "node:stream";
+import { MAX_VOICE_REPLY, MAX_VOICE_TRANSCRIPT, type VoiceCallInput, type VoiceCallOutput } from "../../lib/voice.js";
 
 export interface VoiceJoin {
 	readonly url: string;
@@ -23,8 +24,6 @@ interface VoiceChild {
 }
 
 const MAX_LINE_BYTES = 32 * 1024;
-const MAX_VOICE_TRANSCRIPT = 4_000;
-export const MAX_VOICE_REPLY = 2_000;
 
 function launchChild(launch: VoiceLaunch): VoiceChild {
 	return spawn(launch.executable, launch.args, { shell: false, env: launch.env ?? {}, stdio: ["pipe", "pipe", "ignore"] });
@@ -34,13 +33,18 @@ function bounded(value: unknown, max: number): value is string {
 	return typeof value === "string" && value.length <= max && Boolean(value.trim());
 }
 
-/** Owns one local child. No model/Matrix access, inherited env, or relayed diagnostics. */
+function validId(value: unknown): value is number {
+	return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+/** Owns one local child. No model/Matrix access, inherited env, or relayed diagnostics.
+ *  Turn order/staleness/cancellation/uniqueness are delegated to the core hooks. */
 export function openVoiceStdio(
 	launch: VoiceLaunch,
 	join: VoiceJoin,
-	hooks: { turn(id: number, transcript: string, signal: AbortSignal): void; closed(): void; reaped(): void },
+	hooks: VoiceCallInput,
 	startChild = launchChild,
-): { reply(id: number, text: string): void; hangup(): void } | undefined {
+): VoiceCallOutput | undefined {
 	const { url, token, peer } = join;
 	if (!isAbsolute(launch.executable) || !bounded(url, 2_048) || !bounded(token, 8_192) || !bounded(peer, 1_024)) return;
 	try {
@@ -51,7 +55,6 @@ export function openVoiceStdio(
 	try { child = startChild(launch); } catch { return; }
 	let closed = false;
 	let ready = false;
-	let current: { id: number; controller: AbortController; final: boolean; replied: boolean } | undefined;
 	let partial = Buffer.alloc(0);
 
 	const stop = (terminate = true) => {
@@ -59,11 +62,10 @@ export function openVoiceStdio(
 		closed = true;
 		clearTimeout(readyDeadline);
 		partial = Buffer.alloc(0);
-		current?.controller.abort();
 		if (terminate) {
 			try { child.kill(); } catch { /* already gone */ }
 		}
-		hooks.closed();
+		hooks.disconnected();
 	};
 	const write = (frame: object): boolean => {
 		try { return child.stdin.write(`${JSON.stringify(frame)}\n`); } catch { return false; }
@@ -74,24 +76,19 @@ export function openVoiceStdio(
 			if (!value || typeof value !== "object" || Array.isArray(value)) return stop();
 			const frame = value as Record<string, unknown>;
 			if (frame.type === "end") return stop();
-			if (frame.type === "ready" && !ready) {
+			if (frame.type === "ready") {
+				if (ready) return stop();
 				ready = true;
 				clearTimeout(readyDeadline);
 				return;
 			}
-			if (!ready) return stop();
-			const { id } = frame;
-			if (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0) return stop();
-			if (frame.type === "start" && id > (current?.id ?? 0)) {
-				const prior = current;
-				current = { id, controller: new AbortController(), final: false, replied: false };
-				prior?.controller.abort();
+			if (!ready || !validId(frame.id)) return stop();
+			if (frame.type === "start") {
+				if (!hooks.start(frame.id)) return stop();
 				return;
 			}
-			if (frame.type === "turn" && current && id < current.id) return;
-			if (frame.type === "turn" && current?.id === id && !current.final && bounded(frame.text, MAX_VOICE_TRANSCRIPT)) {
-				current.final = true;
-				hooks.turn(id, frame.text.trim(), current.controller.signal);
+			if (frame.type === "turn") {
+				if (!bounded(frame.text, MAX_VOICE_TRANSCRIPT) || !hooks.final(frame.id, frame.text.trim())) return stop();
 				return;
 			}
 		} catch { /* protocol errors and raw child diagnostics stay private */ }
@@ -102,7 +99,7 @@ export function openVoiceStdio(
 	const readyDeadline = setTimeout(fail, 10_000).unref();
 	child.on("error", fail);
 	child.on("exit", () => stop(false));
-	child.on("close", () => { stop(false); hooks.reaped(); });
+	child.on("close", () => { stop(false); hooks.released(); });
 	child.stdin.on("error", fail);
 	child.stdout.on("error", fail);
 	child.stdout.on("end", fail);
@@ -126,8 +123,7 @@ export function openVoiceStdio(
 
 	return {
 		reply(id, text) {
-			if (closed || current?.id !== id || !current.final || current.replied || !bounded(text, MAX_VOICE_REPLY)) return;
-			current.replied = true;
+			if (closed || !ready || !validId(id) || !bounded(text, MAX_VOICE_REPLY)) return;
 			if (!write({ type: "reply", id, text })) stop();
 		},
 		hangup() {
