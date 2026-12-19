@@ -194,6 +194,17 @@ scoped leave and cancellation, and approve the stable effective model endpoint.
 Element Web follows separately. Tests run real SDK event processing with
 synthetic crypto, grants and child stdio, not a live call.
 
+[Element X Apple 26.12.3](https://github.com/element-hq/element-x-ios/releases/tag/release/26.12.3)
+ships embedded Element Call 0.30.2 (JS SDK 45.4) and a separate native Labs
+implementation. The offline profiles cover classic member state and both
+[45.4 key envelopes](https://github.com/matrix-org/matrix-js-sdk/blob/v45.4.0/src/matrixrtc/ToDeviceKeyTransport.ts),
+including the claimed-device cross-check present in that release; only SDK
+verification supplies device trust. Timestamp-less keys require a proven
+fresh per-call member ID from the broker, not a reusable MXID or device ID.
+The Apple Silicon iPad-app listing
+is not a native macOS or Element Web build. Neither the Apple binary nor its
+actual call mode has been verified on the deployed homeserver.
+
 ## Security model
 
 Matrix messages and attachments are external input. Sender filtering checks

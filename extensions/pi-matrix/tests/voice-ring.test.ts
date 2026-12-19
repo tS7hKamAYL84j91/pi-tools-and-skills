@@ -283,6 +283,21 @@ it("waits for the SDK to install a sticky membership from the ring's own sync ba
 	await vi.waitFor(() => expect(f.accept).toHaveBeenCalledOnce());
 });
 
+it("uses a classic per-device member state event without needing sticky storage", async () => {
+	const f = fixture({}, null);
+	const member = new MatrixEvent({
+		type: EventType.GroupCallMemberPrefix, state_key: `_${JIM}_${PHONE}`, room_id: ROOM, sender: JIM,
+		event_id: "$classic", origin_server_ts: Date.now(),
+		content: { application: "m.call", call_id: "", device_id: PHONE, scope: "m.room", membershipID: "classic-fresh-call",
+			focus_active: { type: "livekit", focus_selection: "oldest_membership" }, foci_preferred: [] },
+	});
+	f.room.currentState.setStateEvents([member]);
+	await f.room.addLiveEvents([f.ring({ parent: "$classic" })], { addToState: true });
+	f.completeSync();
+	await vi.waitFor(() => expect(f.accept).toHaveBeenCalledOnce());
+	expect(f.attestDevice.mock.calls[0]?.[1].memberId).toBe("classic-fresh-call");
+});
+
 it.each(["ordinary batch", "limited timeline"])("rejects a ring before the %s's joined count is authoritative", async (scenario) => {
 	const f = fixture();
 	if (scenario === "limited timeline") {

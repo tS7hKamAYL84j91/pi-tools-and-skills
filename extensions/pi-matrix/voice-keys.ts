@@ -2,11 +2,15 @@ import { ClientEvent, EventType, type MatrixClient, type ReceivedToDeviceMessage
 import type { CallMembership } from "matrix-js-sdk/lib/matrixrtc/index.js";
 import { cleanMediaKey, type VoiceMediaKey } from "./voice-stdio.js";
 
+const STICKY_KEY_EVENT = "m.rtc.encryption_key";
+const KEY_WINDOW_MS = 30_000;
+
 /**
  * @public
  * One verified remote sender key for a caller's current, independently admitted
  * membership. This does not authenticate the ring event or its LiveKit peer.
- * The broker must cancel the watch on any membership or call change.
+ * The broker must cancel the watch on any membership or call change and ensure
+ * a timestamp-less message is bound to a fresh, unique membership instance.
  */
 export function watchVerifiedRtcRemoteKey(
 	client: Pick<MatrixClient, "on" | "off">,
@@ -23,15 +27,26 @@ export function watchVerifiedRtcRemoteKey(
 		signal.removeEventListener("abort", close);
 	};
 	const receive = ({ message, encryptionInfo }: ReceivedToDeviceMessage) => {
-		if (signal.aborted || message.type !== EventType.CallEncryptionKeysPrefix || encryptionInfo?.senderVerified !== true ||
+		const sticky = message.type === STICKY_KEY_EVENT;
+		if (signal.aborted || (!sticky && message.type !== EventType.CallEncryptionKeysPrefix) || encryptionInfo?.senderVerified !== true ||
 			encryptionInfo.sender !== userId || encryptionInfo.senderDevice !== deviceId || message.sender !== userId) return;
 		const { content } = message;
-		if (!content || content.room_id !== roomId || content.member?.id !== memberId || content.member?.claimed_device_id !== deviceId ||
-			content.session?.application !== "m.call" || content.session.call_id !== "" || content.session.scope !== "m.room") return;
+		if (!content || content.room_id !== roomId || content.member?.claimed_device_id !== deviceId) return;
 		const now = Date.now();
-		if (typeof content.sent_ts !== "number" || !Number.isFinite(content.sent_ts) || content.sent_ts > now ||
-			content.sent_ts < Math.max(notBefore, now - 30_000)) return;
-		const key = cleanMediaKey(content.keys, false);
+		if (now < notBefore || now - notBefore >= KEY_WINDOW_MS) return;
+		const modern = sticky || content.member_id !== undefined || content.media_key !== undefined;
+		if (content.session !== undefined && (content.session?.application !== "m.call" || content.session.call_id !== "" ||
+			content.session.scope !== "m.room")) return;
+		const sent = content.sent_ts;
+		if (sent !== undefined && (typeof sent !== "number" || !Number.isFinite(sent) || sent < notBefore || sent > now)) return;
+		if (modern) {
+			// JS SDK 45.4 has no sent_ts. Reject known reusable IDs; unique call membership is broker evidence.
+			if (content.member_id !== memberId || memberId === deviceId || memberId === userId || memberId === `${userId}:${deviceId}` ||
+				(content.member.id !== undefined && content.member.id !== memberId)) return;
+			if (content.keys !== undefined && (!content.keys || content.keys.index !== content.media_key?.index ||
+				content.keys.key !== content.media_key?.key)) return;
+		} else if (!content.session || content.member.id !== memberId || sent === undefined) return;
+		const key = cleanMediaKey(modern ? content.media_key : content.keys, false);
 		if (!key) return;
 		close();
 		try { onKey(key); } catch { /* Never propagate key-bearing broker errors into SDK sync. */ }
