@@ -261,7 +261,8 @@ export function attachMatrixRtcRingAdmission(
 			const current = await MatrixRTCSession.sessionMembershipsForSlot(room, SLOT);
 			if (!valid() || !localReceipt() || !stillAdmitted(caller, current)) return;
 			if (trustedLocalSfu && "receipt" in grant && !rememberLocalReceipt(grant.receipt)) return;
-			const handle = voice.accept(caller, grant.join, invalidate);
+			const readyBy = trustedLocalSfu && "receipt" in grant ? grant.receipt.expiresAt : undefined;
+			const handle = voice.accept(caller, grant.join, invalidate, readyBy);
 			if (active !== call) handle?.hangup();
 			else call.handle = handle;
 		} catch {

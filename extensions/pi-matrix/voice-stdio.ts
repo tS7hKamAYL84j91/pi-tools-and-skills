@@ -86,12 +86,14 @@ export function openVoiceStdio(
 	join: VoiceJoin | TrustedLocalVoiceJoin,
 	hooks: VoiceCallInput,
 	startChild = launchChild,
-	trustedLocalSfu?: TrustedLocalSfuPolicy,
+	trustedLocalSfu?: TrustedLocalSfuPolicy & { readonly readyBy: number },
 ): VoiceCallOutput | undefined {
 	const { url, token, peer } = join;
 	if (!isAbsolute(launch.executable) || !bounded(url, 2_048) || !bounded(token, 8_192) || !bounded(peer, 1_024)) return;
 	const trusted = Boolean(trustedLocalSfu);
 	const trustedSfuRoom = trustedLocalSfu?.sfuRoom;
+	const readyBy = trustedLocalSfu ? trustedLocalSfu.readyBy : Infinity;
+	if (trustedLocalSfu && (!Number.isSafeInteger(readyBy) || readyBy <= Date.now())) return;
 	const localFlag = launch.args.some((arg) => arg === "--trusted-local-sfu" || arg.startsWith("--trusted-local-sfu="));
 	let joinFrame: object;
 	if (trustedLocalSfu) {
@@ -137,7 +139,7 @@ export function openVoiceStdio(
 			const frame = value as Record<string, unknown>;
 			if (frame.type === "end") return stop();
 			if (frame.type === "ready") {
-				if (ready || (trusted
+				if (ready || Date.now() >= readyBy || (trusted
 					? frame.encrypted !== false || frame.policy !== "trusted-local-sfu" || frame.dtlsSrtp !== true || frame.sfuRoom !== trustedSfuRoom
 					: frame.encrypted !== true || frame.policy === "trusted-local-sfu")) return stop();
 				ready = true;
@@ -158,7 +160,7 @@ export function openVoiceStdio(
 	};
 
 	const fail = () => stop();
-	const readyDeadline = setTimeout(fail, 10_000).unref();
+	const readyDeadline = setTimeout(fail, Math.min(10_000, Math.max(0, readyBy - Date.now()))).unref();
 	child.on("error", fail);
 	child.on("exit", () => stop(false));
 	child.on("close", () => { stop(false); hooks.released(); });

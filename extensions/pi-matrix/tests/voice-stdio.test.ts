@@ -13,7 +13,9 @@ const localJoin: TrustedLocalVoiceJoin = { url: trustedPolicy.sfuUrl, token: "fi
 const trustedReady = { type: "ready", encrypted: false, policy: "trusted-local-sfu", dtlsSrtp: true, sfuRoom: trustedPolicy.sfuRoom };
 const plainHooks: VoiceCallInput = { start: vi.fn(), final: vi.fn(), disconnected: vi.fn(), released: vi.fn() };
 
-function trustedFixture() {
+const trustedAdmission = (readyIn = 10_000) => ({ ...trustedPolicy, readyBy: Date.now() + readyIn });
+
+function trustedFixture(readyIn?: number) {
 	const frames: unknown[] = [];
 	const child = Object.assign(new EventEmitter(), {
 		stdin: new Writable({ write: (bytes, _, done) => { frames.push(JSON.parse(bytes.toString())); done(); } }),
@@ -23,7 +25,7 @@ function trustedFixture() {
 	const start = vi.fn<VoiceCallInput["start"]>(() => true);
 	const final = vi.fn<VoiceCallInput["final"]>(() => true);
 	const hooks = { start, final, disconnected: vi.fn(), released: vi.fn() };
-	const adapter = openVoiceStdio(launch, localJoin, hooks, begin, trustedPolicy);
+	const adapter = openVoiceStdio(launch, localJoin, hooks, begin, trustedAdmission(readyIn));
 	if (!adapter) throw new Error("fixture adapter did not start");
 	const feed = (...events: object[]) => child.stdout.write(events.map((event) => `${JSON.stringify(event)}\n`).join(""));
 	return { child, frames, hooks, adapter, begin, feed };
@@ -167,7 +169,7 @@ it("matchesTrustedLocalSfu pins exactly the canonical wss URL", () => {
 it("rejects a trusted-local join that does not exactly match the SFU pin", () => {
 	const begin = vi.fn();
 	for (const wrong of [{ url: "wss://other.example.invalid" }, { sfuRoom: "other-room" }]) {
-		expect(openVoiceStdio(launch, { ...localJoin, ...wrong }, plainHooks, begin, trustedPolicy)).toBeUndefined();
+		expect(openVoiceStdio(launch, { ...localJoin, ...wrong }, plainHooks, begin, trustedAdmission())).toBeUndefined();
 	}
 	expect(begin).not.toHaveBeenCalled();
 });
@@ -194,12 +196,24 @@ it.each([
 it("rejects a trusted-local grant carrying mediaKeys or conflicting policy flags", () => {
 	const mixedGrant = { ...localJoin, mediaKeys: { local: { index: 0, key: Buffer.alloc(16, 1).toString("base64") }, remote: { index: 4, key: Buffer.alloc(16, 2).toString("base64") } } } as unknown as TrustedLocalVoiceJoin;
 	const begin = vi.fn();
-	expect(openVoiceStdio(launch, mixedGrant, plainHooks, begin, trustedPolicy)).toBeUndefined();
+	expect(openVoiceStdio(launch, mixedGrant, plainHooks, begin, trustedAdmission())).toBeUndefined();
 	expect(begin).not.toHaveBeenCalled();
 	const begin2 = vi.fn();
 	const conflicting = { ...launch, args: [...launch.args, "--require-e2ee"] };
-	expect(openVoiceStdio(conflicting, localJoin, plainHooks, begin2, trustedPolicy)).toBeUndefined();
+	expect(openVoiceStdio(conflicting, localJoin, plainHooks, begin2, trustedAdmission())).toBeUndefined();
 	expect(begin2).not.toHaveBeenCalled();
+});
+
+it("closes a trusted child that has not become ready before the issuer receipt expires", () => {
+	vi.useFakeTimers();
+	try {
+		const { child, hooks, feed } = trustedFixture(5_000);
+		vi.advanceTimersByTime(5_001);
+		feed(trustedReady, { type: "start", id: 1 }, { type: "turn", id: 1, text: "late" });
+		expect(child.kill).toHaveBeenCalledOnce();
+		expect(hooks.disconnected).toHaveBeenCalledOnce();
+		expect(hooks.final).not.toHaveBeenCalled();
+	} finally { vi.useRealTimers(); }
 });
 
 it("rejects a local flag in default E2EE mode", () => {

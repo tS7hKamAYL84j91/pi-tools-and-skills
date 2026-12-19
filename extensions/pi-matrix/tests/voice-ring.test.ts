@@ -11,6 +11,8 @@ import { bindPiVoice, type VoiceCallInput } from "../../../lib/voice.js";
 import * as matrixConfig from "../config.js";
 import { installMatrixExtension } from "../index.js";
 import { bindPiMatrixVoice } from "../voice-host.js";
+import { prepareOwnedLocalMatrixVoice } from "../voice-owned-sdk.js";
+import type { MatrixVoiceBootstrap } from "../voice-runtime.js";
 import { attachMatrixRtcRingAdmission, type EncryptedRingBroker, type RingPolicy, type TrustedLocalRingBroker } from "../voice-ring.js";
 import { fixtureJoin } from "./voice-fixture.js";
 
@@ -357,7 +359,7 @@ it("blocks new grants while the old owned membership is still leaving", async ()
 	await vi.waitFor(() => expect(f.accept).toHaveBeenCalledTimes(2));
 });
 
-function installedVoice(trustedLocal = false) {
+async function installedVoice(trustedLocal = false) {
 	const f = fixture({ enabled: false, ...(trustedLocal ? { trustedLocalSfu: LOCAL_SFU, operatorDeviceId: undefined } : {}) }); // Only the actual Pi extension lifecycle may attach this client.
 	const makeMedia = () => {
 		const frames: unknown[] = [];
@@ -385,13 +387,24 @@ function installedVoice(trustedLocal = false) {
 	const lifecycle = async (name: string) => {
 		for (const [event, handler] of [...coreOn.mock.calls, ...on.mock.calls]) if (name === event) await handler({}, ctx);
 	};
+	const launch = { executable: "/fixture/python", args: ["child.py"] };
+	const borrowed = { enabled: true, owner: core,
+		getSession: () => ({ client: f.client, policy: f.policy, broker: f.broker, launch }) };
+	let bootstrap: MatrixVoiceBootstrap = borrowed;
+	if (trustedLocal) {
+		vi.spyOn(f.client, "whoami").mockResolvedValue({ user_id: BOT, device_id: "VOICE" });
+		vi.spyOn(f.client, "startClient").mockResolvedValue(undefined);
+		const owned = await prepareOwnedLocalMatrixVoice({ enabled: true, owner: core,
+			device: { homeserver: "https://matrix.example.invalid", deviceId: "VOICE", accessToken: "fixture-only" },
+			policy: { ...f.policy, operatorDeviceId: PHONE, trustedLocalSfu: LOCAL_SFU }, broker: { issueTrustedLocalGrant: f.issueTrustedLocalGrant }, launch,
+		}, () => f.client);
+		if (!owned) throw new Error("fixture call SDK did not start");
+		bootstrap = owned.bootstrap;
+		cleanups.push(owned.close);
+	}
 	const install = () => {
 		on = vi.fn();
-		installMatrixExtension({ on, registerCommand: vi.fn() } as never, {
-			enabled: true, owner: core,
-			getSession: () => ({ client: f.client, policy: f.policy, broker: f.broker,
-				launch: { executable: "/fixture/python", args: ["child.py"] } }),
-		});
+		installMatrixExtension({ on, registerCommand: vi.fn() } as never, bootstrap);
 	};
 	install();
 	cleanups.push(() => lifecycle("session_shutdown"));
@@ -399,7 +412,7 @@ function installedVoice(trustedLocal = false) {
 }
 
 it.each(["child end", "SDK key change", "broker revocation", "Pi shutdown", "plaintext ready"])("composes Pi lifecycle, SDK ring, encrypted stdio and leave on %s", async (end) => {
-	const { f, lifecycle, media, modelAnswer } = installedVoice();
+	const { f, lifecycle, media, modelAnswer } = await installedVoice();
 	await lifecycle("session_start");
 	vi.setSystemTime(Date.now() + 1);
 	f.deliver(f.ring());
@@ -433,7 +446,7 @@ it.each(["child end", "SDK key change", "broker revocation", "Pi shutdown", "pla
 it.each([
 	["pending grant", false], ["pending leave", false], ["pending grant", true], ["pending leave", true],
 ] as const)("keeps the call device reserved across Pi replacement with %s (reinstall=%s)", async (pending, reinstall) => {
-	const { f, lifecycle, media, install } = installedVoice();
+	const { f, lifecycle, media, install } = await installedVoice();
 	let finish!: () => void;
 	if (pending === "pending grant") {
 		f.issueGrant.mockImplementationOnce((caller) => new Promise((resolve) => { finish = () => resolve(f.makeGrant(caller.mediaPeer)); }));
@@ -576,7 +589,7 @@ it("denies a recycled issuer session nonce on a new same-device local ring", asy
 });
 
 it("rejects a recycled issuer nonce after full Pi extension re-registration", async () => {
-	const { f, lifecycle, media, install } = installedVoice(true);
+	const { f, lifecycle, media, install } = await installedVoice(true);
 	await lifecycle("session_start");
 	vi.setSystemTime(Date.now() + 1);
 	f.deliver(f.ring());
@@ -597,7 +610,7 @@ it("rejects a recycled issuer nonce after full Pi extension re-registration", as
 });
 
 it.each([true, false])("trust-local lifecycle requires child DTLS-SRTP evidence (verified=%s)", async (verified) => {
-	const { f, lifecycle, media, modelAnswer } = installedVoice(true);
+	const { f, lifecycle, media, modelAnswer } = await installedVoice(true);
 	await lifecycle("session_start");
 	f.completeSync();
 	expect(f.issueTrustedLocalGrant).not.toHaveBeenCalled(); // Membership alone is not a call.

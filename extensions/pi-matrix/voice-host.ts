@@ -23,9 +23,11 @@ export function bindPiMatrixVoice(
 	let lease: ReturnType<typeof voice.open>;
 	let closed = false;
 	return {
-		accept(peer: { roomId: string; senderMxid: string }, join: VoiceJoin | TrustedLocalVoiceJoin, onDisconnect?: () => void): { hangup(): void } | undefined {
+		accept(peer: { roomId: string; senderMxid: string }, join: VoiceJoin | TrustedLocalVoiceJoin, onDisconnect?: () => void, readyBy?: number): { hangup(): void } | undefined {
 			if (closed || options.enabled !== true || isMatrixSuppressed()) return;
-			const { operatorMxid, matrix } = options;
+			const { operatorMxid, matrix, trustedLocalSfu } = options;
+			const admission = trustedLocalSfu && typeof readyBy === "number" ? { ...trustedLocalSfu, readyBy } : undefined;
+			if (trustedLocalSfu && (!admission || !Number.isSafeInteger(admission.readyBy) || admission.readyBy <= Date.now())) return;
 			if (!matrix.roomId || peer.roomId !== matrix.roomId || peer.roomId === matrix.sharedRoomId ||
 				peer.senderMxid !== operatorMxid || !/^@[^:\s]+:[^\s]+$/.test(operatorMxid) || !matrix.trustedSenders.includes(operatorMxid)) return;
 			const call = voice.open((hooks) => openBackend(launch, join, {
@@ -34,7 +36,7 @@ export function bindPiMatrixVoice(
 					hooks.disconnected();
 					onDisconnect?.();
 				},
-			}, undefined, options.trustedLocalSfu));
+			}, undefined, admission));
 			if (!call) return;
 			if (closed) {
 				call.hangup();

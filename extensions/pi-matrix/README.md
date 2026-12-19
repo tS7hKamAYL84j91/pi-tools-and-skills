@@ -228,10 +228,27 @@ pinned grant goes over stdin with `policy: "trusted-local-sfu"`, expected
 `sfuRoom`, and **no** media keys. The child must check the connected room before
 media and report that room in `ready` with `encrypted:false`,
 `policy:"trusted-local-sfu"` and `dtlsSrtp:true`. This is a trusted child
-transport check, not peer authentication. Keep the SFU
+transport check, not peer authentication. Local readiness must arrive before
+the handoff receipt expires; continued authorization uses explicit revoke/leave,
+not token expiry. Keep the SFU
 private (WSS/ICE reachable only in the approved trust boundary, no recording).
 There is no production issuer of the final binding, no downgrade and no live
 configuration in this package.
+
+For a future approved launch, keep the existing text SDK untouched: it is
+constructed without a device ID and is not a verified call-device client.
+Use [`prepareOwnedLocalMatrixVoice`](voice-owned-sdk.ts) with a separately
+provisioned call device, trusted launcher-supplied authorization, independently
+pinned caller handset, one durable Pi voice owner and the real scoped issuer/attestor. The helper verifies exact
+`whoami` account and device before starting a separate SDK sync with its own
+memory store; it never joins or modifies the room. Compose `installMatrixExtension`
+with the returned bootstrap instead of loading the text extension twice. A
+separate call-only Pi host must register voice only, never a second text sync.
+The owner must approve its effective voice model endpoint separately from text.
+For rollback, disarm the broker and revoke only its leases, wait for media and
+leave to settle, then close the owned SDK and omit the voice bootstrap from the
+next authorized launch. The current host still lacks the final verified issuer,
+discovery/leave and private ICE readiness; no dummy broker is supplied.
 
 ## Security model
 
