@@ -49,6 +49,11 @@ async function privateSocket(path: string): Promise<string | undefined> {
 	} catch { /* Endpoint unknown. Establish no trust. */ }
 }
 
+/** Metadata preflight only: no connection, credentials or lease request. */
+export async function hasPrivateVoiceLeaseSocket(path: string): Promise<boolean> {
+	return Boolean(await privateSocket(path));
+}
+
 function object(value: unknown): Record<string, unknown> | undefined {
 	return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }

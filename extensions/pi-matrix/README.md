@@ -251,7 +251,10 @@ pinned caller handset, one durable Pi voice owner and the real scoped issuer/att
 memory store; it never joins or modifies the room. Compose `installMatrixExtension`
 with the returned bootstrap instead of loading the text extension twice. A
 separate call-only Pi host must register voice only, never a second text sync.
-The owner must approve its effective voice model endpoint separately from text.
+The owned SDK pins its HTTPS homeserver origin and rejects redirects. A stale
+Pi session aborts the startup transport even if SDK preflight has already
+entered `startClient()`, then closes any canceled startup instance. The owner
+must approve its effective voice model endpoint separately from text.
 [`createUnixTrustedLocalBroker`](voice-lease-client.ts) is an optional owner-side
 client for the isolated authority: `POST /leases` streams one NDJSON grant and
 then revocation over an owned 0600 Unix socket under a 0700 directory. It uses
@@ -268,6 +271,34 @@ For rollback, disarm the broker and revoke only its leases, wait for media and
 leave to settle, then close the owned SDK and omit the voice bootstrap from the
 next authorized launch. The current host still lacks the final verified issuer,
 discovery/leave and private ICE readiness; no dummy broker is supplied.
+
+### Gravitas-only owner launch
+
+The [named pilot launcher](voice-gravitas-pilot.ts) does not register text or
+read credentials/settings. It is disabled unless the trusted call-only host
+explicitly composes it for `gravitas`, with the exact approved workspace,
+private room, bot/call-device identity, Jim MXID and independently pinned
+handset. Do not load a second text extension or reload the active text Pi.
+
+The owner supplies the exact private Unix broker socket, independently
+assigned SFU room and pinned WSS URL, fixed local child paths, and a dedicated
+authorization callback. The launcher fixes MSC4195 trusted-local mode and checks
+the owner-only socket before consulting authorization custody. It admits at most
+one owned grant per launch. A new preassigned room needs a separately prepared
+binding, not a room name copied from the receipt.
+
+This pilot pins the approved direct `openai-codex/gpt-6.3-astra` Responses
+route at `https://chatgpt.com/backend-api/codex/responses` for text-only inference.
+The pin checks the selected and auth-resolved model, forces SSE, and denies
+request URL drift or redirects. No tools, audio, virtual model, profile switch
+or fallback. Separate owner custody supplies provider auth; the host must still
+enforce endpoint/egress policy. No text model or Clover setting is changed.
+
+Launch only after the joint room, handset, private ACL, runtime QC and rollback
+checks. For rollback, disarm voice, revoke its exact broker lease/room and wait
+for child and broker teardown. Only then call `closeAfterBrokerDrain()` on the
+owned SDK. Omit the pilot on the next approved voice-only start; leave text and
+other workspaces alone.
 
 ## Security model
 

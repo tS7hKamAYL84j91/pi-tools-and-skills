@@ -1,6 +1,6 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { expect, it, vi } from "vitest";
-import { bindPiVoice, createPiVoiceAnswer, type VoiceCallInput } from "../../lib/voice.js";
+import { bindPiVoice, createPiVoiceAnswer, matchesVoiceModelPin, normalizeVoiceModelPin, type VoiceCallInput, type VoiceModelPin } from "../../lib/voice.js";
 
 function fixture() {
 	const model = { id: "voice-test", provider: "fixture", api: "openai-completions" };
@@ -76,4 +76,122 @@ it("suppresses aborted and tool-call results, and does not switch providers with
 	host.model = { ...host.model, api: "pi-virtual" };
 	await expect(createPiVoiceAnswer(context).answer("routing not approved", next)).resolves.toBe("");
 	expect(streamSimple).toHaveBeenCalledTimes(2);
+});
+
+function pin(p: Partial<VoiceModelPin> = {}): VoiceModelPin {
+	return {
+		provider: "openai-codex",
+		api: "openai-codex-responses",
+		id: "codex-pin",
+		baseUrl: "https://api.openai.com/codex",
+		requestUrl: "https://api.openai.com/codex/responses",
+		...p,
+	};
+}
+
+type CapturedStreamOptions = { transport: string; onPayload: (payload: unknown, effective: VoiceModelPin) => unknown; fetch: typeof globalThis.fetch };
+
+function pinnedFixture(modelPin: VoiceModelPin) {
+	const model = { id: modelPin.id, provider: modelPin.provider, api: modelPin.api, baseUrl: modelPin.baseUrl };
+	const result = vi.fn().mockResolvedValue({ stopReason: "stop", content: [{ type: "text", text: " ok " }] });
+	let opts: CapturedStreamOptions | undefined;
+	const streamSimple = vi.fn((_m, _c, o) => { opts = o; return { result }; });
+	const host = { model, modelRegistry: { streamSimple } };
+	const { answer } = createPiVoiceAnswer(host as unknown as ExtensionContext, undefined, modelPin);
+	return { answer, opts: () => { if (!opts) throw new Error("stream options not captured"); return opts; } };
+}
+
+it("normalizeVoiceModelPin accepts canonical HTTPS pinned pairs and rejects invalid pins", () => {
+	expect(normalizeVoiceModelPin(pin())).toEqual({
+		provider: "openai-codex", api: "openai-codex-responses", id: "codex-pin",
+		baseUrl: "https://api.openai.com/codex", requestUrl: "https://api.openai.com/codex/responses",
+	});
+	expect(normalizeVoiceModelPin(pin({ provider: "openai", api: "openai-responses",
+		baseUrl: "https://api.openai.com/v1", requestUrl: "https://api.openai.com/v1/responses" }))).toBeDefined();
+	expect(normalizeVoiceModelPin(pin({ provider: "openai", api: "openai-completions" }))).toBeUndefined();
+	expect(normalizeVoiceModelPin(pin({ baseUrl: "http://api.openai.com/codex" }))).toBeUndefined();
+	expect(normalizeVoiceModelPin(pin({ baseUrl: "https://user@api.openai.com/codex" }))).toBeUndefined();
+	expect(normalizeVoiceModelPin(pin({ baseUrl: "https://api.openai.com/codex?k=v" }))).toBeUndefined();
+	expect(normalizeVoiceModelPin(pin({ requestUrl: "https://api.openai.com/codex/responses#frag" }))).toBeUndefined();
+	expect(normalizeVoiceModelPin(pin({ requestUrl: "https://other.example/codex/responses" }))).toBeUndefined();
+	expect(normalizeVoiceModelPin(pin({ id: "" }))).toBeUndefined();
+});
+
+it("matchesVoiceModelPin compares provider, api, id and canonical base", () => {
+	const p = pin();
+	const model = { id: p.id, provider: p.provider, api: p.api, baseUrl: p.baseUrl };
+	expect(matchesVoiceModelPin(model, p)).toBe(true);
+	expect(matchesVoiceModelPin({ ...model, baseUrl: "https://api.openai.com/other" }, p)).toBe(false);
+	expect(matchesVoiceModelPin({ ...model, provider: "openai" }, p)).toBe(false);
+	expect(matchesVoiceModelPin({ ...model, api: "openai-responses" }, p)).toBe(false);
+	expect(matchesVoiceModelPin({ ...model, id: "other" }, p)).toBe(false);
+	expect(matchesVoiceModelPin(undefined, p)).toBe(false);
+	expect(matchesVoiceModelPin(model, undefined)).toBe(true);
+});
+
+it("pins guarded stream options: forces SSE, checks effective request model, and blocks unauthorized fetch", async () => {
+	const modelPin = pin();
+	const { answer, opts } = pinnedFixture(modelPin);
+	await expect(answer("hi", new AbortController().signal)).resolves.toBe("ok");
+	const o = opts();
+	expect(o.transport).toBe("sse");
+	expect(typeof o.onPayload).toBe("function");
+	expect(typeof o.fetch).toBe("function");
+	expect(o.onPayload({ get model() { throw new Error("must not inspect payload"); } }, modelPin)).toBeUndefined();
+	expect(() => o.onPayload({}, { ...modelPin, baseUrl: "https://other.example/codex" })).toThrow("Voice request route denied");
+	const nativeFetch = vi.fn().mockResolvedValue(new Response("{}"));
+	vi.stubGlobal("fetch", nativeFetch);
+	try {
+		expect(() => o.fetch("https://other.example/chat", { method: "POST" })).toThrow("Voice request route denied");
+		expect(() => o.fetch(`${modelPin.requestUrl}/`, { method: "POST" })).toThrow("Voice request route denied");
+		expect(() => o.fetch(modelPin.requestUrl, { method: "GET" })).toThrow("Voice request route denied");
+		expect(nativeFetch).not.toHaveBeenCalled();
+	} finally { vi.unstubAllGlobals(); }
+});
+
+it("correctly pinned fetch forwards to native fetch with redirect:error without adding auth fields", async () => {
+	const modelPin = pin();
+	const { answer, opts } = pinnedFixture(modelPin);
+	await expect(answer("hi", new AbortController().signal)).resolves.toBe("ok");
+	const nativeFetch = vi.fn().mockResolvedValue(new Response("{}"));
+	vi.stubGlobal("fetch", nativeFetch);
+	try {
+		await opts().fetch(modelPin.requestUrl, { method: "POST", headers: { Authorization: "Bearer secret" }, body: "{}" });
+	} finally { vi.unstubAllGlobals(); }
+	expect(nativeFetch).toHaveBeenCalledTimes(1);
+	const call = nativeFetch.mock.calls[0];
+	expect(call).toBeDefined();
+	const init = call?.[1];
+	expect(init).toMatchObject({ redirect: "error", method: "POST", headers: { Authorization: "Bearer secret" } });
+	expect(init?.credentials).toBeUndefined();
+});
+
+it("bindPiVoice with a pin fails closed at open on mismatch or invalid pin, and opens when matched", () => {
+	const makeCore = (modelPin?: VoiceModelPin) => {
+		const on = vi.fn();
+		const core = bindPiVoice({ on } as never, { enabled: true, modelPin });
+		const start = (model: { provider?: string; api?: string; id?: string; baseUrl?: string }) =>
+			on.mock.calls.find(([e]) => e === "session_start")?.[1]({}, {
+				isProjectTrusted: () => true, model,
+			});
+		return { core, start };
+	};
+	const media = () => ({ hangup: vi.fn(), reply: vi.fn() });
+	const matched = pin();
+
+	const okCore = makeCore(matched);
+	okCore.start({ id: matched.id, provider: matched.provider, api: matched.api, baseUrl: matched.baseUrl });
+	expect(okCore.core.open(media)).toBeDefined();
+
+	const driftCore = makeCore(matched);
+	driftCore.start({ id: matched.id, provider: matched.provider, api: matched.api, baseUrl: "https://api.openai.com/other" });
+	expect(driftCore.core.open(media)).toBeUndefined();
+
+	const apiCore = makeCore(matched);
+	apiCore.start({ id: matched.id, provider: matched.provider, api: "openai-responses", baseUrl: matched.baseUrl });
+	expect(apiCore.core.open(media)).toBeUndefined();
+
+	const badCore = makeCore(pin({ baseUrl: "http://api.openai.com/codex" }));
+	badCore.start({ id: matched.id, provider: matched.provider, api: matched.api, baseUrl: matched.baseUrl });
+	expect(badCore.core.open(media)).toBeUndefined();
 });

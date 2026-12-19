@@ -7,6 +7,7 @@ import { matchesTrustedLocalSfu, type TrustedLocalSfuPolicy } from "./voice-stdi
 
 interface OwnedVoiceOptions {
 	readonly enabled?: boolean;
+	readonly signal?: AbortSignal;
 	readonly owner: MatrixVoiceBootstrap["owner"];
 	readonly policy: Omit<RingPolicy, "enabled" | "trustedLocalSfu"> & { readonly trustedLocalSfu: TrustedLocalSfuPolicy };
 	readonly launch: NonNullable<ReturnType<MatrixVoiceBootstrap["getSession"]>>["launch"];
@@ -29,11 +30,11 @@ export async function prepareOwnedLocalMatrixVoice(
 	options: OwnedVoiceOptions,
 	create = createClient,
 ): Promise<{ bootstrap: MatrixVoiceBootstrap; close(): void } | undefined> {
-	if (options.enabled !== true || isMatrixSuppressed() || typeof options.owner?.open !== "function" ||
+	if (options.enabled !== true || options.signal?.aborted || isMatrixSuppressed() || typeof options.owner?.open !== "function" ||
 		typeof options.broker?.issueTrustedLocalGrant !== "function") return;
 	if (!options.device || !options.policy?.trustedLocalSfu || !Array.isArray(options.policy.trustedSenders) || !Array.isArray(options.launch?.args)) return;
 	const { homeserver: origin, deviceId, accessToken } = options.device;
-	const { owner } = options;
+	const { owner, signal } = options;
 	const policy = Object.freeze({ ...options.policy, trustedSenders: Object.freeze([...options.policy.trustedSenders]),
 		trustedLocalSfu: Object.freeze({ ...options.policy.trustedLocalSfu }) });
 	const pin = policy.trustedLocalSfu;
@@ -44,24 +45,40 @@ export async function prepareOwnedLocalMatrixVoice(
 		...(options.launch.env ? { env: Object.freeze({ ...options.launch.env }) } : {}) });
 	const broker = Object.freeze({ issueTrustedLocalGrant: options.broker.issueTrustedLocalGrant.bind(options.broker) });
 	let client: MatrixClient | undefined;
+	const transport = new AbortController();
+	const abortPreparation = () => transport.abort();
 	let closed = false;
 	const close = () => {
 		if (closed) return;
 		closed = true;
+		transport.abort();
 		try { client?.stopClient(); } catch { /* Never surface SDK credential or transport details. */ }
 	};
+	signal?.addEventListener("abort", abortPreparation, { once: true });
 	try {
 		const homeserver = new URL(origin);
-		if (homeserver.protocol !== "https:" || homeserver.username || homeserver.password || homeserver.search || homeserver.hash) return;
+		if (homeserver.protocol !== "https:" || homeserver.username || homeserver.password || homeserver.search || homeserver.hash || signal?.aborted) return;
+		// SDK startClient can enter sync after its own async preflight. Cut its wire path on stale startup.
+		const fetchFn: typeof globalThis.fetch = async (input, init) => {
+			const url = new URL(input instanceof Request ? input.url : input.toString());
+			if (transport.signal.aborted || url.protocol !== "https:" || url.origin !== homeserver.origin || url.username || url.password) {
+				throw new Error("Owned voice SDK request denied");
+			}
+			const requested = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+			return globalThis.fetch(input, { ...init, redirect: "error",
+				signal: requested ? AbortSignal.any([requested, transport.signal]) : transport.signal });
+		};
 		client = create({ baseUrl: homeserver.href, accessToken, userId: policy.botMxid, deviceId,
-			store: new MemoryStore(), logger: quiet, localTimeoutMs: 10_000 });
+			store: new MemoryStore(), logger: quiet, localTimeoutMs: 10_000, fetchFn });
 		const identity = await client.whoami();
-		if (identity.user_id !== policy.botMxid || identity.device_id !== deviceId || client.getUserId() !== policy.botMxid || client.getDeviceId() !== deviceId) {
+		if (signal?.aborted || identity.user_id !== policy.botMxid || identity.device_id !== deviceId || client.getUserId() !== policy.botMxid || client.getDeviceId() !== deviceId) {
 			close();
 			return;
 		}
 		await client.startClient({ initialSyncLimit: 1, lazyLoadMembers: false });
+		if (signal?.aborted) { close(); return; }
 		const sdk = client;
 		return { bootstrap: { enabled: true, owner, getSession: () => closed ? undefined : { client: sdk, policy, broker, launch } }, close };
 	} catch { close(); return; }
+	finally { signal?.removeEventListener("abort", abortPreparation); }
 }

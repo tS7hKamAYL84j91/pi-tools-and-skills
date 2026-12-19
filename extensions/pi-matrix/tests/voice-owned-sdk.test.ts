@@ -51,6 +51,57 @@ it("does not change the validated identity when launcher options mutate during w
 	expect(f.stop).toHaveBeenCalledOnce();
 });
 
+it("cuts off SDK requests when canceled inside stock startClient preflight", async () => {
+	const native = vi.fn(() => Promise.reject(new Error("unexpected wire call")));
+	vi.stubGlobal("fetch", native);
+	const cancel = new AbortController();
+	type Versions = Awaited<ReturnType<ReturnType<typeof createClient>["getVersions"]>>;
+	let release!: (value: Versions) => void;
+	const versions = new Promise<Versions>((resolve) => { release = resolve; });
+	const preflight = vi.fn(() => versions);
+	let stop: ReturnType<typeof vi.spyOn> | undefined;
+	let transport: typeof globalThis.fetch | undefined;
+	try {
+		const pending = prepareOwnedLocalMatrixVoice({ ...options, signal: cancel.signal }, (opts) => {
+			transport = opts.fetchFn;
+			const sdk = createClient(opts);
+			vi.spyOn(sdk, "whoami").mockResolvedValue({ user_id: bot, device_id: "VOICE" });
+			vi.spyOn(sdk, "getVersions").mockImplementation(preflight);
+			stop = vi.spyOn(sdk, "stopClient");
+			return sdk;
+		});
+		await vi.waitFor(() => expect(preflight).toHaveBeenCalled());
+		cancel.abort();
+		release({ versions: ["v1.11"], unstable_features: {} });
+		await expect(pending).resolves.toBeUndefined();
+		await new Promise<void>((done) => setImmediate(done));
+		expect(stop).toHaveBeenCalledOnce();
+		if (!transport) throw new Error("fixture transport missing");
+		await expect(transport(new URL("_matrix/client/v3/sync", options.device.homeserver))).rejects.toThrow("request denied");
+		expect(native).not.toHaveBeenCalled();
+	} finally { vi.unstubAllGlobals(); }
+});
+
+it("allows only the pinned Matrix origin and fails redirects or requests after owned close", async () => {
+	const f = sdkFixture({ user_id: bot, device_id: "VOICE" });
+	const native = vi.fn().mockResolvedValue(new Response("{}"));
+	vi.stubGlobal("fetch", native);
+	let transport: typeof globalThis.fetch | undefined;
+	try {
+		const prepared = await prepareOwnedLocalMatrixVoice(options, (opts) => { transport = opts.fetchFn; return f.sdk; });
+		if (!prepared || !transport) throw new Error("fixture SDK missing");
+		await expect(transport("https://other.example.invalid/_matrix/client/v3/sync")).rejects.toThrow("request denied");
+		await expect(transport(`blob:${options.device.homeserver}fixture`)).rejects.toThrow("request denied");
+		expect(native).not.toHaveBeenCalled();
+		const allowed = new URL("_matrix/client/v3/sync", options.device.homeserver);
+		await transport(allowed, { redirect: "follow" });
+		expect(native).toHaveBeenCalledExactlyOnceWith(allowed, expect.objectContaining({ redirect: "error" }));
+		prepared.close();
+		await expect(transport(allowed)).rejects.toThrow("request denied");
+		expect(native).toHaveBeenCalledOnce();
+	} finally { vi.unstubAllGlobals(); }
+});
+
 it("retains the authorized handset, room/pin and launch snapshot after preparation", async () => {
 	const f = sdkFixture({ user_id: bot, device_id: "VOICE" });
 	const input = { ...options,

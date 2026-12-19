@@ -1,4 +1,4 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { MatrixClient } from "matrix-js-sdk";
 import type { bindPiVoice } from "../../lib/voice.js";
 import { isMatrixSuppressed } from "./config.js";
@@ -14,6 +14,7 @@ declare global {
 export interface MatrixVoiceBootstrap {
 	readonly enabled?: boolean;
 	readonly owner: Pick<ReturnType<typeof bindPiVoice>, "open">;
+	prepareSession?(ctx: ExtensionContext, signal: AbortSignal): boolean | Promise<boolean>;
 	getSession(cwd: string): {
 		/** Borrowed call-device SDK client; launcher verifies the authenticated MXID/device and owns its crypto setup. */
 		readonly client: MatrixClient;
@@ -24,11 +25,12 @@ export interface MatrixVoiceBootstrap {
 }
 
 /** Keep voice lifecycle and SDK failures separate from the existing text client. */
-export function registerMatrixVoice(pi: Pick<ExtensionAPI, "on">, bootstrap: MatrixVoiceBootstrap): void {
-	if (bootstrap.enabled !== true || typeof bootstrap.owner?.open !== "function") return;
+export function registerMatrixVoice(pi: Pick<ExtensionAPI, "on">, bootstrap: MatrixVoiceBootstrap): () => void {
+	if (bootstrap.enabled !== true || typeof bootstrap.owner?.open !== "function") return () => {};
 	globalThis.__pi_matrix_voice_reservations__ ??= new Map();
 	const reservations = globalThis.__pi_matrix_voice_reservations__;
 	let generation = 0;
+	let disarmed = false;
 	let dispose: (() => void) | undefined;
 	const stop = () => {
 		generation++;
@@ -38,12 +40,16 @@ export function registerMatrixVoice(pi: Pick<ExtensionAPI, "on">, bootstrap: Mat
 	};
 	pi.on("session_start", async (_event, ctx) => {
 		stop();
-		if (bootstrap.enabled !== true || isMatrixSuppressed() || !ctx.isProjectTrusted()) return;
+		if (disarmed || bootstrap.enabled !== true || isMatrixSuppressed() || !ctx.isProjectTrusted()) return;
 		const starting = generation;
+		const preparation = new AbortController();
+		dispose = () => preparation.abort();
 		try {
 			const [{ ClientEvent }, { bindPiMatrixVoice }, { attachMatrixRtcRingAdmission }] = await Promise.all([
 				import("matrix-js-sdk"), import("./voice-host.js"), import("./voice-ring.js"),
 			]);
+			if (starting !== generation || !ctx.isProjectTrusted()) return;
+			if (bootstrap.prepareSession && !await bootstrap.prepareSession(ctx, preparation.signal)) return;
 			if (starting !== generation || !ctx.isProjectTrusted()) return;
 			const session = bootstrap.getSession(ctx.cwd);
 			if (!session || starting !== generation) return;
@@ -92,6 +98,7 @@ export function registerMatrixVoice(pi: Pick<ExtensionAPI, "on">, bootstrap: Mat
 				} catch { /* Never relay voice bootstrap failures or broker details to text. */ }
 			};
 			dispose = () => {
+				preparation.abort();
 				client.off(ClientEvent.Sync, arm);
 				try { ring?.close(); } finally { voice.close(); }
 			};
@@ -100,4 +107,5 @@ export function registerMatrixVoice(pi: Pick<ExtensionAPI, "on">, bootstrap: Mat
 		} catch { if (starting === generation) stop(); }
 	});
 	pi.on("session_shutdown", stop);
+	return () => { disarmed = true; stop(); };
 }
