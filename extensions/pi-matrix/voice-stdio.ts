@@ -15,6 +15,19 @@ export interface VoiceJoin {
 	readonly mediaKeys: { readonly local: VoiceMediaKey; readonly remote: VoiceMediaKey };
 }
 
+export interface TrustedLocalVoiceJoin {
+	readonly url: string;
+	readonly token: string;
+	readonly peer: string;
+	readonly policy: "trusted-local-sfu";
+	readonly sfuRoom: string;
+}
+
+export interface TrustedLocalSfuPolicy {
+	readonly sfuUrl: string;
+	readonly sfuRoom: string;
+}
+
 interface VoiceLaunch {
 	/** Trusted, absolute executable path and fixed args; no join data in either. */
 	readonly executable: string;
@@ -47,6 +60,21 @@ export function cleanMediaKey(value: VoiceMediaKey | undefined, local: boolean):
 	return { index: value.index, key: value.key };
 }
 
+/** Canonical wss URL: wss only, no credentials, query, or hash. */
+function strictWss(value: unknown): string | undefined {
+	if (typeof value !== "string" || !/^wss:\/\//i.test(value) || /[\s\\?#]/.test(value)) return;
+	let endpoint: URL;
+	try { endpoint = new URL(value); } catch { return; }
+	if (endpoint.protocol !== "wss:" || endpoint.username || endpoint.password || endpoint.search || endpoint.hash) return;
+	return `${endpoint.protocol}//${endpoint.host}${endpoint.pathname}`;
+}
+
+/** True when url exactly matches the pinned canonical wss SFU URL. */
+export function matchesTrustedLocalSfu(url: string, policy: TrustedLocalSfuPolicy): boolean {
+	const pinned = typeof policy?.sfuUrl === "string" ? strictWss(policy.sfuUrl) : undefined;
+	return Boolean(pinned) && pinned === strictWss(url) && bounded(policy.sfuRoom, 255) && !/\s/.test(policy.sfuRoom);
+}
+
 function validId(value: unknown): value is number {
 	return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 }
@@ -55,21 +83,36 @@ function validId(value: unknown): value is number {
  *  Turn order/staleness/cancellation/uniqueness are delegated to the core hooks. */
 export function openVoiceStdio(
 	launch: VoiceLaunch,
-	join: VoiceJoin,
+	join: VoiceJoin | TrustedLocalVoiceJoin,
 	hooks: VoiceCallInput,
 	startChild = launchChild,
+	trustedLocalSfu?: TrustedLocalSfuPolicy,
 ): VoiceCallOutput | undefined {
 	const { url, token, peer } = join;
 	if (!isAbsolute(launch.executable) || !bounded(url, 2_048) || !bounded(token, 8_192) || !bounded(peer, 1_024)) return;
-	const local = cleanMediaKey(join.mediaKeys?.local, true);
-	const remote = cleanMediaKey(join.mediaKeys?.remote, false);
-	if (!local || !remote || local.key === remote.key) return;
-	try {
-		const endpoint = new URL(url);
-		if ((endpoint.protocol !== "https:" && endpoint.protocol !== "wss:") || endpoint.username || endpoint.password) return;
-	} catch { return; }
+	const trusted = Boolean(trustedLocalSfu);
+	const trustedSfuRoom = trustedLocalSfu?.sfuRoom;
+	const localFlag = launch.args.some((arg) => arg === "--trusted-local-sfu" || arg.startsWith("--trusted-local-sfu="));
+	let joinFrame: object;
+	if (trustedLocalSfu) {
+		const pinnedUrl = strictWss(url);
+		if (!pinnedUrl || !matchesTrustedLocalSfu(url, trustedLocalSfu) || !("policy" in join) || join.policy !== "trusted-local-sfu" ||
+			join.sfuRoom !== trustedLocalSfu.sfuRoom || "mediaKeys" in join || localFlag ||
+			launch.args.some((arg) => arg === "--require-e2ee" || arg.startsWith("--require-e2ee="))) return;
+		joinFrame = { type: "join", url: pinnedUrl, token, peer, policy: "trusted-local-sfu", sfuRoom: join.sfuRoom };
+	} else {
+		if ("policy" in join || localFlag) return;
+		const local = cleanMediaKey(join.mediaKeys?.local, true);
+		const remote = cleanMediaKey(join.mediaKeys?.remote, false);
+		if (!local || !remote || local.key === remote.key) return;
+		try {
+			const endpoint = new URL(url);
+			if ((endpoint.protocol !== "https:" && endpoint.protocol !== "wss:") || endpoint.username || endpoint.password) return;
+		} catch { return; }
+		joinFrame = { type: "join", url, token, peer, mediaKeys: { local, remote } };
+	}
 	let child: VoiceChild;
-	try { child = startChild({ ...launch, args: [...launch.args, "--require-e2ee"] }); } catch { return; }
+	try { child = startChild({ ...launch, args: [...launch.args, trusted ? "--trusted-local-sfu" : "--require-e2ee"] }); } catch { return; }
 	let closed = false;
 	let ready = false;
 	let partial = Buffer.alloc(0);
@@ -94,7 +137,9 @@ export function openVoiceStdio(
 			const frame = value as Record<string, unknown>;
 			if (frame.type === "end") return stop();
 			if (frame.type === "ready") {
-				if (ready || frame.encrypted !== true) return stop();
+				if (ready || (trusted
+					? frame.encrypted !== false || frame.policy !== "trusted-local-sfu" || frame.dtlsSrtp !== true || frame.sfuRoom !== trustedSfuRoom
+					: frame.encrypted !== true || frame.policy === "trusted-local-sfu")) return stop();
 				ready = true;
 				clearTimeout(readyDeadline);
 				return;
@@ -136,7 +181,7 @@ export function openVoiceStdio(
 		}
 	});
 	// Once a child exists, its owner waits for close even if the first write fails.
-	if (!write({ type: "join", url, token, peer, mediaKeys: { local, remote } })) stop();
+	if (!write(joinFrame)) stop();
 
 	return {
 		reply(id, text) {

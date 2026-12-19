@@ -1,7 +1,7 @@
 import type { bindPiVoice } from "../../lib/voice.js";
 import { isMatrixSuppressed } from "./config.js";
 import type { MatrixConfig } from "./types.js";
-import { openVoiceStdio, type VoiceJoin } from "./voice-stdio.js";
+import { openVoiceStdio, type TrustedLocalSfuPolicy, type TrustedLocalVoiceJoin, type VoiceJoin } from "./voice-stdio.js";
 
 /**
  * @public
@@ -14,6 +14,7 @@ export function bindPiMatrixVoice(
 	options: {
 		readonly enabled?: boolean;
 		readonly operatorMxid: string;
+		readonly trustedLocalSfu?: TrustedLocalSfuPolicy;
 		readonly matrix: Pick<MatrixConfig, "roomId" | "sharedRoomId"> & { readonly trustedSenders: readonly string[] };
 	},
 	launch: Parameters<typeof openVoiceStdio>[0],
@@ -22,7 +23,7 @@ export function bindPiMatrixVoice(
 	let lease: ReturnType<typeof voice.open>;
 	let closed = false;
 	return {
-		accept(peer: { roomId: string; senderMxid: string }, join: VoiceJoin, onDisconnect?: () => void): { hangup(): void } | undefined {
+		accept(peer: { roomId: string; senderMxid: string }, join: VoiceJoin | TrustedLocalVoiceJoin, onDisconnect?: () => void): { hangup(): void } | undefined {
 			if (closed || options.enabled !== true || isMatrixSuppressed()) return;
 			const { operatorMxid, matrix } = options;
 			if (!matrix.roomId || peer.roomId !== matrix.roomId || peer.roomId === matrix.sharedRoomId ||
@@ -33,7 +34,7 @@ export function bindPiMatrixVoice(
 					hooks.disconnected();
 					onDisconnect?.();
 				},
-			}));
+			}, undefined, options.trustedLocalSfu));
 			if (!call) return;
 			if (closed) {
 				call.hangup();

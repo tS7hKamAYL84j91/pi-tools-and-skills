@@ -46,38 +46,47 @@ export function registerMatrixVoice(pi: Pick<ExtensionAPI, "on">, bootstrap: Mat
 			]);
 			if (starting !== generation || !ctx.isProjectTrusted()) return;
 			const session = bootstrap.getSession(ctx.cwd);
-			if (!session || starting !== generation || typeof session.broker.attestDevice !== "function" ||
-				typeof session.broker.issueGrant !== "function") return;
+			if (!session || starting !== generation) return;
 			const { client, policy, broker, launch } = session;
+			const localBroker = policy.trustedLocalSfu && "issueTrustedLocalGrant" in broker && typeof broker.issueTrustedLocalGrant === "function" ? broker : undefined;
+			const encryptedBroker = !policy.trustedLocalSfu && "issueGrant" in broker &&
+				typeof broker.issueGrant === "function" && typeof broker.attestDevice === "function" ? broker : undefined;
+			if (!localBroker && !encryptedBroker) return;
 			const deviceId = client.getDeviceId();
 			if (!deviceId || client.getUserId() !== policy.botMxid) return;
 			const keys = [bootstrap.owner, JSON.stringify([policy.botMxid, deviceId])];
 			const busy = () => keys.some((key) => reservations.has(key));
 			// Reserve before issuing; registration replacement cannot settle an old issuer or leave.
-			const guardedBroker: RingBroker = {
+			async function reserve<T extends { leave(): void | Promise<void> }>(signal: AbortSignal, issue: () => Promise<T | undefined>): Promise<T | undefined> {
+				if (busy() || starting !== generation || signal.aborted) return;
+				const held = {};
+				for (const key of keys) reservations.set(key, held);
+				const release = () => {
+					for (const key of keys) if (reservations.get(key) === held) reservations.delete(key);
+				};
+				// A thrown issuer/leave leaves membership ownership unknown; do not unlock it.
+				const grant = await issue();
+				if (!grant) { release(); return; }
+				// Even a late grant comes back to the old ring for owned cleanup.
+				return { ...grant, async leave() { await grant.leave(); release(); } };
+			}
+			const guardedBroker: RingBroker | undefined = localBroker ? {
+				issueTrustedLocalGrant: (binding, signal) => reserve(signal, () => localBroker.issueTrustedLocalGrant(binding, signal)),
+			} : encryptedBroker ? {
 				async attestDevice(ring, member, signal) {
-					return !busy() && starting === generation && !signal.aborted && await broker.attestDevice(ring, member, signal);
+					return !busy() && starting === generation && !signal.aborted && await encryptedBroker.attestDevice(ring, member, signal);
 				},
-				async issueGrant(caller, signal) {
-					if (busy() || starting !== generation || signal.aborted) return;
-					const held = {};
-					for (const key of keys) reservations.set(key, held);
-					const release = () => {
-						for (const key of keys) if (reservations.get(key) === held) reservations.delete(key);
-					};
-					// A thrown issuer/leave leaves membership ownership unknown; do not unlock it.
-					const grant = await broker.issueGrant(caller, signal);
-					if (!grant) { release(); return; }
-					// Even a late grant must come back to its old ring for owned cleanup.
-					return { join: grant.join, revoked: grant.revoked, async leave() { await grant.leave(); release(); } };
-				},
-			};
-			const voice = bindPiMatrixVoice(bootstrap.owner, { enabled: true, operatorMxid: policy.operatorMxid, matrix: policy }, launch);
+				issueGrant: (caller, signal) => reserve(signal, () => encryptedBroker.issueGrant(caller, signal)),
+			} : undefined;
+			if (!guardedBroker) return;
+			const voice = bindPiMatrixVoice(bootstrap.owner, {
+				enabled: true, operatorMxid: policy.operatorMxid, trustedLocalSfu: policy.trustedLocalSfu, matrix: policy,
+			}, launch);
 			let ring: ReturnType<typeof attachMatrixRtcRingAdmission>;
 			const arm = () => {
 				if (starting !== generation || ring) return;
 				try {
-					if (ctx.isProjectTrusted() && typeof client.getCrypto()?.getEncryptionInfoForEvent === "function") {
+					if (ctx.isProjectTrusted() && (policy.trustedLocalSfu || typeof client.getCrypto()?.getEncryptionInfoForEvent === "function")) {
 						ring = attachMatrixRtcRingAdmission(client, { ...policy, enabled: true }, guardedBroker, voice);
 					}
 				} catch { /* Never relay voice bootstrap failures or broker details to text. */ }

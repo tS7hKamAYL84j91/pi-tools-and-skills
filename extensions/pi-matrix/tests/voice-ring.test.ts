@@ -11,7 +11,7 @@ import { bindPiVoice, type VoiceCallInput } from "../../../lib/voice.js";
 import * as matrixConfig from "../config.js";
 import { installMatrixExtension } from "../index.js";
 import { bindPiMatrixVoice } from "../voice-host.js";
-import { attachMatrixRtcRingAdmission, type RingPolicy } from "../voice-ring.js";
+import { attachMatrixRtcRingAdmission, type EncryptedRingBroker, type RingPolicy, type TrustedLocalRingBroker } from "../voice-ring.js";
 import { fixtureJoin } from "./voice-fixture.js";
 
 vi.mock("node:child_process", async (actual) => ({ ...await actual<typeof import("node:child_process")>(), spawn: vi.fn() }));
@@ -21,6 +21,8 @@ const JIM = "@jim:example.invalid";
 const BOT = "@gravitas:example.invalid";
 const OTHER = "@other:example.invalid";
 const PHONE = "ELEMENTX";
+const LOCAL_SFU = { sfuUrl: "wss://pilot.example.invalid/", sfuRoom: "fixture-room" };
+let fixtureSession = 0;
 const POLICY = { enabled: true, roomId: ROOM, sharedRoomId: "!shared:example.invalid", operatorMxid: JIM, operatorDeviceId: PHONE, botMxid: BOT, trustedSenders: [JIM] };
 const cleanups: (() => void | Promise<void>)[] = [];
 
@@ -51,7 +53,7 @@ function membership(id = "$member", device = PHONE, age = 0, stickyKey = device,
 
 function fixture(options: Partial<RingPolicy> = {}, member?: MatrixEvent | null, lazyLoadMembers = false) {
 	const policy: RingPolicy = { ...POLICY, ...options };
-	const { roomId, botMxid, operatorMxid, operatorDeviceId, provisioningBotMxid } = policy;
+	const { roomId, botMxid, operatorMxid, operatorDeviceId, provisioningBotMxid, trustedLocalSfu } = policy;
 	const client = createClient({ baseUrl: "https://matrix.example.invalid", userId: botMxid, deviceId: "VOICE" });
 	const sync = vi.spyOn(client, "getSyncState").mockReturnValue(SyncState.Syncing);
 	const syncData = vi.spyOn(client, "getSyncStateData").mockReturnValue({ catchingUp: false });
@@ -61,7 +63,7 @@ function fixture(options: Partial<RingPolicy> = {}, member?: MatrixEvent | null,
 	const seats = provisioningBotMxid ? [operatorMxid, botMxid, provisioningBotMxid] : [operatorMxid, botMxid];
 	room.currentState.setStateEvents([
 		state(EventType.RoomJoinRules, "", { join_rule: "invite" }, policy),
-		state(EventType.RoomEncryption, "", { algorithm: "m.megolm.v1.aes-sha2" }, policy),
+		...(trustedLocalSfu ? [] : [state(EventType.RoomEncryption, "", { algorithm: "m.megolm.v1.aes-sha2" }, policy)]),
 		...seats.map((seat) => state(EventType.RoomMember, seat, { membership: "join" }, policy)),
 	]);
 	if (member === undefined) member = membership("$member", operatorDeviceId, 0, operatorDeviceId, roomId, operatorMxid);
@@ -72,27 +74,35 @@ function fixture(options: Partial<RingPolicy> = {}, member?: MatrixEvent | null,
 		await event.attemptDecryption({ decryptEvent: async () => ({ clearEvent: ciphertext.get(event) }) } as never);
 	});
 	const shield = vi.fn(async () => ({ shieldColour: EventShieldColour.NONE, shieldReason: null } as Awaited<ReturnType<CryptoApi["getEncryptionInfoForEvent"]>>));
-	vi.spyOn(client, "getCrypto").mockReturnValue({ getEncryptionInfoForEvent: shield } as unknown as CryptoApi);
-	const attestDevice = vi.fn<Parameters<typeof attachMatrixRtcRingAdmission>[2]["attestDevice"]>().mockResolvedValue(true);
+	vi.spyOn(client, "getCrypto").mockReturnValue(trustedLocalSfu ? undefined : { getEncryptionInfoForEvent: shield } as unknown as CryptoApi);
+	const attestDevice = vi.fn<EncryptedRingBroker["attestDevice"]>().mockResolvedValue(true);
 	const proof = new AbortController();
 	const leave = vi.fn();
 	const makeGrant = (peer: string) => ({ join: fixtureJoin(peer), revoked: proof.signal, leave });
-	const issueGrant = vi.fn<Parameters<typeof attachMatrixRtcRingAdmission>[2]["issueGrant"]>().mockImplementation(async (caller) => makeGrant(caller.mediaPeer));
+	const issueGrant = vi.fn<EncryptedRingBroker["issueGrant"]>().mockImplementation(async (caller) => makeGrant(caller.mediaPeer));
+	const makeLocalGrant = (binding: Parameters<TrustedLocalRingBroker["issueTrustedLocalGrant"]>[0], sessionId = `fixture-server-session-${++fixtureSession}`) => ({
+		join: { url: LOCAL_SFU.sfuUrl, token: "fixture-only", peer: binding.mediaPeer, policy: "trusted-local-sfu" as const, sfuRoom: LOCAL_SFU.sfuRoom },
+		receipt: { ...binding, authenticatedDeviceId: PHONE, sessionId, sfuRoom: LOCAL_SFU.sfuRoom, verifiedAt: Date.now(), expiresAt: Date.now() + 5_000 },
+		revoked: proof.signal, leave,
+	});
+	const issueTrustedLocalGrant = vi.fn<TrustedLocalRingBroker["issueTrustedLocalGrant"]>().mockImplementation(async (binding) => makeLocalGrant(binding));
+	const broker = trustedLocalSfu ? { issueTrustedLocalGrant } : { attestDevice, issueGrant };
 	const hangup = vi.fn();
 	const accept = vi.fn(() => ({ hangup }));
-	const adapter = attachMatrixRtcRingAdmission(client, policy, { attestDevice, issueGrant }, { accept });
+	const adapter = attachMatrixRtcRingAdmission(client, policy, broker, { accept });
 	cleanups.push(() => { adapter?.close(); client.matrixRTC.stop(); });
 	vi.setSystemTime(Date.now() + 10);
 
-	function ring(input: { id?: string; sender?: string; age?: number; parent?: string; content?: IContent; type?: EventType } = {}) {
+	function ring(input: { id?: string; sender?: string; age?: number; parent?: string; content?: IContent; type?: EventType; clear?: boolean } = {}) {
 		const ts = Date.now() - (input.age ?? 0);
 		const relation = { event_id: input.parent ?? "$member", rel_type: RelationType.Reference };
-		const event = new MatrixEvent({ type: EventType.RoomMessageEncrypted, room_id: roomId, sender: input.sender ?? operatorMxid,
-			event_id: input.id ?? "$ring", origin_server_ts: ts, content: { "m.relates_to": relation } });
-		ciphertext.set(event, { type: input.type ?? EventType.RTCNotification, content: {
-			"m.mentions": { user_ids: [], room: true }, "m.relates_to": relation, notification_type: "ring", sender_ts: ts, lifetime: 30_000,
-			...input.content,
-		} });
+		const content = { "m.mentions": { user_ids: [], room: true }, "m.relates_to": relation, notification_type: "ring", sender_ts: ts, lifetime: 30_000,
+			...input.content };
+		const clear = input.clear ?? Boolean(trustedLocalSfu);
+		const event = new MatrixEvent({ type: clear ? input.type ?? EventType.RTCNotification : EventType.RoomMessageEncrypted,
+			room_id: roomId, sender: input.sender ?? operatorMxid, event_id: input.id ?? "$ring", origin_server_ts: ts,
+			content: clear ? content : { "m.relates_to": relation } });
+		if (!clear) ciphertext.set(event, { type: input.type ?? EventType.RTCNotification, content });
 		return event;
 	}
 	const completeSync = (token = "T1") => {
@@ -103,7 +113,8 @@ function fixture(options: Partial<RingPolicy> = {}, member?: MatrixEvent | null,
 		client.emit(RoomEvent.Timeline, event, source, false, false, { liveEvent, timeline: source.getLiveTimeline() });
 		completeSync();
 	};
-	return { client, room, policy, sync, syncData, decrypt, shield, attestDevice, issueGrant, makeGrant, proof, leave, accept, hangup, adapter, ring, deliver, completeSync };
+	return { client, room, policy, sync, syncData, decrypt, shield, attestDevice, issueGrant, makeGrant, issueTrustedLocalGrant, makeLocalGrant,
+		broker, proof, leave, accept, hangup, adapter, ring, deliver, completeSync };
 }
 
 async function flush() {
@@ -346,8 +357,8 @@ it("blocks new grants while the old owned membership is still leaving", async ()
 	await vi.waitFor(() => expect(f.accept).toHaveBeenCalledTimes(2));
 });
 
-function installedVoice() {
-	const f = fixture({ enabled: false }); // Only the actual Pi extension lifecycle may attach this client.
+function installedVoice(trustedLocal = false) {
+	const f = fixture({ enabled: false, ...(trustedLocal ? { trustedLocalSfu: LOCAL_SFU, operatorDeviceId: undefined } : {}) }); // Only the actual Pi extension lifecycle may attach this client.
 	const makeMedia = () => {
 		const frames: unknown[] = [];
 		const child = Object.assign(new EventEmitter(), {
@@ -378,7 +389,7 @@ function installedVoice() {
 		on = vi.fn();
 		installMatrixExtension({ on, registerCommand: vi.fn() } as never, {
 			enabled: true, owner: core,
-			getSession: () => ({ client: f.client, policy: POLICY, broker: { attestDevice: f.attestDevice, issueGrant: f.issueGrant },
+			getSession: () => ({ client: f.client, policy: f.policy, broker: f.broker,
 				launch: { executable: "/fixture/python", args: ["child.py"] } }),
 		});
 	};
@@ -512,6 +523,105 @@ it("disallows the passive provisioning bot as an RTC participant", async () => {
 	await flush();
 	expect(f.attestDevice).not.toHaveBeenCalled();
 	expect(f.issueGrant).not.toHaveBeenCalled();
+});
+
+it("never promotes a clear ring on the default policy, in an encrypted room, or without the local broker", async () => {
+	const encrypted = fixture();
+	encrypted.deliver(encrypted.ring({ clear: true }));
+	const local = fixture({ enabled: false, trustedLocalSfu: LOCAL_SFU });
+	expect(attachMatrixRtcRingAdmission(local.client, { ...local.policy, enabled: true },
+		{ attestDevice: local.attestDevice, issueGrant: local.issueGrant }, { accept: local.accept })).toBeUndefined();
+	local.deliver(local.ring());
+	const noDowngrade = fixture({ trustedLocalSfu: LOCAL_SFU });
+	noDowngrade.room.currentState.setStateEvents([state(EventType.RoomEncryption, "", { algorithm: "m.megolm.v1.aes-sha2" })]);
+	noDowngrade.deliver(noDowngrade.ring());
+	await flush();
+	expect(noDowngrade.issueTrustedLocalGrant).not.toHaveBeenCalled();
+	expect(encrypted.attestDevice).not.toHaveBeenCalled();
+	expect(encrypted.accept).not.toHaveBeenCalled();
+	expect(local.accept).not.toHaveBeenCalled();
+});
+
+it.each(["prior-call receipt", "wrong authenticated device", "expired receipt", "unpinned SFU", "wrong peer", "wrong receipt SFU room", "wrong join SFU room"])("denies trusted-local %s and relinquishes the grant", async (scenario) => {
+	const f = fixture({ trustedLocalSfu: LOCAL_SFU, operatorDeviceId: undefined });
+	f.issueTrustedLocalGrant.mockImplementationOnce(async (binding) => {
+		const grant = f.makeLocalGrant(binding);
+		if (scenario === "prior-call receipt") return { ...grant, receipt: { ...grant.receipt, ringEventId: "$prior", membershipEventId: "$prior-member" } };
+		if (scenario === "wrong authenticated device") return { ...grant, receipt: { ...grant.receipt, authenticatedDeviceId: "WEB" } };
+		if (scenario === "expired receipt") return { ...grant, receipt: { ...grant.receipt, expiresAt: Date.now() - 1 } };
+		if (scenario === "wrong receipt SFU room") return { ...grant, receipt: { ...grant.receipt, sfuRoom: "other-room" } };
+		if (scenario === "wrong join SFU room") return { ...grant, join: { ...grant.join, sfuRoom: "other-room" } };
+		return { ...grant, join: scenario === "wrong peer" ? { ...grant.join, peer: "other-peer" } : { ...grant.join, url: "wss://other.example.invalid/" } };
+	});
+	f.deliver(f.ring());
+	await vi.waitFor(() => expect(f.leave).toHaveBeenCalledOnce());
+	expect(f.accept).not.toHaveBeenCalled();
+	expect(f.issueGrant).not.toHaveBeenCalled();
+});
+
+it("denies a recycled issuer session nonce on a new same-device local ring", async () => {
+	const f = fixture({ trustedLocalSfu: LOCAL_SFU });
+	f.deliver(f.ring());
+	await vi.waitFor(() => expect(f.accept).toHaveBeenCalledOnce());
+	f.proof.abort();
+	await vi.waitFor(() => expect(f.leave).toHaveBeenCalledOnce());
+	const previous = await f.issueTrustedLocalGrant.mock.results[0]?.value;
+	if (!previous) throw new Error("fixture grant missing");
+	f.issueTrustedLocalGrant.mockImplementationOnce(async (binding) => ({ ...f.makeLocalGrant(binding, previous.receipt.sessionId), revoked: new AbortController().signal }));
+	f.room._unstable_addStickyEvents([membership("$second-member")]);
+	f.deliver(f.ring({ id: "$second-ring", parent: "$second-member" }));
+	await vi.waitFor(() => expect(f.leave).toHaveBeenCalledTimes(2));
+	expect(f.issueTrustedLocalGrant).toHaveBeenCalledTimes(2);
+	expect(f.accept).toHaveBeenCalledOnce();
+});
+
+it("rejects a recycled issuer nonce after full Pi extension re-registration", async () => {
+	const { f, lifecycle, media, install } = installedVoice(true);
+	await lifecycle("session_start");
+	vi.setSystemTime(Date.now() + 1);
+	f.deliver(f.ring());
+	await vi.waitFor(() => expect(spawn).toHaveBeenCalledOnce());
+	await lifecycle("session_shutdown");
+	await vi.waitFor(() => expect(f.leave).toHaveBeenCalledOnce());
+	media[0]?.child.emit("close");
+	const previous = await f.issueTrustedLocalGrant.mock.results[0]?.value;
+	if (!previous) throw new Error("fixture grant missing");
+	install();
+	await lifecycle("session_start");
+	vi.setSystemTime(Date.now() + 1);
+	f.room._unstable_addStickyEvents([membership("$reinstalled-member")]);
+	f.issueTrustedLocalGrant.mockImplementationOnce(async (binding) => ({ ...f.makeLocalGrant(binding, previous.receipt.sessionId), revoked: new AbortController().signal }));
+	f.deliver(f.ring({ id: "$reinstalled-ring", parent: "$reinstalled-member" }));
+	await vi.waitFor(() => expect(f.leave).toHaveBeenCalledTimes(2));
+	expect(spawn).toHaveBeenCalledOnce();
+});
+
+it.each([true, false])("trust-local lifecycle requires child DTLS-SRTP evidence (verified=%s)", async (verified) => {
+	const { f, lifecycle, media, modelAnswer } = installedVoice(true);
+	await lifecycle("session_start");
+	f.completeSync();
+	expect(f.issueTrustedLocalGrant).not.toHaveBeenCalled(); // Membership alone is not a call.
+	vi.setSystemTime(Date.now() + 1);
+	f.deliver(f.ring());
+	await vi.waitFor(() => expect(spawn).toHaveBeenCalledOnce());
+	const started = media[0];
+	if (!started) throw new Error("fixture media missing");
+	const { child, frames } = started;
+	const [binding] = f.issueTrustedLocalGrant.mock.calls[0] ?? [];
+	expect(binding).not.toHaveProperty("deviceId"); // Verified device is issuer evidence, not copied from the event.
+	expect(spawn).toHaveBeenCalledWith("/fixture/python", ["child.py", "--trusted-local-sfu"], {
+		shell: false, env: {}, stdio: ["pipe", "pipe", "ignore"],
+	});
+	expect(frames).toEqual([{ type: "join", url: LOCAL_SFU.sfuUrl, token: "fixture-only", peer: binding?.mediaPeer, policy: "trusted-local-sfu", sfuRoom: LOCAL_SFU.sfuRoom }]);
+	child.stdout.write(`${JSON.stringify({ type: "ready", encrypted: false, policy: "trusted-local-sfu", dtlsSrtp: verified, sfuRoom: LOCAL_SFU.sfuRoom })}\n{"type":"start","id":1}\n{"type":"turn","id":1,"text":"Hello"}\n`);
+	if (verified) {
+		await vi.waitFor(() => expect(frames.at(-1)).toEqual({ type: "reply", id: 1, text: "Spoken reply" }));
+		f.proof.abort();
+	} else expect(modelAnswer).not.toHaveBeenCalled();
+	await vi.waitFor(() => expect(f.leave).toHaveBeenCalledOnce());
+	expect(f.attestDevice).not.toHaveBeenCalled();
+	expect(child.kill).toHaveBeenCalledOnce();
+	child.emit("close");
 });
 
 it("does not acquire a voice SDK session without explicit opt-in", async () => {

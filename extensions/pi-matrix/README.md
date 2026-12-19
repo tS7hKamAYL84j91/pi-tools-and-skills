@@ -205,6 +205,34 @@ The Apple Silicon iPad-app listing
 is not a native macOS or Element Web build. Neither the Apple binary nor its
 actual call mode has been verified on the deployed homeserver.
 
+### Trusted-local SFU (separate offline policy)
+
+E2EE-required is the default. The trusted launcher may explicitly compose a
+`trustedLocalSfu: {sfuUrl,sfuRoom}` policy with independent WSS and SFU room
+pins for an existing non-E2EE, invite-only lead room. This profile never accepts an encrypted room and never
+kicks in when encrypted admission fails. The SFU and its host can read audio;
+Tailscale, WSS and DTLS-SRTP protect transport, not audio from the SFU.
+
+`issueTrustedLocalGrant` must return independently authenticated issuer evidence
+for the caller account/device, exact room/slot/ring/member events, broker session
+and SFU room/peer. The receipt is short-lived and separate from the join token. Its issuer session
+nonce is single-use across re-registration in one Pi process. The issuer still
+owns replay protection across process restarts.
+The issuer may provision a narrowly scoped seat before the stock caller
+publishes membership, but media waits for an authenticated binding after the
+fresh ring. A clear room event, reusable member ID, `whoami` or JWT alone is not
+that proof. The runtime requires an owned leave and continuous revocation path.
+
+The child is launched with `--trusted-local-sfu` for this policy only. The
+pinned grant goes over stdin with `policy: "trusted-local-sfu"`, expected
+`sfuRoom`, and **no** media keys. The child must check the connected room before
+media and report that room in `ready` with `encrypted:false`,
+`policy:"trusted-local-sfu"` and `dtlsSrtp:true`. This is a trusted child
+transport check, not peer authentication. Keep the SFU
+private (WSS/ICE reachable only in the approved trust boundary, no recording).
+There is no production issuer of the final binding, no downgrade and no live
+configuration in this package.
+
 ## Security model
 
 Matrix messages and attachments are external input. Sender filtering checks

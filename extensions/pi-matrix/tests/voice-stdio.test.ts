@@ -2,12 +2,32 @@ import { EventEmitter } from "node:events";
 import { PassThrough, Writable } from "node:stream";
 import { expect, it, vi } from "vitest";
 import type { VoiceCallInput } from "../../../lib/voice.js";
-import { openVoiceStdio } from "../voice-stdio.js";
+import { matchesTrustedLocalSfu, openVoiceStdio, type TrustedLocalSfuPolicy, type TrustedLocalVoiceJoin } from "../voice-stdio.js";
 import { fixtureJoin } from "./voice-fixture.js";
 
 const launch = { executable: "/fixture/python", args: ["worker.py"], env: { LANG: "C" } };
 const join = fixtureJoin();
 const encryptedReady = { type: "ready", encrypted: true };
+const trustedPolicy: TrustedLocalSfuPolicy = { sfuUrl: "wss://media.example.invalid", sfuRoom: "fixture-room" };
+const localJoin: TrustedLocalVoiceJoin = { url: trustedPolicy.sfuUrl, token: "fixture-only", peer: "fixture-peer", policy: "trusted-local-sfu", sfuRoom: trustedPolicy.sfuRoom };
+const trustedReady = { type: "ready", encrypted: false, policy: "trusted-local-sfu", dtlsSrtp: true, sfuRoom: trustedPolicy.sfuRoom };
+const plainHooks: VoiceCallInput = { start: vi.fn(), final: vi.fn(), disconnected: vi.fn(), released: vi.fn() };
+
+function trustedFixture() {
+	const frames: unknown[] = [];
+	const child = Object.assign(new EventEmitter(), {
+		stdin: new Writable({ write: (bytes, _, done) => { frames.push(JSON.parse(bytes.toString())); done(); } }),
+		stdout: new PassThrough(), kill: vi.fn(),
+	});
+	const begin = vi.fn(() => child);
+	const start = vi.fn<VoiceCallInput["start"]>(() => true);
+	const final = vi.fn<VoiceCallInput["final"]>(() => true);
+	const hooks = { start, final, disconnected: vi.fn(), released: vi.fn() };
+	const adapter = openVoiceStdio(launch, localJoin, hooks, begin, trustedPolicy);
+	if (!adapter) throw new Error("fixture adapter did not start");
+	const feed = (...events: object[]) => child.stdout.write(events.map((event) => `${JSON.stringify(event)}\n`).join(""));
+	return { child, frames, hooks, adapter, begin, feed };
+}
 
 function fixture(overrides: Partial<Pick<VoiceCallInput, "start" | "final">> = {}) {
 	const frames: unknown[] = [];
@@ -125,4 +145,66 @@ it("fires released only when the child actually closes, after logical stop", () 
 	expect(hooks.released).not.toHaveBeenCalled();
 	child.emit("close");
 	expect(hooks.released).toHaveBeenCalledOnce();
+});
+
+it("trusted-local launches --trusted-local-sfu, joins without mediaKeys, and accepts the trusted ready contract", () => {
+	const { frames, hooks, begin, feed } = trustedFixture();
+	expect(begin).toHaveBeenCalledExactlyOnceWith({ ...launch, args: [...launch.args, "--trusted-local-sfu"] });
+	expect(frames).toEqual([{ type: "join", ...localJoin, url: new URL(localJoin.url).href }]);
+	feed(trustedReady, { type: "start", id: 1 }, { type: "turn", id: 1, text: "ok" });
+	expect(hooks.start).toHaveBeenCalledExactlyOnceWith(1);
+	expect(hooks.final.mock.calls).toEqual([[1, "ok"]]);
+});
+
+it("matchesTrustedLocalSfu pins exactly the canonical wss URL", () => {
+	expect(matchesTrustedLocalSfu("wss://media.example.invalid", trustedPolicy)).toBe(true);
+	for (const url of ["ws://media.example.invalid", "https://media.example.invalid", "wss://u:p@media.example.invalid", "wss://media.example.invalid?x=1", "wss://media.example.invalid#frag", "wss://other.example.invalid"]) {
+		expect(matchesTrustedLocalSfu(url, trustedPolicy)).toBe(false);
+	}
+	expect(matchesTrustedLocalSfu("wss://media.example.invalid", { ...trustedPolicy, sfuUrl: "" })).toBe(false);
+});
+
+it("rejects a trusted-local join that does not exactly match the SFU pin", () => {
+	const begin = vi.fn();
+	for (const wrong of [{ url: "wss://other.example.invalid" }, { sfuRoom: "other-room" }]) {
+		expect(openVoiceStdio(launch, { ...localJoin, ...wrong }, plainHooks, begin, trustedPolicy)).toBeUndefined();
+	}
+	expect(begin).not.toHaveBeenCalled();
+});
+
+it("requires the explicit trusted-local policy; a policy-carrying join without it is rejected by default E2EE", () => {
+	const begin = vi.fn();
+	expect(openVoiceStdio(launch, localJoin, plainHooks, begin)).toBeUndefined();
+	expect(begin).not.toHaveBeenCalled();
+});
+
+it.each([
+	[{ type: "ready", encrypted: false, policy: "trusted-local-sfu" }],
+	[{ ...trustedReady, dtlsSrtp: false }],
+	[{ ...trustedReady, encrypted: true }],
+	[{ ...trustedReady, sfuRoom: "other-room" }],
+	[trustedReady, trustedReady],
+])("disconnects on invalid trusted-ready %j", (...events) => {
+	const { child, hooks, feed } = trustedFixture();
+	feed(...events);
+	expect(hooks.disconnected).toHaveBeenCalledOnce();
+	expect(child.kill).toHaveBeenCalledOnce();
+});
+
+it("rejects a trusted-local grant carrying mediaKeys or conflicting policy flags", () => {
+	const mixedGrant = { ...localJoin, mediaKeys: { local: { index: 0, key: Buffer.alloc(16, 1).toString("base64") }, remote: { index: 4, key: Buffer.alloc(16, 2).toString("base64") } } } as unknown as TrustedLocalVoiceJoin;
+	const begin = vi.fn();
+	expect(openVoiceStdio(launch, mixedGrant, plainHooks, begin, trustedPolicy)).toBeUndefined();
+	expect(begin).not.toHaveBeenCalled();
+	const begin2 = vi.fn();
+	const conflicting = { ...launch, args: [...launch.args, "--require-e2ee"] };
+	expect(openVoiceStdio(conflicting, localJoin, plainHooks, begin2, trustedPolicy)).toBeUndefined();
+	expect(begin2).not.toHaveBeenCalled();
+});
+
+it("rejects a local flag in default E2EE mode", () => {
+	const begin = vi.fn();
+	const localFlag = { ...launch, args: [...launch.args, "--trusted-local-sfu"] };
+	expect(openVoiceStdio(localFlag, join, plainHooks, begin)).toBeUndefined();
+	expect(begin).not.toHaveBeenCalled();
 });

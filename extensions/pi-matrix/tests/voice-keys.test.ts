@@ -21,7 +21,7 @@ function setup(target = member, age = 0) {
 	const abort = new AbortController();
 	watchVerifiedRtcRemoteKey(client, room, target, at - age, abort.signal, captured);
 	const emit = (payload: ReceivedToDeviceMessage) => client.emit(ClientEvent.ReceivedToDeviceMessage, payload);
-	return { captured, event, emit, abort, key };
+	return { client, captured, event, emit, abort, key };
 }
 
 it("delivers only one fresh SDK-authenticated key for this verified device and exact room/member", () => {
@@ -80,6 +80,23 @@ it("refuses a timestamp-less embedded key outside its call window or with a reus
 		expect(current.captured).not.toHaveBeenCalled();
 		current.abort.abort();
 	}
+});
+
+it("rejects a replayed prior-call key on the same verified account/device", () => {
+	const previous = { ...member, memberId: "previous-unique-call" };
+	const first = setup(previous);
+	const oldEnvelope = appleEmbedded(first.event, first.key, false, previous);
+	first.emit(oldEnvelope);
+	expect(first.captured).toHaveBeenCalledOnce();
+	first.abort.abort();
+	const next = vi.fn();
+	const abort = new AbortController();
+	watchVerifiedRtcRemoteKey(first.client, room, member, Date.now(), abort.signal, next);
+	first.emit(oldEnvelope);
+	expect(next).not.toHaveBeenCalled();
+	first.emit(appleEmbedded(first.event, first.key, false));
+	expect(next).toHaveBeenCalledExactlyOnceWith(first.key);
+	abort.abort();
 });
 
 it("drops a verified late key when the owning call is cancelled", () => {
