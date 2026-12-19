@@ -26,7 +26,6 @@ interface GravitasVoicePilotOptions {
 	readonly botMxid: string;
 	readonly voiceDeviceId: string;
 	readonly operatorMxid: string;
-	readonly handsetDeviceId: string;
 	readonly roomId: string;
 	readonly sfuUrl: string;
 	readonly sfuRoom: string;
@@ -47,12 +46,12 @@ function absolute(value: string): boolean {
  */
 export function registerGravitasVoicePilot(pi: Pick<ExtensionAPI, "on">, options: GravitasVoicePilotOptions) {
 	if (options.enabled !== true || options.role !== "gravitas" || isMatrixSuppressed() || typeof options.readAuthorization !== "function") return;
-	const { workspace, homeserver, botMxid, voiceDeviceId, operatorMxid, handsetDeviceId, roomId, sfuUrl, sfuRoom, leaseSocket, child } = options;
+	const { workspace, homeserver, botMxid, voiceDeviceId, operatorMxid, roomId, sfuUrl, sfuRoom, leaseSocket, child } = options;
 	const modelPin = GRAVITAS_PILOT_MODEL;
 	const pin = Object.freeze({ sfuUrl, sfuRoom, peerIdentity: "msc4195" as const });
 	if (!child || ![workspace, leaseSocket, child.python, child.participant, child.asr, child.voice].every(absolute) ||
 		!matchesTrustedLocalSfu(sfuUrl, pin) || !/^![^\s]+$/.test(roomId) || ![botMxid, operatorMxid].every((id) => /^@[^:\s]+:[^\s]+$/.test(id)) ||
-		botMxid === operatorMxid || !voiceDeviceId?.trim() || !handsetDeviceId?.trim()) return;
+		botMxid === operatorMxid || !voiceDeviceId?.trim()) return;
 	try {
 		const origin = new URL(homeserver);
 		if (origin.protocol !== "https:" || origin.username || origin.password || origin.search || origin.hash) return;
@@ -87,7 +86,7 @@ export function registerGravitasVoicePilot(pi: Pick<ExtensionAPI, "on">, options
 				prepared = await prepareOwnedLocalMatrixVoice({
 					enabled: true, signal, owner, launch,
 					device: { homeserver, deviceId: voiceDeviceId, accessToken },
-					policy: { roomId, operatorMxid, operatorDeviceId: handsetDeviceId, botMxid, trustedSenders: [operatorMxid], trustedLocalSfu: pin },
+					policy: { roomId, operatorMxid, botMxid, trustedSenders: [operatorMxid], trustedLocalSfu: pin },
 					broker: { async issueTrustedLocalGrant(binding, signal) {
 						if (used || !authorizedContext || !eligible(authorizedContext)) return;
 						const grant = await local.issueTrustedLocalGrant(binding, signal);

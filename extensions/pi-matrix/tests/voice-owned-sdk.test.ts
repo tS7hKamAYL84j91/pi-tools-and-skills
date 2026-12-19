@@ -132,7 +132,6 @@ it("cannot start without opt-in, a broker and secure pins", async () => {
 	for (const unusable of [
 		{ ...options, enabled: false },
 		{ ...options, broker: undefined },
-		{ ...options, policy: { ...options.policy, operatorDeviceId: undefined } },
 		{ ...options, device: { ...options.device, homeserver: "http://matrix.example.invalid" } },
 	]) await expect(prepareOwnedLocalMatrixVoice(unusable as typeof options, create)).resolves.toBeUndefined();
 	expect(create).not.toHaveBeenCalled();

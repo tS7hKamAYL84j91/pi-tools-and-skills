@@ -39,7 +39,7 @@ export async function prepareOwnedLocalMatrixVoice(
 		trustedLocalSfu: Object.freeze({ ...options.policy.trustedLocalSfu }) });
 	const pin = policy.trustedLocalSfu;
 	if (!matchesTrustedLocalSfu(pin.sfuUrl, pin) || !policy.roomId || policy.roomId === policy.sharedRoomId ||
-		!policy.trustedSenders.includes(policy.operatorMxid) || policy.operatorMxid === policy.botMxid || !policy.operatorDeviceId?.trim() ||
+		!policy.trustedSenders.includes(policy.operatorMxid) || policy.operatorMxid === policy.botMxid ||
 		!deviceId || typeof accessToken !== "string" || !accessToken.trim()) return;
 	const launch = Object.freeze({ executable: options.launch.executable, args: Object.freeze([...options.launch.args]),
 		...(options.launch.env ? { env: Object.freeze({ ...options.launch.env }) } : {}) });

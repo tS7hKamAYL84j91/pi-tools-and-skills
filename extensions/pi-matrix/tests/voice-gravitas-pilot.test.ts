@@ -14,7 +14,7 @@ type LaunchOptions = Parameters<typeof registerGravitasVoicePilot>[1];
 const options: LaunchOptions = {
 	enabled: true, role: "gravitas", workspace: "/fixture/gravitas",
 	homeserver: "https://matrix.example.invalid/", botMxid: "@voice:example.invalid", voiceDeviceId: "VOICE",
-	operatorMxid: "@jim:example.invalid", handsetDeviceId: "PHONE", roomId: "!private:example.invalid",
+	operatorMxid: "@jim:example.invalid", roomId: "!private:example.invalid",
 	sfuUrl: "wss://sfu.example.invalid/", sfuRoom: "fixture-room", leaseSocket: "/tmp/owner-only/lease.sock",
 	child: { python: "/fixture/venv/bin/python", participant: "/fixture/participant.py", asr: "/fixture/asr", voice: "/fixture/voice.onnx" },
 	readAuthorization: vi.fn(),
@@ -71,6 +71,7 @@ it("pins one call-only lease, fixed non-secret child argv, and stops voice befor
 	if (!prepared) throw new Error("fixture startup missing");
 	expect(prepared.policy.trustedLocalSfu).toMatchObject({ peerIdentity: "msc4195" });
 	expect(prepared.policy.trustedSenders).toEqual([options.operatorMxid]);
+	expect(prepared.policy).not.toHaveProperty("operatorDeviceId");
 	expect(prepared.launch).toEqual({ executable: options.child.python,
 		args: ["-B", options.child.participant, "--asr", options.child.asr, "--voice", options.child.voice, "--url", options.sfuUrl],
 		env: { OPENBLAS_NUM_THREADS: "1", OMP_NUM_THREADS: "1" } });

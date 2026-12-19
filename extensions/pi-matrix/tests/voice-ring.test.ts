@@ -396,7 +396,7 @@ async function installedVoice(trustedLocal = false) {
 		vi.spyOn(f.client, "startClient").mockResolvedValue(undefined);
 		const owned = await prepareOwnedLocalMatrixVoice({ enabled: true, owner: core,
 			device: { homeserver: "https://matrix.example.invalid", deviceId: "VOICE", accessToken: "fixture-only" },
-			policy: { ...f.policy, operatorDeviceId: PHONE, trustedLocalSfu: LOCAL_SFU }, broker: { issueTrustedLocalGrant: f.issueTrustedLocalGrant }, launch,
+			policy: { ...f.policy, trustedLocalSfu: LOCAL_SFU }, broker: { issueTrustedLocalGrant: f.issueTrustedLocalGrant }, launch,
 		}, () => f.client);
 		if (!owned) throw new Error("fixture call SDK did not start");
 		bootstrap = owned.bootstrap;
@@ -553,6 +553,17 @@ it("never promotes a clear ring on the default policy, in an encrypted room, or 
 	expect(encrypted.attestDevice).not.toHaveBeenCalled();
 	expect(encrypted.accept).not.toHaveBeenCalled();
 	expect(local.accept).not.toHaveBeenCalled();
+});
+
+it.each(["PHONE", "WEB"])("admits Jim’s independently authenticated current device %s without a static pin", async (device) => {
+	const f = fixture({ trustedLocalSfu: LOCAL_SFU, operatorDeviceId: undefined }, membership("$member", device));
+	f.issueTrustedLocalGrant.mockImplementationOnce(async (binding) => {
+		const grant = f.makeLocalGrant(binding);
+		return { ...grant, receipt: { ...grant.receipt, authenticatedDeviceId: device } };
+	});
+	f.deliver(f.ring());
+	await vi.waitFor(() => expect(f.accept).toHaveBeenCalledOnce());
+	expect(f.issueTrustedLocalGrant.mock.calls[0]?.[0]).not.toHaveProperty("deviceId");
 });
 
 it.each(["prior-call receipt", "wrong authenticated device", "expired receipt", "unpinned SFU", "wrong peer", "wrong receipt SFU room", "wrong join SFU room"])("denies trusted-local %s and relinquishes the grant", async (scenario) => {

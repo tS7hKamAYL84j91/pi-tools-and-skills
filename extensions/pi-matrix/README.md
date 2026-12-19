@@ -245,8 +245,8 @@ configuration in this package.
 For a future approved launch, keep the existing text SDK untouched: it is
 constructed without a device ID and is not a verified call-device client.
 Use [`prepareOwnedLocalMatrixVoice`](voice-owned-sdk.ts) with a separately
-provisioned call device, trusted launcher-supplied authorization, independently
-pinned caller handset, one durable Pi voice owner and the real scoped issuer/attestor. The helper verifies exact
+provisioned call device, trusted launcher-supplied authorization, one durable
+Pi voice owner and the real scoped issuer/attestor. The helper verifies exact
 `whoami` account and device before starting a separate SDK sync with its own
 memory store; it never joins or modifies the room. Compose `installMatrixExtension`
 with the returned bootstrap instead of loading the text extension twice. A
@@ -277,8 +277,11 @@ discovery/leave and private ICE readiness; no dummy broker is supplied.
 The [named pilot launcher](voice-gravitas-pilot.ts) does not register text or
 read credentials/settings. It is disabled unless the trusted call-only host
 explicitly composes it for `gravitas`, with the exact approved workspace,
-private room, bot/call-device identity, Jim MXID and independently pinned
-handset. Do not load a second text extension or reload the active text Pi.
+private room, bot/call-device identity, and Jim’s authenticated MXID. There is
+no permanent handset pin: the broker must independently verify the current
+emitting device for the fresh committed ring, active member and issuer seat.
+Pi checks that device against the current call, never a room-event claim
+alone. Do not load a second text extension or reload the active text Pi.
 
 The owner supplies the exact private Unix broker socket, independently
 assigned SFU room and pinned WSS URL, fixed local child paths, and a dedicated
@@ -294,7 +297,7 @@ request URL drift or redirects. No tools, audio, virtual model, profile switch
 or fallback. Separate owner custody supplies provider auth; the host must still
 enforce endpoint/egress policy. No text model or Clover setting is changed.
 
-Launch only after the joint room, handset, private ACL, runtime QC and rollback
+Launch only after the joint room, current-caller proof, private ACL, runtime QC and rollback
 checks. For rollback, disarm voice, revoke its exact broker lease/room and wait
 for child and broker teardown. Only then call `closeAfterBrokerDrain()` on the
 owned SDK. Omit the pilot on the next approved voice-only start; leave text and

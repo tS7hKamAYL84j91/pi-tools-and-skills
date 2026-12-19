@@ -195,7 +195,8 @@ export function attachMatrixRtcRingAdmission(
 
 	function stillAdmitted(caller: AdmittedCaller, memberships?: CallMembership[]): boolean {
 		const current = memberForCall(memberships);
-		return privateRoom() && current?.member.eventId === caller.membershipEventId && current.mediaPeer === caller.mediaPeer;
+		return privateRoom() && current?.member.eventId === caller.membershipEventId &&
+			current.member.deviceId === caller.deviceId && current.mediaPeer === caller.mediaPeer;
 	}
 
 	function recheck(): void {
