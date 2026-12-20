@@ -1,0 +1,43 @@
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { bindPiVoice } from "./build/extensions/pi-voice/lib/session.js";
+import { loadMatrixVoice } from "./build/extensions/pi-matrix/index.js";
+
+// Copy to the owner-only deployment directory beside the reviewed build. Keep disabled until joint approval.
+export default async function (pi: ExtensionAPI) {
+	const { registerGravitasVoicePilot } = await loadMatrixVoice();
+	pi.on("input", () => ({ action: "handled" })); // This Pi does not accept text prompts.
+	const pilot = registerGravitasVoicePilot(pi, {
+		enabled: false,
+		bindVoice: bindPiVoice,
+		role: "gravitas",
+		workspace: "/approved/workspace",
+		homeserver: "https://matrix.example.invalid/",
+		botMxid: "@lead:example.invalid",
+		voiceDeviceId: "DEDICATED_VOICE_DEVICE",
+		operatorMxid: "@jim:example.invalid",
+		roomId: "!private:example.invalid",
+		sfuUrl: "wss://voice.example.invalid/",
+		leaseSocket: "/owner/private/voice.sock",
+		child: {
+			python: "/owner/voice/bin/python",
+			participant: "/owner/voice/participant.py",
+			asr: "/owner/voice/asr",
+			voice: "/owner/voice/voice.onnx",
+		},
+		// Replace with the trusted in-process custody callback. Never embed the authorization value.
+		readAuthorization: async () => undefined,
+	});
+	if (pilot) {
+		pi.registerCommand("gravitas-voice-disarm", { description: "Stop accepting voice calls in this Pi", handler: async () => pilot.disarm() });
+		pi.registerCommand("gravitas-voice-status", {
+			description: "Show only voice readiness and teardown booleans",
+			handler: async (_args, ctx) => { ctx.ui.notify(JSON.stringify(pilot.status())); },
+		});
+		pi.registerCommand("gravitas-voice-close-drained", {
+			description: "Close the voice SDK only after Q and the owner confirm teardown",
+			handler: async (_args, ctx) => {
+				if (!await pilot.closeAfterBrokerDrain()) ctx.ui.notify("Voice teardown is unconfirmed; keep admission closed", "warning");
+			},
+		});
+	}
+}

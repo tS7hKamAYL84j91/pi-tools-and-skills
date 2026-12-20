@@ -15,6 +15,7 @@ flowchart TD
     subgraph pi["Pi session · enabled extensions"]
         hub["Agent Hub · peer registry and Maildir"]
         channels["Matrix / AgentMail · human channels"]
+        voice["Voice · local speech, isolated dialogue or reviewed desktop handoff"]
         automation["Automations · schedules and approvals"]
         subagents["Subagents · worker admission and sessions"]
         goal["Goal · session state and completion gate"]
@@ -27,6 +28,8 @@ flowchart TD
 
     human --> sidebar
     sidebar -->|starts and manages panes| standing
+    human <-->|desktop audio| voice
+    channels <-->|optional authenticated Matrix audio| voice
     human <-->|configured messaging| channels
     channels <-->|shared messaging tools| hub
     client -->|authenticated MCP| fleet
@@ -52,6 +55,7 @@ another runtime service. The table below is the full ownership map.
 | [Goal](../extensions/pi-goal/README.md) | Session-bound `goal.json`, driver token/generation/revision | `GOAL.md` is a projection; source files and native sessions remain intact |
 | [Automations](../extensions/pi-automations/README.md) | Schedule files, slot admission, approval and workspace context | Runs inside Pi; no independent background scheduler |
 | [Kanban](../extensions/pi-kanban/README.md) | Append-only typed `board.events.jsonl` | Task Markdown is derived; live views and JSON export are read-only |
+| [Spark voice app](voice-conversation.md) | [Standalone desktop entry](../voice-app/index.ts) owns audio and the shared turn manager; [pi-voice](../extensions/pi-voice/README.md) is an optional reviewed reasoning bridge. | Offline demo runs without Pi or Matrix. Normal Pi submission requires per-turn review. Existing Pi-hosted lab remains tool-free. Matrix owns its own admission and transport; text and attachments bypass Voice. |
 | [Boost](../extensions/pi-boost/README.md) | In-session lease and model restoration | Restore on settlement rather than interrupting work; failed restoration blocks further dispatch |
 | [Matrix](../extensions/pi-matrix/README.md) | Human-facing transport and attachment cache | Trusted-sender filtering and bounded media handling; input remains untrusted |
 | [AgentMail](../extensions/pi-agentmail/README.md) | Email ingress, mark-as-read and opt-in outbound for a provisioned root | Reuses Hub notification, `message_read` and `message_send`; pinned outbound correspondent; separately opted-in, authenticated operator instructions; on-demand, bounded downloads to private temporary files; no approvals or automatic relay |

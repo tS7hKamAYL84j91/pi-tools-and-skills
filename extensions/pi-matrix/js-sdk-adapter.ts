@@ -126,6 +126,8 @@ export async function silenceSdkGlobalLogger(
 				if (methodName === "error") return (...args: unknown[]) => routeSdkLog(onLog, args, "error");
 				return () => {};
 			};
+			// SDK getChild() copies the named parent's factory over loglevel's default.
+			Object.assign(logger, { methodFactory: loglevel.default.methodFactory });
 		}
 	} catch {
 		/* Deep import shape may change; the per-client logger still applies. */

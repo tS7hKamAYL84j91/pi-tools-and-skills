@@ -8,6 +8,9 @@
  * must not accumulate unrelated room memberships.
  */
 
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import type {
@@ -206,6 +209,40 @@ describe("MatrixBridgeClient room scoping", () => {
 		expect(inbound).toHaveLength(1);
 	});
 
+	it.each([
+		["image", "photo.jpg", "image/jpeg", Buffer.from([0xff, 0xd8, 0xff, 0xd9])],
+		["audio", "note.ogg", "audio/ogg", Buffer.from("OggS")],
+		["video", "clip.mp4", "video/mp4", Buffer.from([0, 0, 0, 8, 102, 116, 121, 112])],
+		["file", "doc.pdf", "application/pdf", Buffer.from("%PDF-1.7")],
+	] as const)("keeps %s on the ordinary trusted attachment path without live voice", async (kind, filename, mimeType, bytes) => {
+		const cache = mkdtempSync(join(tmpdir(), "matrix-media-"));
+		const adapter = makeAdapter();
+		const client = new MatrixBridgeClient(makeConfig({ roomId: GM_ROOM, attachmentCachePath: cache, allowedMimePrefixes: [mimeType] }), adapter);
+		const transport = new MatrixTransport(client);
+		const download = vi.fn(async () => new Response(bytes, { headers: { "content-type": mimeType } }));
+		vi.stubGlobal("fetch", download);
+		try {
+			await client.start(message => transport.pushInbound(message));
+			const content = { msgtype: `m.${kind}`, body: filename, url: "mxc://matrix.example.net/media",
+				info: { mimetype: mimeType, size: bytes.length }, ...(kind === "audio" ? { "org.matrix.msc3245.voice": {} } : {}) };
+			await adapter.emitMessage({ roomId: OTHER_ROOM, eventId: "$elsewhere", content });
+			await adapter.emitMessage({ roomId: GM_ROOM, sender: `@other:${HOME}`, eventId: "$outside", content });
+			expect(download).not.toHaveBeenCalled();
+			await adapter.emitMessage({ roomId: GM_ROOM, eventId: "$media", content });
+			const messages = transport.receive("gm");
+			expect(messages).toMatchObject([{ id: "$media", from: "matrix:jim", attachments: [{
+				kind, filename, mimeType, sizeBytes: bytes.length, senderMxid: JIM, eventId: "$media", roomId: GM_ROOM, mxcUrl: content.url,
+			}] }]);
+			expect(readFileSync(messages[0]?.attachments?.[0]?.localPath ?? "")).toEqual(bytes);
+			expect(download).toHaveBeenCalledOnce();
+			expect(adapter.sent).toHaveLength(0);
+		} finally {
+			vi.unstubAllGlobals();
+			await client.stop();
+			rmSync(cache, { recursive: true, force: true });
+		}
+	});
+
 	it("keeps replies in the bound room through MatrixTransport.send", async () => {
 		const adapter = makeAdapter();
 		const config = makeConfig({ roomId: GM_ROOM });
@@ -239,6 +276,3 @@ describe("MatrixBridgeClient room scoping", () => {
 		expect(result.error).toContain("not configured");
 	});
 });
-
-// Keep vi referenced for adapters extended in future cases without lint noise.
-void vi;

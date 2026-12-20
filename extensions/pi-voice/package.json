@@ -1,0 +1,11 @@
+{
+  "name": "@solo-visual/pi-voice",
+  "version": "2.0.0",
+  "description": "Opt-in local speech and transport-independent Pi voice sessions",
+  "license": "MIT",
+  "private": true,
+  "keywords": ["pi-package"],
+  "pi": { "extensions": ["./index.ts"] },
+  "peerDependencies": { "@earendil-works/pi-coding-agent": "*" },
+  "engines": { "node": ">=22.19" }
+}

@@ -36,6 +36,13 @@ their tests create a second caller:
 
 - `event-log.ts` — Kanban's transaction consumer (`board-transactions.ts`) delegates generic lock-held
   append behavior to this persistence primitive; the typed codec contract is used by `board-events.ts`.
+- `voice-app.ts` — neutral Spark application lifecycle for the standalone launcher and explicitly composed reviewed Pi plug-in.
+- `voice-local.ts` — bounded subprocess I/O and local Whisper-compatible recognition and Piper synthesis, shared by the Spark app and Pi speech adapters.
+- `voice-desktop.ts` — private FIFO desktop PCM endpoint, flow control and acknowledged interruption shared by the Spark app and legacy Pi binding.
+- `voice-activity.ts` — local PCM frame sizes, echo suppression and pause-aware speech detection for continuous input.
+- `voice.ts` — one turn manager for admitted bearers: lease, ordering, interruption,
+  delivery and speech/reasoning ports. `pi-voice` binds Pi lifecycle and reasoning;
+  Matrix retains device proof and credentials.
 - `automations-schedule-target.ts` — one production consumer (the shared approval-inbox
   reader) needs the schedule `TARGET_AGENT` lookup; it stays beside the approval-inbox
   contract rather than being copied into Agent Hub.

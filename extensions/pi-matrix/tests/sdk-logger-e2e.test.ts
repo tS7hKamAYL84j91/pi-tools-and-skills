@@ -1,10 +1,26 @@
 /** Throwaway end-to-end check against the real matrix-js-sdk (no mocks). */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import loglevel from "loglevel";
 import { silenceSdkGlobalLogger } from "../js-sdk-adapter.js";
 
 describe("real sdk logging e2e", () => {
+	it("keeps real SDK child timing out of the Pi status bar", async () => {
+		const { logger } = await import("matrix-js-sdk/lib/logger.js");
+		const debug = vi.spyOn(console, "debug").mockImplementation(() => {});
+		try {
+			const onLog = vi.fn();
+			await silenceSdkGlobalLogger(onLog);
+			const rtc = logger.getChild("[MatrixRTCSession !test:example.org m.call#ROOM]");
+			rtc.debug("[Perf]: emit MatrixRTCSessionEvent.MembershipsChanged took 0ms");
+			expect(debug).not.toHaveBeenCalled();
+			rtc.warn("Connection lost");
+			expect(onLog).toHaveBeenCalledWith("Connection lost", "warning");
+		} finally {
+			debug.mockRestore();
+		}
+	});
+
 	it("silences MatrixRTC child-logger debug and push-rule warns", async () => {
 		const onLog: Array<[string, string]> = [];
 		await silenceSdkGlobalLogger((message, level) => {

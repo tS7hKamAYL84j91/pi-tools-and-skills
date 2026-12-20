@@ -24,6 +24,7 @@ USER_INSTALLABLE_PACKAGES = {
     "pi-goal",
     "pi-matrix",
     "pi-ollama-models",
+    "pi-voice",
 }
 
 # Former local extensions whose registrations may still be in settings.json.

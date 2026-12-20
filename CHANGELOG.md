@@ -10,6 +10,10 @@ structure and [Semantic Versioning](https://semver.org/spec/v2.0.0.html) apply.
 
 ### Added
 
+- Opt-in `pi-voice` desktop speech, reviewed `/voice thread` input to the current Pi conversation, and an optional isolated Matrix audio bearer. Trusted launchers can select STT and TTS independently, defaulting to local engines. Matrix text and attachments remain independent.
+- Optional owner-installed `/speak-next` for one settled interactive reply over a pinned RDP output. No microphone or dictation changes.
+- User-initiated desktop SSH stdio audio, `/voice finish`, optional local Vosk compatibility and a separate tool-free duplex lab with pause, resume, flush and timing checks.
+
 - Project Web: literal Markdown body search, bounded note and block embeds in activation, and separate opt-ins for startup recall, reviewed capture and revision-checked management of notes attributed to the same qualified Agent Hub name. Existing write opt-ins remain create-only.
 
 ### Fixed

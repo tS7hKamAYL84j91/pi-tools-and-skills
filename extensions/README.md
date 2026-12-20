@@ -12,6 +12,7 @@ AgentMail, Automations, File Watch, and Kanban are project-scoped in the setup h
 | Run a goal and verify completion with a local hook | [Goal](pi-goal/README.md) |
 | Schedule work or manage workspace context | [Automations](pi-automations/README.md) |
 | Give a human an overview of active tasks | [Kanban](pi-kanban/README.md) |
+| Speak to Pi locally or through an authenticated audio bearer | [Voice](pi-voice/README.md) |
 | Receive or send messages through a configured Matrix channel | [Matrix](pi-matrix/README.md) |
 | Receive email, opt in to operator instructions and attachment downloads, or enable replies through Agent Hub | [AgentMail](pi-agentmail/README.md) |
 | Get notified when explicitly watched files change | [File Watch](pi-file-watch/README.md) |

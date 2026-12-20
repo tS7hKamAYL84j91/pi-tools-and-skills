@@ -1,0 +1,117 @@
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { MatrixClient } from "matrix-js-sdk";
+import type { VoiceOwner } from "../lib/voice.ts";
+import type { RingPolicy, RingStage, TrustedLocalRingBroker } from "../extensions/pi-matrix/voice-ring.ts";
+import { attachMatrixPipeline } from "../extensions/pi-matrix/voice-pipeline.ts";
+import { openPipecatChild } from "../extensions/pi-matrix/voice-pipeline-child.ts";
+import { matrixParticipant } from "../extensions/pi-matrix/voice-participant.ts";
+import { reviewedTurnPort } from "../extensions/pi-voice/turn-port.ts";
+
+/** Explicit, owner-supplied second pin; never a property of an inbound grant or frame. */
+export interface AuthenticatedSpeechPin {
+	readonly policy: "matrix-jim-v1";
+	readonly operatorMxid: string;
+	readonly roomId: string;
+	readonly sessionId: string;
+}
+
+/** Owner composition only. Creating the stage neither subscribes to rings nor acquires a grant. */
+export function stageMatrixVoice(pi: ExtensionAPI, options: {
+	sessionId: string;
+	owner: Pick<VoiceOwner, "open" | "isIdle">;
+	pipeline: { python: string; script: string; bundle: string };
+	participant: { python: string; script: string };
+	pinModel?: boolean;
+}) {
+	const { sessionId, owner } = options;
+	const pinModel = options.pinModel !== false;
+	const pipeline = Object.freeze({ ...options.pipeline });
+	const connect = matrixParticipant(options.participant.python, options.participant.script);
+	const open = reviewedTurnPort(pi, { pinModel });
+	let ring: ReturnType<typeof attachMatrixPipeline>;
+	let stopped = false;
+	let unsettled = false;
+	let lastRingStage: RingStage = "none";
+	const noteStage = (value: RingStage) => {
+		// Preserve target_absent / receipt_filtered when the ring observes the resulting undefined grant.
+		if (value === "lease_denied" && (lastRingStage === "target_absent" || lastRingStage === "receipt_filtered")) return;
+		lastRingStage = value;
+	};
+	let eligible = () => false;
+	let idle = () => false;
+	function disarm() {
+		stopped = true;
+		ring?.close();
+		ring = undefined;
+	}
+	pi.on("session_shutdown", disarm);
+	pi.on("session_before_tree", disarm);
+	if (pinModel) pi.on("model_select", disarm);
+	return {
+		status() {
+			return { armed: !!ring, ready: !unsettled && !!ring?.isReady() && idle() && owner.isIdle(),
+				disarmed: stopped, leasePending: unsettled, mediaIdle: owner.isIdle(),
+				safeToClose: stopped && owner.isIdle() && !unsettled, lastRingStage };
+		},
+		noteStage,
+		disarm,
+		// Only the trusted composition root may supply a synced private SDK client and live authority.
+		arm(ctx: ExtensionContext, client: MatrixClient, policy: RingPolicy, broker: TrustedLocalRingBroker,
+			admission: { current(): boolean; signal: AbortSignal }, authenticatedSpeech?: AuthenticatedSpeechPin) {
+			if (ring || stopped || !sessionId || !owner.isIdle() || !ctx.model || ctx.model.api === "pi-virtual") return false;
+			const pin = authenticatedSpeech && Object.freeze({ ...authenticatedSpeech });
+			if (pin && (pin.policy !== "matrix-jim-v1" || pin.operatorMxid !== policy.operatorMxid ||
+				pin.roomId !== policy.roomId || pin.sessionId !== sessionId)) return false;
+			const { provider, id, baseUrl, api } = ctx.model;
+			const workspace = ctx.cwd;
+			eligible = () => !stopped && !admission.signal.aborted && admission.current() === true && ctx.cwd === workspace && ctx.isProjectTrusted() &&
+				ctx.mode === "tui" && ctx.hasUI && !process.env.PI_PANOPTICON_PARENT_ID && ctx.sessionManager.getSessionId() === sessionId &&
+				!!ctx.model && ctx.model.api !== "pi-virtual" &&
+				(!pinModel || (ctx.model.provider === provider && ctx.model.id === id && ctx.model.api === api && ctx.model.baseUrl === baseUrl));
+			idle = () => eligible() && ctx.isIdle() && !ctx.hasPendingMessages();
+			if (!idle()) return false;
+			// The ring serializes acquisition. Keep its origin pinned until the turn port takes over.
+			let leaf: string | null | undefined;
+			const sameOrigin = () => idle() && leaf !== undefined && ctx.sessionManager.getLeafId() === leaf;
+			ring = attachMatrixPipeline(client, policy, {
+				async issueTrustedLocalGrant(binding, signal) {
+					if (!idle() || !owner.isIdle() || unsettled || signal.aborted) return;
+					leaf = ctx.sessionManager.getLeafId();
+					unsettled = true;
+					const grant = await broker.issueTrustedLocalGrant(binding, signal);
+					if (!grant) { unsettled = false; return; }
+					const leave = async (confirmed?: boolean) => {
+						await grant.leave(confirmed);
+						if (confirmed === true) unsettled = false;
+					};
+					const canJoin = () => !signal.aborted && !grant.revoked.aborted && sameOrigin() && owner.isIdle();
+					let usable = false;
+					try { usable = canJoin(); }
+					catch { /* A failed eligibility check must still release the acquired grant. */ }
+					if (!usable) {
+						await leave(true); // No lead membership yet. A failed release leaves ownership unresolved.
+						return;
+					}
+					return { ...grant, canJoin, leave };
+				},
+			}, {
+				owner: { open: launch => sameOrigin() && owner.isIdle() ? owner.open(launch) : undefined },
+				connect,
+				onStage: noteStage,
+				open(route, output) {
+					if (!sameOrigin()) throw new Error("Voice origin changed during connection");
+					const authenticated = () => eligible() && route.authenticated();
+					const authority = pin ? { current: () => authenticated() && !!route.caller.deviceId &&
+						route.caller.operatorMxid === pin.operatorMxid && route.caller.roomId === pin.roomId &&
+						ctx.sessionManager.getSessionId() === pin.sessionId } : undefined;
+					const port = open(ctx, { sessionId, routeId: route.id, signal: route.signal, authenticated }, authority);
+					try { return openPipecatChild(pipeline, route, output, port); }
+					catch (error) { port.close(); throw error; }
+				},
+			});
+			if (!ring) return false;
+			admission.signal.addEventListener("abort", disarm, { once: true });
+			return true;
+		},
+	};
+}

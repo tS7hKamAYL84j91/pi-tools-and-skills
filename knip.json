@@ -6,13 +6,15 @@
 		"lib/**/*.ts",
 		"scripts/*.mjs",
 		"agent-hub-pane/*.mjs",
-		"fleet-mcp/index.ts"
+		"fleet-mcp/index.ts",
+		"voice-app/index.ts"
 	],
 	"project": [
 		"extensions/**/*.ts",
 		"lib/**/*.ts",
 		"tests/**/*.ts",
-		"fleet-mcp/**/*.ts"
+		"fleet-mcp/**/*.ts",
+		"voice-app/**/*.ts"
 	],
 	"tags": [
 		"-lintignore"

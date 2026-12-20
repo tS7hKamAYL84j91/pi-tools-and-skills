@@ -13,6 +13,8 @@ const CORE_LIB_FILES = new Set([
 	"task-brief.ts",
 	"tool-result.ts",
 	"tui-confirmation.ts",
+	"voice.ts",
+	"voice-activity.ts",
 ]);
 
 /** Generic infrastructure kept central for the reasons in lib/README.md. */
@@ -24,7 +26,7 @@ const SINGLE_CONSUMER_PRIMITIVES = new Set([
 ]);
 
 const NODE_IO_IMPORT = /from\s+["']node:(?:fs|fs\/promises|child_process|os)["']/;
-const productionFiles = ["extensions", "lib", "scripts", "fleet-mcp"]
+const productionFiles = ["extensions", "lib", "scripts", "fleet-mcp", "voice-app"]
 	.flatMap(listTsFiles)
 	.filter((file) => !/\.(test|spec)\.ts$/.test(file))
 	.concat(readdirSync("agent-hub-pane").filter((file) => /^pi-agents-pane.*\.mjs$/.test(file)).map((file) => `agent-hub-pane/${file}`));
