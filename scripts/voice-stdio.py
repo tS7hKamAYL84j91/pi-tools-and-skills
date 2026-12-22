@@ -42,14 +42,16 @@ def main():
     try:
         os.mkfifo(rx, 0o600)
         os.mkfifo(tx, 0o600)
-        # Linux O_RDWR keeps rx alive until the operator attaches from Pi.
-        with open(rx, 'r+b', buffering=0) as reader:
-            fd = os.open(tx, os.O_RDONLY | os.O_NONBLOCK)
+        # Linux O_RDWR keeps rx alive until the operator attaches from Pi. O_NOFOLLOW
+        # blocks a symlink swap of the private FIFO before the operator attaches.
+        rfd = os.open(rx, os.O_RDWR | os.O_NOFOLLOW)
+        with os.fdopen(rfd, 'r+b', buffering=0) as reader:
+            wfd = os.open(tx, os.O_RDONLY | os.O_NONBLOCK)
             try:
                 print(json.dumps({'path': directory}), flush=True)
-                forward(reader.fileno(), fd)
+                forward(reader.fileno(), wfd)
             finally:
-                os.close(fd)
+                os.close(wfd)
     finally:
         for path in (rx, tx):
             with suppress(OSError):

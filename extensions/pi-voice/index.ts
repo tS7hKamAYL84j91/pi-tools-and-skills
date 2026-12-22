@@ -156,7 +156,8 @@ export default function voice(pi: ExtensionAPI) {
 		get talkLab() { return pi.getFlag("voice-talk-lab") === true; },
 		get speech() {
 			const dir = pi.getFlag("voice-dir");
-			return typeof dir === "string" && isAbsolute(dir) ? localSpeech(dir) : undefined;
+			if (typeof dir !== "string" || !isAbsolute(dir)) return;
+			try { return localSpeech(dir); } catch { return; }
 		},
 		desktop: desktopAudio,
 	});

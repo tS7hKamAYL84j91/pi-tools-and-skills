@@ -480,10 +480,16 @@ it("interrupts stale recognition and holds ownership until recording and speech 
 	expect(f.streamSimple).not.toHaveBeenCalled();
 });
 
+function speechModelFiles(dir: string) {
+	for (const name of ["model.bin", "voice.onnx", "voice.onnx.json"]) writeFileSync(join(dir, name), "", { mode: 0o600 });
+}
+
 it.each(["abort", "oversize"])("reaps the local speech process on %s", async (mode) => {
 	const dir = mkdtempSync(join(tmpdir(), "pi-speech-"));
 	const controller = new AbortController();
 	try {
+		speechModelFiles(dir);
+		writeFileSync(join(dir, "whisper-cli"), "", { mode: 0o700 });
 		const pidFile = join(dir, "pid");
 		const action = mode === "abort" ? "exec /usr/bin/sleep 30" : "exec /usr/bin/head -c 3000000 /dev/zero";
 		writeFileSync(join(dir, "piper"), `#!/bin/sh\nread -r text\necho $$ > "$(dirname "$0")/pid"\n${action}\n`, { mode: 0o700 });
@@ -504,6 +510,7 @@ it.each(["abort", "oversize"])("reaps the local speech process on %s", async (mo
 it("pipes WAV to local STT and text to TTS without passing transcript or inherited environment in argv", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "pi-speech-"));
 	try {
+		speechModelFiles(dir);
 		vi.stubEnv("VOICE_FIXTURE_INHERITED", "must-not-pass");
 		writeFileSync(join(dir, "whisper-cli"), `#!/bin/sh\nset -eu\ntest -z "\${VOICE_FIXTURE_INHERITED:-}"\ntest "$6" = -\ntest "$(/usr/bin/head -c4)" = RIFF\n/usr/bin/cat >/dev/null\necho question\n`, { mode: 0o700 });
 		writeFileSync(join(dir, "piper"), '#!/bin/sh\nset -eu\ntest "$#" = 3\nread -r text\ntest "$text" = answer\nprintf "AB"\n', { mode: 0o700 });

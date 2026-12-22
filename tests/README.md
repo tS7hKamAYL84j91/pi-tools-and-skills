@@ -3,9 +3,20 @@
 Offline tests. No live providers, homeservers or model calls.
 
 ```sh
-npm test                 # all tests
-npx vitest run tests/<dir>   # one area
+npm test                 # all Vitest suites
+npm run test:mjs         # Node --test suites (node:test, offline)
+npm run test:py          # hermetic stdlib Python suites
+npx vitest run tests/<dir>   # one Vitest area
 ```
+
+The Node `--test` suites (`tests/*.test.mjs`) and the Python suites
+(`tests/*_test.py`) are not run by Vitest; CI runs them via `npm run
+test:mjs` and `npm run test:py`. Two standalone fixtures (`matrix-authority-sdk.mjs`,
+`matrix-voice-e2e.mjs`) are excluded: they load the globally installed Pi SDK /
+local engine bundles that a fresh CI container does not provision. `matrix_pcm_test.py`
+needs `numpy`+`soxr` and is likewise not in the stdlib-only Python runner.
+The isolated Pi SDK tests skip when that global install is absent. Run the
+Pipecat and LiveKit regression scripts in their optional pinned environments.
 
 ## Layout
 

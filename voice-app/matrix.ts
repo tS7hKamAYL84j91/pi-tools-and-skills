@@ -27,9 +27,12 @@ export function stageMatrixVoice(pi: ExtensionAPI, options: {
 	const pinModel = options.pinModel !== false;
 	const pipeline = Object.freeze({ ...options.pipeline });
 	const connect = matrixParticipant(options.participant.python, options.participant.script);
-	const open = reviewedTurnPort(pi, { pinModel });
+	const open = reviewedTurnPort(pi, { pinModel, followAppends: true });
 	let ring: ReturnType<typeof attachMatrixPipeline>;
 	let stopped = false;
+	let retired = false;
+	let armLifetime: AbortController | undefined;
+	let unlisten: (() => void) | undefined;
 	let unsettled = false;
 	let lastRingStage: RingStage = "none";
 	const noteStage = (value: RingStage) => {
@@ -39,11 +42,14 @@ export function stageMatrixVoice(pi: ExtensionAPI, options: {
 	};
 	let eligible = () => false;
 	let idle = () => false;
-	function disarm() {
+	function stop() {
 		stopped = true;
+		armLifetime?.abort();
+		unlisten?.(); unlisten = undefined;
 		ring?.close();
 		ring = undefined;
 	}
+	function disarm() { retired = true; stop(); }
 	pi.on("session_shutdown", disarm);
 	pi.on("session_before_tree", disarm);
 	if (pinModel) pi.on("model_select", disarm);
@@ -54,17 +60,19 @@ export function stageMatrixVoice(pi: ExtensionAPI, options: {
 				safeToClose: stopped && owner.isIdle() && !unsettled, lastRingStage };
 		},
 		noteStage,
+		stop,
 		disarm,
 		// Only the trusted composition root may supply a synced private SDK client and live authority.
 		arm(ctx: ExtensionContext, client: MatrixClient, policy: RingPolicy, broker: TrustedLocalRingBroker,
 			admission: { current(): boolean; signal: AbortSignal }, authenticatedSpeech?: AuthenticatedSpeechPin) {
-			if (ring || stopped || !sessionId || !owner.isIdle() || !ctx.model || ctx.model.api === "pi-virtual") return false;
+			if (ring || retired || unsettled || !sessionId || !owner.isIdle() || !ctx.model || ctx.model.api === "pi-virtual") return false;
 			const pin = authenticatedSpeech && Object.freeze({ ...authenticatedSpeech });
 			if (pin && (pin.policy !== "matrix-jim-v1" || pin.operatorMxid !== policy.operatorMxid ||
 				pin.roomId !== policy.roomId || pin.sessionId !== sessionId)) return false;
 			const { provider, id, baseUrl, api } = ctx.model;
 			const workspace = ctx.cwd;
-			eligible = () => !stopped && !admission.signal.aborted && admission.current() === true && ctx.cwd === workspace && ctx.isProjectTrusted() &&
+			const cycle = new AbortController();
+			eligible = () => !retired && !cycle.signal.aborted && !admission.signal.aborted && admission.current() === true && ctx.cwd === workspace && ctx.isProjectTrusted() &&
 				ctx.mode === "tui" && ctx.hasUI && !process.env.PI_PANOPTICON_PARENT_ID && ctx.sessionManager.getSessionId() === sessionId &&
 				!!ctx.model && ctx.model.api !== "pi-virtual" &&
 				(!pinModel || (ctx.model.provider === provider && ctx.model.id === id && ctx.model.api === api && ctx.model.baseUrl === baseUrl));
@@ -110,7 +118,11 @@ export function stageMatrixVoice(pi: ExtensionAPI, options: {
 				},
 			});
 			if (!ring) return false;
+			stopped = false;
+			lastRingStage = "none";
+			armLifetime = cycle;
 			admission.signal.addEventListener("abort", disarm, { once: true });
+			unlisten = () => admission.signal.removeEventListener("abort", disarm);
 			return true;
 		},
 	};

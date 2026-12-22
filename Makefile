@@ -44,6 +44,8 @@ ci: ## Run the CI gate locally (check, build, tests, package imports, security s
 	$(NPM) run check
 	$(NPM) run build:fleet-mcp
 	$(NPM) test
+	$(NPM) run test:mjs
+	$(NPM) run test:py
 	cd "$(ROOT_DIR)" && node scripts/check-package-imports.mjs .
 	$(MAKE) --no-print-directory semgrep-scan audit secret-scan
 
@@ -86,8 +88,10 @@ build: ## Build the standalone Fleet MCP adapter into dist/
 	$(NPM) run build:fleet-mcp
 
 ##@ Tests
-test: ## Run tests
+test: ## Run Vitest, Node --test, and hermetic Python suites
 	$(NPM) test
+	$(NPM) run test:mjs
+	$(NPM) run test:py
 
 test-watch: ## Run tests in watch mode
 	$(NPM) run test:watch

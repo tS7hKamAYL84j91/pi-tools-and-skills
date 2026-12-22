@@ -1,5 +1,6 @@
 """LiveKit native local PCM and event callbacks only; no Room connection, microphone or credentials."""
 import asyncio
+import struct
 import sys
 import unittest
 from pathlib import Path
@@ -56,6 +57,65 @@ class Probe(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(seen, sorted(seen))
         print('LiveKit', __version__, 'local tap: pre-clear frames still observable:', seen.count(1000),
               'fresh:', seen.count(2000), 'stale after fresh: 0')
+
+    async def test_cue_plays_bounded_two_notes_once_without_output_epoch(self):
+        await self.p.bind()
+        stream = rtc.AudioStream(track=self.p.local, sample_rate=48000, num_channels=1, frame_size_ms=20, capacity=64)
+        self.addAsyncCleanup(stream.aclose)
+        await self.p.cue()
+        frames = []
+        bursts = 0
+        in_burst = False
+        silent_after = 0
+        async with asyncio.timeout(5):
+            async for event in stream:
+                frames.append(event.frame)
+                act = max(abs(v) for v in struct.unpack('<%dh' % 960, event.frame.data)) > 1000
+                if act and not in_burst:
+                    in_burst = True
+                    bursts += 1
+                    silent_after = 0
+                elif not act and in_burst:
+                    in_burst = False
+                    silent_after = 1
+                elif not act and bursts >= 2:
+                    silent_after += 1
+                if len(frames) >= 100 or (bursts >= 2 and silent_after >= 5 and not in_burst):
+                    break
+        amps = [max(abs(v) for v in struct.unpack('<%dh' % 960, f.data)) for f in frames]
+        runs = []
+        start = None
+        for i, a in enumerate(amps):
+            if a > 1000 and start is None:
+                start = i
+            elif a <= 1000 and start is not None:
+                runs.append((start, i - start))
+                start = None
+        if start is not None:
+            runs.append((start, len(amps) - start))
+        self.assertEqual(len(runs), 2, runs)
+        self.assertTrue(all(3 <= length <= 8 for _, length in runs), runs)
+        self.assertGreater(runs[1][0] - (runs[0][0] + runs[0][1]), 0)  # distinct notes, not one long tone
+        self.assertEqual((self.p.turn, self.p.retired), (0, 0))  # no output epoch advanced
+        self.assertTrue(self.p.cued)
+
+    async def test_cue_once_gated_and_yields_to_active_output_revocation(self):
+        await self.p.bind()
+        with patch.object(self.p.source, 'capture_frame') as cap:
+            await self.p.cue()
+            first = cap.call_count
+            self.assertGreater(first, 0)
+            await self.p.cue()
+            self.assertEqual(cap.call_count, first)  # gated to a single cue
+        await self.p.output('audio', 1, bytes(1920))
+        with patch.object(self.p.source, 'capture_frame') as cap2:
+            await self.p.cue()
+            cap2.assert_not_called()  # a fresh output owns the sink
+            self.assertEqual((self.p.turn, self.p.retired), (1, 0))
+        self.p.revoke()
+        with patch.object(self.p.source, 'capture_frame') as cap3:
+            await self.p.cue()
+            cap3.assert_not_called()  # revoked: no capture
 
     async def test_clear_queued_behind_drain_is_idempotent(self):
         await self.p.bind()

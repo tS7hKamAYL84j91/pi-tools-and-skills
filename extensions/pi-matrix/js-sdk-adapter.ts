@@ -79,55 +79,25 @@ function routeSdkLog(
 	onLog?.(message, level);
 }
 
-/**
- * Silence matrix-js-sdk logging that is not routed through a client's logger.
- *
- * Module-level SDK code (scheduler, embedded, sliding-sync) logs through the
- * package's global logger — a loglevel logger bound to `console.*` and NOT
- * replaced by the per-client `logger` option. Left as-is, its housekeeping
- * (e.g. "Stopping queue 'message' as it is now empty") reaches the console.
- *
- * Child loggers created at runtime via the SDK's `logger.getChild` go one
- * step further: `loglevel.getLogger("matrix-[…]")` returns a console-bound
- * logger with a DEBUG level, so e.g. MatrixRTC housekeeping lines bypass every
- * logger object entirely. Replacing loglevel's methodFactory for the SDK's
- * "matrix" namespace routes those children through the same filter instead.
- */
+/** Existing SDK module loggers and future getChild() loggers share one filter. */
 export async function silenceSdkGlobalLogger(
 	onLog?: MatrixAdapterCallbacks["onLog"],
 ): Promise<void> {
 	try {
 		const { logger } = await import("matrix-js-sdk/lib/logger.js");
-		logger.trace = () => {};
-		logger.debug = () => {};
-		logger.info = () => {};
-		logger.log = () => {};
-		logger.warn = (...args: unknown[]) => routeSdkLog(onLog, args, "warning");
-		logger.error = (...args: unknown[]) => routeSdkLog(onLog, args, "error");
-
-		const loglevel = (await import("loglevel").catch(() => null)) as
-			| {
-					default: {
-						methodFactory: (
-							methodName: string,
-							level: number,
-							loggerName: string,
-						) => (...args: unknown[]) => void;
-					};
-			  }
-			| null;
-		if (loglevel) {
-			const previous = loglevel.default.methodFactory;
-			loglevel.default.methodFactory = (methodName, _level, loggerName) => {
-				if (loggerName !== "matrix" && !loggerName.startsWith("matrix-")) {
-					return previous(methodName, _level, loggerName);
-				}
-				if (methodName === "warn") return (...args: unknown[]) => routeSdkLog(onLog, args, "warning");
-				if (methodName === "error") return (...args: unknown[]) => routeSdkLog(onLog, args, "error");
-				return () => {};
-			};
-			// SDK getChild() copies the named parent's factory over loglevel's default.
-			Object.assign(logger, { methodFactory: loglevel.default.methodFactory });
+		const { default: loglevel } = await import("loglevel");
+		const factory: typeof loglevel.methodFactory = (method) => {
+			if (method === "warn") return (...args: unknown[]) => routeSdkLog(onLog, args, "warning");
+			if (method === "error") return (...args: unknown[]) => routeSdkLog(onLog, args, "error");
+			return () => {};
+		};
+		// The SDK's getChild() overrides the child's factory with its parent's.
+		// Rebuild already cached loggers too, without wrapping the global factory.
+		Object.assign(logger, { methodFactory: factory });
+		for (const [name, cached] of Object.entries(loglevel.getLoggers())) {
+			if (name !== "matrix" && !name.startsWith("matrix-")) continue;
+			cached.methodFactory = factory;
+			cached.rebuild();
 		}
 	} catch {
 		/* Deep import shape may change; the per-client logger still applies. */

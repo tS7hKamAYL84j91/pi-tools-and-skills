@@ -49,8 +49,12 @@ test("closed staging, wrong origin, denied consent and disarm never acquire a cr
 	assert.equal(counts.confirm, 0);
 	await command("start");
 	await command("stop");
+	assert(await owner.unload());
 	await command("start");
-	assert.deepEqual(counts, { confirm: 1, custody: 0, drain: 0 });
+	assert.equal(counts.confirm, 2);
+	owner.disarm();
+	await command("start");
+	assert.deepEqual(counts, { confirm: 2, custody: 0, drain: 0 });
 	assert(owner.status().disarmed && owner.status().mediaIdle && owner.status().safeToClose);
 	assert(await owner.unload());
 });

@@ -4,6 +4,8 @@ import { checkBundle } from "../../lib/voice-local.ts";
 import { MAX_VOICE_REPLY, MAX_VOICE_TRANSCRIPT } from "../../lib/voice.ts";
 import type { MatrixOutput } from "./voice-pipeline.ts";
 
+const MAX_QUEUED_INPUT_BYTES = 64 * 1024;
+
 type Turn = { callId: string; turnId: number };
 export interface MatrixPiPort {
 	origin: { callId: string };
@@ -40,7 +42,13 @@ export function openPipecatChild(launch: { python: string; script: string; bundl
 	const startup = setTimeout(fail, 12_000).unref();
 	const send = (frame: object) => {
 		if (stopping || !valid()) return false;
-		try { return child.stdin.write(`${JSON.stringify(frame)}\n`); } catch { return false; }
+		const line = `${JSON.stringify(frame)}\n`;
+		if (child.stdin.writableLength + Buffer.byteLength(line) > MAX_QUEUED_INPUT_BYTES) return false;
+		try {
+			// write(false) queued the bytes. Only reject at the bounded queue limit.
+			child.stdin.write(line);
+			return true;
+		} catch { return false; }
 	};
 	function clear() {
 		const old = number;

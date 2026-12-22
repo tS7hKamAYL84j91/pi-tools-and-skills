@@ -1,6 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { startVoiceApp } from "../../lib/voice-app.ts";
-import { checkBundle, localSpeech } from "../../lib/voice-local.ts";
+import { localSpeech } from "../../lib/voice-local.ts";
 import { reviewedVoiceBridge } from "./thread.ts";
 
 /** @public Explicit owner binding only. Never installed by the default pi-voice entry. */
@@ -27,10 +27,10 @@ export function installReviewedVoice(pi: ExtensionAPI, options: { sessionId: str
 			const current = () => origin() && port.current();
 			const ready = () => !signal.aborted && current() && ctx.isIdle() && !ctx.hasPendingMessages();
 			try {
-				checkBundle(bundle);
+				const speech = localSpeech(bundle);
 				if (!ready() || !await ctx.ui.confirm("Connect microphone and speaker for this Pi conversation?",
 					`Verify ${directory} and ${bundle}. Nearby speech is transcribed locally. Review each turn before sending; normal tools and approvals apply. Replies play aloud. /desktop-voice stop ends the call.`, { signal }) || !ready()) return;
-				app = startVoiceApp(directory, { ...port, current, signal, speech: localSpeech(bundle) });
+				app = startVoiceApp(directory, { ...port, current, signal, speech });
 				ctx.ui.notify("Desktop voice armed. Review each transcript. /desktop-voice stop disconnects.");
 			} catch {
 				if (!signal.aborted) ctx.ui.notify("Desktop voice unavailable. Check the trusted bundle and fresh desktop link.", "warning");

@@ -13,7 +13,7 @@ export function matrixParticipant(python: string, script: string) {
 			stdio: ["pipe", "pipe", "ignore"],
 		});
 		const unavailable = () => new Error("Matrix participant unavailable");
-		let closed = false, ready = false, sequence = 0;
+		let closed = false, ready = false, sequence = 0, cueReady = false;
 		let changed: (() => void) | undefined;
 		let sample: Parameters<MatrixVoiceMedia["listen"]>[1] | undefined;
 		let pending: { turn: number; done(): void; reject(error: Error): void } | undefined;
@@ -57,6 +57,7 @@ export function matrixParticipant(python: string, script: string) {
 						const { participantSid, publicationSid } = frame;
 						if (frame.kind !== "ready" || frame.dtlsSrtp !== true || frame.room !== join.sfuRoom || frame.peer !== join.peer ||
 							frame.lead !== lead || ![participantSid, publicationSid].every(id => typeof id === "string" && id.trim())) return stop();
+						cueReady = frame.cue === true;
 						ready = true;
 						resolve({
 							snapshot: () => ({ connected: !closed, dtlsSrtp: true, name: join.sfuRoom, localIdentity: lead,
@@ -65,6 +66,8 @@ export function matrixParticipant(python: string, script: string) {
 							capture(turn, pcm, cancellation) { cancellation.throwIfAborted(); return command("audio", turn, pcm); },
 							drain(turn, cancellation) { cancellation.throwIfAborted(); return command("drain", turn); },
 							clear: turn => command("clear", turn),
+							// Fire-and-forget bounded chime; only sent when the participant advertised the feature.
+							readyCue: () => { if (cueReady) write({ kind: "cue" }); },
 							async close() { stop(); if (!await exited) throw unavailable(); },
 						});
 					} else if (frame.kind === "mic" && sample) {

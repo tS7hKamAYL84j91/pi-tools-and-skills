@@ -44,12 +44,18 @@ async function chat(history: readonly Message[], signal?: AbortSignal) {
 	return text.trim();
 }
 
+export function hasPiVoiceEnvironment() {
+	return process.env.HOME === "/nonexistent" && process.env.PI_OFFLINE === "1" &&
+		Object.keys(process.env).every(key => ["PATH", "HOME", "PI_OFFLINE"].includes(key));
+}
+
 /** One disposable coding-agent SDK session. No discovery, model selection or fallback. */
 export async function createPiVoice(): Promise<VoiceReasoning> {
-	if (process.env.HOME !== "/nonexistent" || process.env.PI_OFFLINE !== "1" ||
-		Object.keys(process.env).some(key => !["PATH", "HOME", "PI_OFFLINE"].includes(key))) throw new Error("Clean launcher environment required");
+	if (!hasPiVoiceEnvironment()) throw new Error("Clean launcher environment required");
 	const root = join(dirname(process.execPath), "../lib/node_modules/@earendil-works/pi-coding-agent");
+	// nosemgrep: tspi-unsafe-eval-typescript -- fixed SDK path relative to the trusted Node executable, not inputs or discovery.
 	const sdk: typeof import("@earendil-works/pi-coding-agent") = await import(pathToFileURL(join(root, "dist/index.js")).href);
+	// nosemgrep: tspi-unsafe-eval-typescript -- use the same installed SDK's adapter dependency, not project code.
 	const ai: typeof import("@earendil-works/pi-ai") = await import(pathToFileURL(join(root, "node_modules/@earendil-works/pi-ai/dist/index.js")).href);
 	const modelRuntime = await sdk.ModelRuntime.create({ credentials: new ai.InMemoryCredentialStore(), modelsPath: null,
 		allowModelNetwork: false, refreshOnCreate: false });
