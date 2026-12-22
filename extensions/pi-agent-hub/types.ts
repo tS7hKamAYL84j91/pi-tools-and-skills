@@ -15,6 +15,13 @@ export function truncate(value: string, max = 40): string {
 import type { AgentRecord, AgentStatus } from "../../lib/agent-registry.js";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
+import type { InboundMessage } from "../../lib/message-transport.js";
+
+export interface ChannelMessage extends InboundMessage {
+	channel: string;
+	acknowledgementUnconfirmed?: true;
+}
+
 // ── Registry interface ──────────────────────────────────────────
 
 /** Single owner of the agent's AgentRecord. All mutations go through here. */

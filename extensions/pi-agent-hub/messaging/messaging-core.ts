@@ -8,14 +8,10 @@ import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { REGISTRY_DIR } from "../../../lib/agent-registry.js";
 import { getChannels } from "../../../lib/message-transport.js";
-import type { InboundMessage } from "../../../lib/message-transport.js";
-import type { Registry } from "../types.js";
+import type { ChannelMessage, Registry } from "../types.js";
 import type { MessagingConfig } from "./messaging-config.js";
 
-export interface ChannelMessage extends InboundMessage {
-	channel: string;
-	acknowledgementUnconfirmed?: true;
-}
+export type { ChannelMessage } from "../types.js";
 
 /** Debounce before announcing newly arrived messages. */
 const POKE_DEBOUNCE_MS = 2_000;

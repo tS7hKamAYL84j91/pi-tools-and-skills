@@ -4,10 +4,9 @@ import { isAbsolute } from "node:path";
 import { agentBaseName } from "../../../lib/agent-names.js";
 import { assertPrivateFileForRead } from "../../../lib/private-local-mode.js";
 import { acknowledgeFederatedMessage, countFederatedMessages, parseInboundFederationRoute, readFederatedMessages } from "../federation/mailbox.js";
-import { hasFields, isFederationAddress, isFederationReference, isFederationText } from "../federation/protocol.js";
-import { bindFederationRoutes, type FederationTransport } from "../federation/transport.js";
-import type { AgentRecord, Registry } from "../types.js";
-import type { ChannelMessage } from "../messaging/messaging-core.js";
+import { hasFields, isFederationAddress, isFederationReference, isFederationText } from "../../../lib/transports/federation/protocol.js";
+import { bindFederationRoutes, type FederationTransport } from "../../../lib/transports/federation/transport.js";
+import type { AgentRecord, ChannelMessage, Registry } from "../types.js";
 
 export const FEDERATION_CONFIG_ENV = "PI_AGENT_HUB_FEDERATION_CONFIG";
 const MAX_CONFIG_BYTES = 64 * 1024;

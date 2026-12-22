@@ -16,7 +16,7 @@ module has multiple independent owners.
 | `agy-pane-presence.ts` | Read-only Linux process-generation/terminal receipt shared by the launcher and Node Zellij sidebar |
 | `agent-identity.ts` | Read-only, session-matched routing identity for optional Subagents/Agent Hub integration; no messaging transport or registry lifecycle |
 | `agent-shutdown.ts` | Optional event contract: child owners register shutdown work before Hub drains/closes peer messaging; no shared worker state or implementation imports |
-| `message-transport.ts`, `maildir.ts` (under `transports/`) | Agent Hub, AgentMail, Matrix and Fleet transport contracts/adapters |
+| `message-transport.ts`, `maildir.ts` (under `transports/`), `transport.ts`, `protocol.ts`, `ssh.ts` (under `transports/federation/`) | Agent Hub, AgentMail, Matrix and Fleet transport contracts/adapters |
 | `file-lock.ts`, `file-persistence.ts`, `pi-settings.ts`, `private-local-mode.ts` | Multiple extensions, Fleet applications and shared stores |
 | `confined-store.ts`, `confined-store-security.ts`, `path-inside.ts` | Automations stores and shared path/config primitives; keep the security boundary central, not copied into consumers |
 | `gate-command.ts`, `runtime-child-process.ts`, `child-env.ts` | Goal/Kanban verification shares bounded child execution and cancellation. `child-env.ts` also strips credentials (including `HUB_SIDEBAR_TOKEN`) for Subagents workers; trusted gate opt-outs remain explicit |

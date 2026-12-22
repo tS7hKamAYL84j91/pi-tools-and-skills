@@ -6,8 +6,8 @@ import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { acceptFederatedMessage, acknowledgeFederatedMessage, countFederatedMessages, readFederatedMessages } from "../../extensions/pi-agent-hub/federation/mailbox.ts";
-import { sendFederatedMessage, sshTransport, SSH_TRIGGER } from "../../extensions/pi-agent-hub/federation/ssh.ts";
-import { bindFederationRoutes, type FederationTransport } from "../../extensions/pi-agent-hub/federation/transport.ts";
+import { sendFederatedMessage, sshTransport, SSH_TRIGGER } from "../../lib/transports/federation/ssh.ts";
+import { bindFederationRoutes, type FederationTransport } from "../../lib/transports/federation/transport.ts";
 import { loadFederatedPeers } from "../../extensions/pi-agent-hub/registry/federated-peers.ts";
 import { makeAgentRecord, makeRegistry } from "./helpers.ts";
 

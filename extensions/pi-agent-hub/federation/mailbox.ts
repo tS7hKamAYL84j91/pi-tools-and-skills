@@ -4,7 +4,7 @@ import { isAbsolute, join, normalize } from "node:path";
 import { withAdvisoryLock } from "../../../lib/file-lock.ts";
 import { writeFileAtomic } from "../../../lib/file-persistence.ts";
 import { assertPrivateFileForRead, auditPrivateDirectory, ensurePrivateDirectory } from "../../../lib/private-local-mode.ts";
-import { hasFields, isFederationAddress, isFederationReference, isFederationText, parseFrame } from "./protocol.ts";
+import { hasFields, isFederationAddress, isFederationReference, isFederationText, parseFrame } from "../../../lib/transports/federation/protocol.ts";
 
 const MAX_MAILBOX_MESSAGES = 1024;
 const READ_BATCH_SIZE = 32;

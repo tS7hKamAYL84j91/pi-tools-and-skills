@@ -1,6 +1,6 @@
 # Agent Hub federation: backend integration contract
 
-The backend lives under `extensions/pi-agent-hub/federation/`; it does not register tools, read live settings, or change local routing. The integration owner must opt in explicitly and select an exact route from operator-owned configuration **for the current local sender and qualified destination**. Never build a route, SSH arguments, or a registry identity from `agent_send` input. Local names (including existing namespaces) retain their existing meaning; a missing federation route must not be guessed and a local/remote collision must fail closed.
+The wire adapters live under `lib/transports/federation/` and the local receiver lives under `extensions/pi-agent-hub/federation/`; it does not register tools, read live settings, or change local routing. The integration owner must opt in explicitly and select an exact route from operator-owned configuration **for the current local sender and qualified destination**. Never build a route, SSH arguments, or a registry identity from `agent_send` input. Local names (including existing namespaces) retain their existing meaning; a missing federation route must not be guessed and a local/remote collision must fail closed.
 
 ## Interfaces
 

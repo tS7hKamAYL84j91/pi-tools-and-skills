@@ -26,8 +26,8 @@ vi.mock("../../lib/transports/maildir.js", async (original) => ({
 		send: mocks.localSend, init() {}, pendingCount: () => 0, receive: () => [],
 	}),
 }));
-vi.mock("../../extensions/pi-agent-hub/federation/ssh.js", async (original) => {
-	const ssh = await original<typeof import("../../extensions/pi-agent-hub/federation/ssh.js")>();
+vi.mock("../../lib/transports/federation/ssh.js", async (original) => {
+	const ssh = await original<typeof import("../../lib/transports/federation/ssh.js")>();
 	return {
 		...ssh,
 		sshTransport: {

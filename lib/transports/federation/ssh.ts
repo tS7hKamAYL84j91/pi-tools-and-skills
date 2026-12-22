@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { normalize } from "node:path";
-import { assertPrivateFileForRead } from "../../../lib/private-local-mode.ts";
+import { assertPrivateFileForRead } from "../../private-local-mode.ts";
 import { hasFields, isFederationAddress, isFederationReference, isFederationText } from "./protocol.ts";
 import type { FederationSendResult, FederationTransport } from "./transport.ts";
 

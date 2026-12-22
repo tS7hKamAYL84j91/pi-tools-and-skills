@@ -6,7 +6,7 @@
 
 ## Where to add a transport
 
-The Hub resolves qualified addresses, checks local identity, and manages retries. It does not interpret SSH keys or construct a network command. At startup each configured outbound address is bound to a [FederationTransport](../extensions/pi-agent-hub/federation/transport.ts) selected by name. The [SSH adapter](../extensions/pi-agent-hub/federation/ssh.ts) is the only network implementation today. The message tools cannot choose an adapter or supply an endpoint.
+The Hub resolves qualified addresses, checks local identity, and manages retries. It does not interpret SSH keys or construct a network command. At startup each configured outbound address is bound to a [FederationTransport](../lib/transports/federation/transport.ts) selected by name. The [SSH adapter](../lib/transports/federation/ssh.ts) is the only network implementation today. The message tools cannot choose an adapter or supply an endpoint.
 
 A future HTTP tunnel would implement `bind` and `send` and register alongside SSH in the extension entrypoint. Its receiving endpoint must authenticate the route before passing a frame to `acceptFederatedMessage`. The shared receiver validates the destination and deduplicates delivery. Neither a request body nor the tunnel itself establishes the sender's identity. The test adapter exercises this boundary without SSH; it is not an HTTP service.
 

@@ -82,7 +82,7 @@ export default function setupPanopticon(pi: ExtensionAPI): void {
 		if (federationPath !== undefined) {
 			try {
 				const { loadFederatedPeers } = await import("./registry/federated-peers.js");
-				const { sshTransport } = await import("./federation/ssh.js");
+				const { sshTransport } = await import("../../lib/transports/federation/ssh.js");
 				federation = loadFederatedPeers(federationPath, registry, [sshTransport]);
 			} catch {
 				ctx.ui.notify("Agent Hub federation disabled: invalid PI_AGENT_HUB_FEDERATION_CONFIG.", "warning");
