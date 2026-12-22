@@ -130,7 +130,8 @@ export function installMatrixExtension(pi: ExtensionAPI, voice?: MatrixVoiceBoot
 		client = new MatrixBridgeClient(
 			config,
 			new MatrixJsSdkAdapter(
-				new FileSyncStateStore({ storagePath: config.storagePath }),
+				new FileSyncStateStore({ storagePath: config.storagePath,
+					binding: [config.homeserver, config.userId, config.roomId ?? "", config.sharedRoomId ?? ""] }),
 				{ canPersistCursor: () => (transport?.pendingCount("") ?? 0) === 0 },
 			),
 		);

@@ -1,60 +1,74 @@
 /**
- * Persistent Matrix sync-token storage.
- *
- * Uses atomic temp-file + rename writes via the shared writeFileAtomic helper,
- * a private 0700 storage directory, private-local file permissions, and rejects
- * symlinked paths to prevent writes to unexpected locations. A quarantine path
- * is used for corrupt state so a restart can recover without looping on a bad
- * token.
+ * Persistent Matrix sync cursor and recent consumed-event IDs.
+ * Writes are atomic. An unreadable or corrupt file is left in place rather than
+ * triggering a fresh catch-up or overwriting the last checkpoint.
  */
 
-import { lstat, mkdir, readFile, rename, unlink } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { lstat, mkdir, readFile, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { writeFileAtomic } from "../../lib/file-persistence.js";
-import type { SyncStateStore } from "./adapter.js";
+import { MAX_SYNC_CONSUMED_IDS, MAX_SYNC_EVENT_ID_LENGTH, type MatrixSyncCheckpoint, type SyncStateStore } from "./adapter.js";
 
 interface FileSyncStateOptions {
 	storagePath: string;
+	binding: readonly string[];
 	filename?: string;
 }
 
 const SYNC_FILENAME = "sync.json";
-const QUARANTINE_FILENAME = "sync.corrupt.json";
+const MAX_CURSOR_LENGTH = 8192;
+const CORRUPT = "Matrix sync checkpoint is unreadable or corrupt; refusing to start without it";
+
+function validCursor(token: unknown): token is string {
+	return typeof token === "string" && token.length > 0 && token.length <= MAX_CURSOR_LENGTH;
+}
+
+function validIds(ids: unknown): ids is string[] {
+	return Array.isArray(ids) && ids.length <= MAX_SYNC_CONSUMED_IDS && ids.every(id =>
+		typeof id === "string" && id.length > 0 && id.length <= MAX_SYNC_EVENT_ID_LENGTH);
+}
+
+function digest(value: unknown): string {
+	return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+}
 
 export class FileSyncStateStore implements SyncStateStore {
 	private readonly syncFile: string;
-	private readonly quarantineFile: string;
+	private readonly binding: string;
 
 	constructor(options: FileSyncStateOptions) {
 		this.syncFile = join(options.storagePath, options.filename ?? SYNC_FILENAME);
-		this.quarantineFile = join(options.storagePath, QUARANTINE_FILENAME);
+		this.binding = digest(options.binding);
 	}
 
-	async load(): Promise<string | null> {
+	async load(): Promise<MatrixSyncCheckpoint | null> {
 		await this.rejectSymlink(this.syncFile);
 		try {
-			const text = await readFile(this.syncFile, "utf-8");
-			const parsed = JSON.parse(text);
-			if (typeof parsed.nextBatch !== "string" || parsed.nextBatch.length === 0) {
-				throw new Error("sync state missing nextBatch token");
-			}
-			return parsed.nextBatch;
+			const file = JSON.parse(await readFile(this.syncFile, "utf-8"));
+			if (!file || !validCursor(file.nextBatch)) throw new Error(CORRUPT);
+			// Legacy token-only files are readable, but have no integrity or replay history.
+			if (Object.keys(file).length === 1) return { nextBatch: file.nextBatch, consumedEventIds: [] };
+			if (file.version !== 1 || file.binding !== this.binding || !validIds(file.consumedEventIds)) throw new Error(CORRUPT);
+			const checkpoint = { nextBatch: file.nextBatch, consumedEventIds: file.consumedEventIds };
+			if (file.integrity !== digest([this.binding, checkpoint.nextBatch, checkpoint.consumedEventIds])) throw new Error(CORRUPT);
+			return checkpoint;
 		} catch (err) {
-			if ((err as NodeJS.ErrnoException).code === "ENOENT") {
-				return null;
-			}
-			await this.quarantine();
-			return null;
+			if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+			throw new Error(CORRUPT);
 		}
 	}
 
-	async save(token: string): Promise<void> {
+	async save(checkpoint: MatrixSyncCheckpoint): Promise<void> {
+		if (!validCursor(checkpoint.nextBatch) || !validIds(checkpoint.consumedEventIds)) throw new Error(CORRUPT);
 		await this.rejectSymlink(this.syncFile);
 		// writeFileAtomic creates missing parents from the umask, which is usually
 		// world-readable; create this one private instead. An existing directory is
 		// left exactly as the operator configured it.
 		await mkdir(dirname(this.syncFile), { recursive: true, mode: 0o700 });
-		await writeFileAtomic(this.syncFile, JSON.stringify({ nextBatch: token }), { mode: 0o600 });
+		const { nextBatch, consumedEventIds } = checkpoint;
+		await writeFileAtomic(this.syncFile, JSON.stringify({ nextBatch, consumedEventIds, version: 1,
+			binding: this.binding, integrity: digest([this.binding, nextBatch, consumedEventIds]) }), { mode: 0o600 });
 	}
 
 	async reset(): Promise<void> {
@@ -65,14 +79,6 @@ export class FileSyncStateStore implements SyncStateStore {
 			if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
 				throw err;
 			}
-		}
-	}
-
-	private async quarantine(): Promise<void> {
-		try {
-			await rename(this.syncFile, this.quarantineFile);
-		} catch {
-			/* ignore — state may already be missing */
 		}
 	}
 

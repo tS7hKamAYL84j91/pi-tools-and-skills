@@ -254,9 +254,9 @@ export class MatrixBridgeClient {
 	 * The unread buffer was consumed (message_read). Let the adapter advance the
 	 * durable sync cursor it was holding back while messages were only in memory.
 	 */
-	noteInboundConsumed(roomId: string): void {
+	noteInboundConsumed(roomId: string, eventIds?: readonly string[]): void {
 		this.lastReadRoomId = roomId;
-		void this.adapter.flushCursor?.();
+		void this.adapter.flushCursor?.(eventIds);
 	}
 
 	/** Send a text message to the configured/bound room. */

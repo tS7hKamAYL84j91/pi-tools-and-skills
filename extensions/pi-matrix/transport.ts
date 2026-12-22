@@ -131,6 +131,8 @@ class MatrixIngressLimiter {
 }
 
 export class MatrixTransport implements MessageTransport {
+	// An exiting Hub's best-effort injection is not a read; leave mail on Matrix.
+	readonly skipDuringShutdown = true;
 	private buffer: Array<{ roomId: string; message: InboundMessage }> = [];
 	private channelLabel: string;
 	private client: MatrixBridgeClient;
@@ -196,7 +198,7 @@ export class MatrixTransport implements MessageTransport {
 		const latest = buffered.at(-1);
 		if (latest) {
 			this.pendingReplyTo = { roomId: latest.roomId, eventId: latest.message.id };
-			this.client.noteInboundConsumed?.(latest.roomId);
+			this.client.noteInboundConsumed?.(latest.roomId, buffered.map(({ message }) => message.id));
 		}
 		return buffered.map(({ message }) => message);
 	}

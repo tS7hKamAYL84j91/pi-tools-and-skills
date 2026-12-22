@@ -80,6 +80,18 @@ Example:
 
 Run `/matrix` for a diagnostic summary of configuration, connection state, room, sender policy, unread count, the last safe error, and the next recovery action. In headless modes, the same summary is emitted as text rather than relying on TUI-only notifications.
 
+The sync checkpoint keeps the opaque cursor and up to 512 recently read event
+IDs together, scoped to the homeserver, account and configured rooms. This
+suppresses known duplicates without dropping resumed mail by age. Cursor writes
+wait for timeline processing and the unread buffer to drain. Matrix messages are
+not drained into an exiting agent's best-effort shutdown follow-up.
+
+The extension refuses an unreadable, corrupt, or mismatched checkpoint rather
+than clearing it. Restore a known-good checkpoint for the same binding with Pi
+stopped; do not delete it as an automatic retry. Legacy cursor-only files have
+no integrity, binding check, or replay history. Bounded deduplication is not
+exactly-once delivery or proof a server honored an old cursor.
+
 The footer distinguishes `not configured`, `token unavailable`, `connecting`, `connected`, `disconnected`, and `error`. Reconnect through `/reload`; the SDK owns its sync loop, so a separate retry command would create competing lifecycle ownership. Token values are redacted from diagnostics and SDK feedback.
 
 ## Room scope
