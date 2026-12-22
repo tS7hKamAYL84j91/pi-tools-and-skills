@@ -9,7 +9,7 @@ node=$(realpath "$(command -v node)")
 net="hub-test-$(node -p 'crypto.randomUUID()')"
 a=$net-alpha; b=$net-beta
 mounts=(--mount "type=bind,src=$node,dst=/usr/local/bin/node,readonly")
-for item in package.json extensions/pi-agent-hub lib node_modules tests/agent-hub/federation-docker; do
+for item in package.json extensions/pi-agent-hub scripts/agent-hub-receive.ts lib node_modules tests/agent-hub/federation-docker; do
   mounts+=(--mount "type=bind,src=$PWD/$item,dst=/repo/$item,readonly")
 done
 # The cached Ubuntu image on Spark has the client but not the server.
@@ -51,7 +51,7 @@ configure() {
   docker exec -i -u ubuntu -w /home/ubuntu "$box" /bin/sh -ec '
     umask 077; read -r hostkey; read -r sourcekey
     printf "%s %s\n" "$1" "$hostkey" >.ssh/known_hosts
-    printf "restrict,command=\"/usr/local/bin/node /repo/extensions/pi-agent-hub/federation/receive-cli.ts /home/ubuntu/incoming.json\" %s\n" "$sourcekey" >.ssh/authorized_keys
+    printf "restrict,command=\"/usr/local/bin/node /repo/scripts/agent-hub-receive.ts /home/ubuntu/incoming.json\" %s\n" "$sourcekey" >.ssh/authorized_keys
   ' sh "${peer##*-}"
   local incoming="{\"from\":\"$remote\",\"to\":\"$me\",\"mailboxPath\":\"/home/ubuntu/inbox\"}"
   docker exec -i -u ubuntu -w /home/ubuntu "$box" /bin/sh -ec 'umask 077; read -r route; echo "$route" > incoming.json; read -r config; echo "$config" > hub.json' <<EOF

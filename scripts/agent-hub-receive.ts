@@ -1,10 +1,10 @@
 import { lstatSync, readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { addAbortSignal } from "node:stream";
-import { assertPrivateFileForRead } from "../../../lib/private-local-mode.ts";
-import { acceptFederatedMessage, parseInboundFederationRoute } from "./mailbox.ts";
-import { MAX_FRAME_BYTES } from "../../../lib/transports/federation/protocol.ts";
-import { SSH_TRIGGER } from "../../../lib/transports/federation/ssh.ts";
+import { assertPrivateFileForRead } from "../lib/private-local-mode.ts";
+import { acceptFederatedMessage, parseInboundFederationRoute } from "../extensions/pi-agent-hub/federation/mailbox.ts";
+import { MAX_FRAME_BYTES } from "../lib/transports/federation/protocol.ts";
+import { SSH_TRIGGER } from "../lib/transports/federation/ssh.ts";
 
 async function main() {
 	const [descriptor] = process.argv.slice(2);

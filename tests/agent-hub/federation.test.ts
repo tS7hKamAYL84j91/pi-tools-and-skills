@@ -17,7 +17,7 @@ vi.mock("node:child_process", async (importOriginal) => ({
 	execFile: exec,
 }));
 
-const cli = fileURLToPath(new URL("../../extensions/pi-agent-hub/federation/receive-cli.ts", import.meta.url));
+const cli = fileURLToPath(new URL("../../scripts/agent-hub-receive.ts", import.meta.url));
 const a = "hub-a/agent-a";
 const b = "hub-b/agent-b";
 const ref = "123-00000000-0000-4000-8000-000000000001.json";
