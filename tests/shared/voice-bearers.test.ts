@@ -39,13 +39,24 @@ function fixture() {
 	return { pi, ctx, event, command, streamSimple, speech, desktop };
 }
 
-it("does not open the microphone on load, with no engine dir, for workers, on refusal or after session replacement", async () => {
+it("rejects missing or invalid engine bundles before asking to open desktop voice", async () => {
 	const { pi, event, command, ctx } = fixture();
 	voice(pi as never);
 	event("session_start");
 	await command();
+	const empty = mkdtempSync(join(tmpdir(), "fixture-no-engine-"));
+	try {
+		pi.getFlag.mockReturnValue(empty);
+		await command();
+	} finally { rmSync(empty, { recursive: true, force: true }); }
 	expect(ctx.ui.confirm).not.toHaveBeenCalled();
-	pi.getFlag.mockReturnValue("/fixture");
+	expect(ctx.ui.notify).not.toHaveBeenCalledWith(expect.stringContaining("Recording"));
+});
+
+it("does not open the microphone on load, for workers, on refusal or after session replacement", async () => {
+	const { pi, event, command, ctx, speech, desktop } = fixture();
+	installVoiceExtension(pi as never, { speech, desktop });
+	event("session_start");
 	vi.stubEnv("PI_PANOPTICON_PARENT_ID", "child");
 	await command();
 	expect(ctx.ui.confirm).not.toHaveBeenCalled();
@@ -57,6 +68,7 @@ it("does not open the microphone on load, with no engine dir, for workers, on re
 	event("session_start");
 	await pending;
 	expect(ctx.ui.confirm).toHaveBeenCalledTimes(2);
+	expect(desktop.record).not.toHaveBeenCalled();
 	expect(ctx.ui.notify).not.toHaveBeenCalledWith(expect.stringContaining("Recording"));
 });
 
@@ -480,10 +492,16 @@ it("interrupts stale recognition and holds ownership until recording and speech 
 	expect(f.streamSimple).not.toHaveBeenCalled();
 });
 
+function speechModelFiles(dir: string) {
+	for (const name of ["model.bin", "voice.onnx", "voice.onnx.json"]) writeFileSync(join(dir, name), "", { mode: 0o600 });
+}
+
 it.each(["abort", "oversize"])("reaps the local speech process on %s", async (mode) => {
 	const dir = mkdtempSync(join(tmpdir(), "pi-speech-"));
 	const controller = new AbortController();
 	try {
+		speechModelFiles(dir);
+		writeFileSync(join(dir, "whisper-cli"), "", { mode: 0o700 });
 		const pidFile = join(dir, "pid");
 		const action = mode === "abort" ? "exec /usr/bin/sleep 30" : "exec /usr/bin/head -c 3000000 /dev/zero";
 		writeFileSync(join(dir, "piper"), `#!/bin/sh\nread -r text\necho $$ > "$(dirname "$0")/pid"\n${action}\n`, { mode: 0o700 });
@@ -504,6 +522,7 @@ it.each(["abort", "oversize"])("reaps the local speech process on %s", async (mo
 it("pipes WAV to local STT and text to TTS without passing transcript or inherited environment in argv", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "pi-speech-"));
 	try {
+		speechModelFiles(dir);
 		vi.stubEnv("VOICE_FIXTURE_INHERITED", "must-not-pass");
 		writeFileSync(join(dir, "whisper-cli"), `#!/bin/sh\nset -eu\ntest -z "\${VOICE_FIXTURE_INHERITED:-}"\ntest "$6" = -\ntest "$(/usr/bin/head -c4)" = RIFF\n/usr/bin/cat >/dev/null\necho question\n`, { mode: 0o700 });
 		writeFileSync(join(dir, "piper"), '#!/bin/sh\nset -eu\ntest "$#" = 3\nread -r text\ntest "$text" = answer\nprintf "AB"\n', { mode: 0o700 });

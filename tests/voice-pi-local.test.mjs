@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import { createPiVoice } from "../voice-app/pi-local.ts";
 import { fixtureChat } from "./voice-pi-fixture.mjs";
 
 // Exercise the same clean-process boundary as the operator launcher, without model access.
 if (process.argv[2] !== "fixture") {
-	test("isolated Pi SDK: history, supersession, shutdown and provider guards", () => {
+	const installed = existsSync(join(dirname(process.execPath), "../lib/node_modules/@earendil-works/pi-coding-agent/dist/index.js"));
+	test("isolated Pi SDK: history, supersession, shutdown and provider guards", { skip: installed ? false : "needs the installed Pi SDK" }, () => {
 		const run = spawnSync(process.execPath, [process.argv[1], "fixture"], {
 			env: { PATH: process.env.PATH, HOME: "/nonexistent", PI_OFFLINE: "1" }, timeout: 25000, encoding: "utf8",
 		});

@@ -43,9 +43,10 @@ function inspectTurn(ctx: ExtensionContext, leaf: string | null, prompt: string,
 
 /** Owner-only capability. Never derived from transcript content or media frames. */
 export type MatrixAuthority = { current(): boolean };
+type PendingTurn = { prompt: string; after?: string | null };
 
 /** @public Register once in the originating Pi. Review is mandatory without a Matrix owner capability. */
-export function reviewedVoiceBridge(pi: ExtensionAPI, options: { pinModel?: boolean } = {}) {
+export function reviewedVoiceBridge(pi: ExtensionAPI, options: { pinModel?: boolean; followAppends?: boolean } = {}) {
 	const pinModel = options.pinModel !== false;
 	const bind = desktopThread(pi);
 	let route = new AbortController();
@@ -59,7 +60,7 @@ export function reviewedVoiceBridge(pi: ExtensionAPI, options: { pinModel?: bool
 	return (ctx: ExtensionContext, admitted = () => true, authority?: MatrixAuthority) => {
 		const { signal } = route;
 		const reasoning = bind(ctx, () => !signal.aborted && admitted() && ctx.hasUI && !process.env.PI_PANOPTICON_PARENT_ID &&
-			!!ctx.model && ctx.model.api !== "pi-virtual", false, authority, pinModel);
+			!!ctx.model && ctx.model.api !== "pi-virtual", false, authority, pinModel, options.followAppends === true);
 		return { reasoning, current: reasoning.sameRoute, signal };
 	};
 }
@@ -79,21 +80,40 @@ export function desktopThread(pi: ExtensionAPI) {
 		settle?.(ctx, event.aborted);
 	});
 	pi.on("session_shutdown", () => { protectedSession = undefined; });
-	return (ctx: ExtensionContext, sameSelection: () => boolean, continuous = false, authority?: MatrixAuthority, pinModel = true) => {
+	return (ctx: ExtensionContext, sameSelection: () => boolean, continuous = false, authority?: MatrixAuthority, pinModel = true, followAppends = false) => {
 		const session = ctx.sessionManager.getSessionId();
 		const route = voiceRoute(ctx.model);
 		let leaf = ctx.sessionManager.getLeafId();
+		let head = leaf;
 		let closed = false;
-		let pending: string | undefined;
+		let pending: PendingTurn | undefined;
 		let cancelTurn: (() => void) | undefined;
+		const followsBranch = () => {
+			const next = ctx.sessionManager.getLeafId();
+			if (next === head) return true;
+			const branch = ctx.sessionManager.getBranch();
+			if ((branch.at(-1)?.id ?? null) !== next || (head !== null && !branch.some(entry => entry.id === head))) return false;
+			head = next;
+			return true;
+		};
 		const sameRoute = () => !closed && (!authority || (!continuous && authority.current() === true)) && sameSelection() && ctx.isProjectTrusted() && (!pinModel || voiceRoute(ctx.model) === route) &&
 			ctx.sessionManager.getSessionId() === session && (!continuous || pi.getActiveTools().length === 0) &&
-			(pending === undefined ? ctx.sessionManager.getLeafId() === leaf : inspectTurn(ctx, leaf, pending, continuous) !== undefined);
+			(followAppends ? followsBranch() : pending === undefined ? ctx.sessionManager.getLeafId() === leaf : inspectTurn(ctx, leaf, pending.prompt, continuous) !== undefined);
 		return {
 			sameRoute, continuous,
+			checkpoint() {
+				// Only a verified voice settlement may advance an interrupted utterance's starting leaf.
+				const previous = pending;
+				const start = ctx.sessionManager.getLeafId();
+				const idle = ctx.isIdle() && !ctx.hasPendingMessages();
+				return () => previous ? previous.after !== undefined && previous.after === ctx.sessionManager.getLeafId()
+					: idle && start === ctx.sessionManager.getLeafId();
+			},
 			close() { closed = true; cancelTurn?.(); },
 			async answer(text: string, signal: AbortSignal, deliver?: (reply: string) => Promise<void>) {
-				const canSubmit = () => pending === undefined && sameRoute() && !signal.aborted && ctx.isIdle() && !ctx.hasPendingMessages();
+				if (followAppends && !pending) leaf = ctx.sessionManager.getLeafId();
+				const canSubmit = () => pending === undefined && sameRoute() && ctx.sessionManager.getLeafId() === leaf &&
+					!signal.aborted && ctx.isIdle() && !ctx.hasPendingMessages();
 				if (!canSubmit() || /[\p{Cc}\p{Cf}]/u.test(text.replace(/\n/g, ""))) return "";
 				if (!continuous && !authority && !await ctx.ui.confirm("Send to this Pi conversation and read the reply aloud?",
 					`Normal history, tools and approvals apply.\n\n${JSON.stringify(text)}`, { signal })) return "";
@@ -105,7 +125,8 @@ export function desktopThread(pi: ExtensionAPI) {
 					const cancel = () => finish("");
 					const timer = setTimeout(() => { closed = true; cancel(); }, 120_000).unref();
 					cancelTurn = cancel;
-					pending = prompt;
+					const turn: PendingTurn = { prompt };
+					pending = turn;
 					const finish = (result: string) => {
 						clearTimeout(timer);
 						settle = undefined;
@@ -117,10 +138,11 @@ export function desktopThread(pi: ExtensionAPI) {
 						const result = !aborted && current.sessionManager.getSessionId() === session &&
 							inspectTurn(current, leaf, prompt, continuous);
 						if (!result || !result.matched || (continuous && !result.reply)) {
-							closed = true;
+							if (!followAppends || aborted || current.sessionManager.getSessionId() !== session || !sameRoute()) closed = true;
 							return cancel();
 						}
 						leaf = current.sessionManager.getLeafId();
+						turn.after = leaf;
 						finish(result.reply);
 					};
 					// A superseded delivery still owns settlement. Only close() cancels that wait.

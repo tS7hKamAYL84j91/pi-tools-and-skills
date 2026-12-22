@@ -50,18 +50,20 @@ export function installMatrixVoiceOwner(pi: ExtensionAPI, options: OwnerOptions)
 		current: () => true, reasoning: { close() {}, answer() { throw new Error("Lease only"); } },
 	}) };
 	const stage = stageMatrixVoice(pi, { sessionId, owner, pipeline, participant, pinModel: model !== undefined });
-	const lifetime = new AbortController();
+	let lifetime: AbortController | undefined;
+	let retired = false;
 	let starting = false;
 	let prepared: Awaited<ReturnType<typeof prepareOwnedLocalMatrixVoice>>;
 	let release: (() => void) | undefined;
 	const origin = (ctx: ExtensionContext) => ctx.mode === "tui" && ctx.hasUI && !process.env.PI_PANOPTICON_PARENT_ID &&
 		ctx.cwd === workspace && ctx.sessionManager.getSessionId() === sessionId && ctx.isProjectTrusted() &&
 		!!ctx.model && ctx.model.api !== "pi-virtual" && matchesVoiceModelPin(ctx.model, model);
-	const disarm = () => { lifetime.abort(); stage.disarm(); };
+	const stop = () => { lifetime?.abort(); stage.stop(); };
+	const disarm = () => { retired = true; lifetime?.abort(); stage.disarm(); };
 	const status = () => ({ ...stage.status(), starting, sdkOwned: !!prepared, authenticatedSpeech: !!speech,
 		safeToClose: !starting && stage.status().safeToClose });
 	async function unload() {
-		disarm();
+		stop();
 		if (!status().safeToClose || (prepared && await brokerDrained() !== true)) return false;
 		prepared?.close(); prepared = undefined;
 		release?.(); release = undefined;
@@ -72,10 +74,12 @@ export function installMatrixVoiceOwner(pi: ExtensionAPI, options: OwnerOptions)
 	pi.on("session_before_tree", disarm);
 	if (model !== undefined) pi.on("model_select", disarm);
 	async function start(ctx: ExtensionContext) {
-		const eligible = () => !lifetime.signal.aborted && !admission.signal.aborted && admission.current() === true && origin(ctx);
+		const attempt = new AbortController();
+		const eligible = () => !retired && !attempt.signal.aborted && !admission.signal.aborted && admission.current() === true && origin(ctx);
 		if (starting || prepared || release || !eligible() || !ctx.isIdle() || ctx.hasPendingMessages()) return false;
 		starting = true;
-		const signal = AbortSignal.any([lifetime.signal, admission.signal, AbortSignal.timeout(25000)]);
+		lifetime = attempt;
+		const signal = AbortSignal.any([attempt.signal, admission.signal, AbortSignal.timeout(25000)]);
 		const valid = () => !signal.aborted && eligible() && ctx.isIdle() && !ctx.hasPendingMessages();
 		try {
 			const confirmed = speech
@@ -124,7 +128,7 @@ export function installMatrixVoiceOwner(pi: ExtensionAPI, options: OwnerOptions)
 	pi.registerCommand("matrix-voice", { description: "Pinned private voice: start, status, stop, unload", async handler(args, ctx) {
 		try {
 			const cmd = args.trim();
-			if (cmd === "stop") disarm();
+			if (cmd === "stop") stop();
 			else if (cmd === "unload") { if (!await unload()) throw new Error(); }
 			else if (cmd === "start") { if (!await start(ctx)) throw new Error(); }
 			else if (cmd !== "status") throw new Error();

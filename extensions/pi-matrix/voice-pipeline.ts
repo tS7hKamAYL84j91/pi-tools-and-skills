@@ -21,6 +21,8 @@ export interface MatrixOutput {
 export interface MatrixVoiceMedia extends MatrixOutput {
 	snapshot(): { connected: boolean; dtlsSrtp: boolean; name: string; localIdentity: string; remote: readonly Seat[] };
 	listen(changed: () => void, sample: (frame: Sample) => void): void;
+	/** Optional bounded Matrix-only ready chime; absent on media that has no such cue. */
+	readyCue?(): void;
 	close(): Promise<void>;
 }
 
@@ -98,6 +100,7 @@ export function attachMatrixPipeline(client: MatrixClient, policy: RingPolicy, b
 						try { if (!pipe?.input(Buffer.from(frame.pcm))) owner.abort(); } catch { owner.abort(); }
 					});
 					if (!authenticated()) throw new Error();
+					media.readyCue?.(); // bounded chime after Pipecat init + listen admission + authentication
 					clearTimeout(timeout);
 					stage("media_ready");
 				};

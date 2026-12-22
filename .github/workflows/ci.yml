@@ -32,9 +32,15 @@ jobs:
       - name: Build Fleet MCP
         run: npm run build:fleet-mcp
 
-      - name: Run tests
+      - name: Run Vitest
         # The offline Pi package-load smoke test needs a worker without competing test files.
         run: npm test -- --maxWorkers=1
+
+      - name: Run Node --test suites
+        run: npm run test:mjs
+
+      - name: Run hermetic Python suites
+        run: npm run test:py
 
   security:
     name: audit and secret scan

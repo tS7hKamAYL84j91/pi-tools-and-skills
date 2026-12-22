@@ -6,8 +6,11 @@ assert(process.env.HOME === "/nonexistent" && process.env.PI_OFFLINE === "1");
 assert(Object.keys(process.env).every(k => ["PATH", "HOME", "PI_OFFLINE"].includes(k)));
 globalThis.fetch = async () => { throw new Error("Offline fixture only"); };
 const root = join(dirname(process.execPath), "../lib/node_modules/@earendil-works/pi-coding-agent");
+// nosemgrep: tspi-unsafe-eval-typescript — offline fixture loads the globally installed Pi SDK, not user input.
 const sdk = await import(join(root, "dist/index.js"));
+// nosemgrep: tspi-unsafe-eval-typescript — same preinstalled SDK path, fixed under the agent's node_modules.
 const ai = await import(join(root, "node_modules/@earendil-works/pi-ai/dist/index.js"));
+// nosemgrep: tspi-unsafe-eval-typescript — loader lives beside the pinned install; not attacker-controlled.
 const { loadExtensionFromFactory } = await import(join(root, "dist/core/extensions/loader.js"));
 const runtime = sdk.createExtensionRuntime();
 const bus = sdk.createEventBus();

@@ -1,7 +1,21 @@
 """Call-scoped local speech adapters for Pipecat. Only a trusted owner selects the bundle."""
 import asyncio
 import io
+import os
+import signal
+from contextlib import suppress
 import wave
+
+
+def has_speech_energy(pcm):
+    """Reject quiet input before transcription (same 16k PCM gate as lib/voice-local.ts)."""
+    voiced = 0
+    for i in range(0, len(pcm), 2):
+        if abs(int.from_bytes(pcm[i:i + 2], 'little', signed=True)) >= 400:
+            voiced += 1
+            if voiced >= 320:
+                return True
+    return False
 
 
 class LocalSpeech:
@@ -11,11 +25,14 @@ class LocalSpeech:
         self.bundle = bundle
 
     async def _run(self, name, args, data, limit):
-        child = await asyncio.create_subprocess_exec(
+        spawn = asyncio.create_task(asyncio.create_subprocess_exec(
             self.bundle / name, *args, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL, env={'OMP_NUM_THREADS': '1', 'OPENBLAS_NUM_THREADS': '1',
-                                                   'CUDA_VISIBLE_DEVICES': ''}, cwd='/')
+                                                   'CUDA_VISIBLE_DEVICES': ''}, cwd='/', start_new_session=True))
+        child = None
+        completed = False
         try:
+            child = await asyncio.shield(spawn)
             async with asyncio.timeout(60):
                 child.stdin.write(data)
                 await child.stdin.drain()
@@ -25,18 +42,30 @@ class LocalSpeech:
                     if len(result) + len(chunk) > limit:
                         raise ValueError('Speech output limit')
                     result.extend(chunk)
-                if await child.wait():
+                code = await child.wait()
+                completed = True
+                if code:
                     raise ValueError('Speech engine unavailable')
                 return bytes(result)
         finally:
-            if child.returncode is None:
-                child.kill()
-                await child.stdout.read()
-                await child.wait()
+            if not completed:
+                if child is None and not spawn.cancelled():
+                    # A fast wrapper can start before the pipe handshake completes.
+                    with suppress(OSError):
+                        child = await spawn
+                if child is not None:
+                    # Only the session created above, including children holding the PCM pipe.
+                    with suppress(ProcessLookupError):
+                        os.killpg(child.pid, signal.SIGKILL)
+                    child.stdin.close()
+                    async with asyncio.timeout(2):
+                        await child.wait()
 
     async def transcribe(self, number, pcm):
         if not pcm or len(pcm) % 2 or len(pcm) > 480000:
             raise ValueError('Invalid speech input')
+        if not has_speech_energy(pcm):
+            return ''
         buf = io.BytesIO()
         with wave.open(buf, 'wb') as wav:
             wav.setparams((1, 2, 16000, 0, 'NONE', ''))

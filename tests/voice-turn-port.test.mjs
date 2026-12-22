@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { setImmediate as tick } from "node:timers/promises";
 import { reviewedTurnPort } from "../extensions/pi-voice/turn-port.ts";
 
-function fixture() {
+function fixture(options) {
 	const branch = [{ type: "custom", id: "root" }], prompts = [], reviews = [], hooks = new Map();
 	const owner = new AbortController();
 	const flags = { authenticated: true, idle: true, trusted: true, queued: false, id: "original" };
@@ -20,7 +20,7 @@ function fixture() {
 			flags.idle = false;
 			branch.push({ id: `u${prompts.length}`, type: "message", message: { role: "user", content } });
 		},
-	});
+	}, options);
 	const emit = name => { for (const fn of hooks.get(name)) fn({ aborted: false }, ctx); };
 	function settle() {
 		branch.push({ id: `a${prompts.length}`, type: "message", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "answer" }] } });
@@ -116,6 +116,41 @@ test("authenticated Jim speech uses ordinary tagged user input, never tool grant
 	f.settle();
 	assert.equal((await answer).text, "answer");
 	assert(port.delivery(turn, "local-drained"));
+	port.close();
+});
+
+test("Matrix media survives text appends; busy speech and mixed replies never dispatch or play", async () => {
+	const f = fixture({ followAppends: true }), port = f.open({ current: () => true });
+	function append(id) {
+		f.branch.push({ id, type: "message", message: { role: "user", content: "typed" } });
+		assert(port.current());
+	}
+	function start(turnId) {
+		const turn = { callId: port.origin.callId, turnId };
+		assert(port.start(turn));
+		return turn;
+	}
+	append("while-listening");
+	f.flags.idle = false;
+	const busy = start(1);
+	f.flags.idle = true;
+	assert.equal(await port.review(busy, "dropped even after idle"), undefined);
+	assert.equal(await port.review(busy, "not replayed"), undefined);
+	const interrupted = start(2);
+	append("during-capture");
+	assert.equal(await port.review(interrupted, "dropped after append"), undefined);
+	assert.equal(f.prompts.length, 0);
+	const pending = port.review(start(3), "voice");
+	await tick();
+	append("during-reply");
+	f.settle();
+	assert.equal(await pending, undefined);
+	assert(port.current());
+	const next = port.review(start(4), "next voice");
+	await tick(); f.settle();
+	assert.equal((await next)?.text, "answer");
+	f.branch.splice(-2); // An actual rewind, not an append.
+	assert(!port.current());
 	port.close();
 });
 

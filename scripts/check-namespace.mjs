@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 const SCRIPT_DIR = fileURLToPath(new URL(".", import.meta.url));
 const ROOT = join(SCRIPT_DIR, "..");
 const EXTENSIONS_DIR = join(ROOT, "extensions");
+const VOICE_APP_DIR = join(ROOT, "voice-app");
 const PROMPTS_DIR = join(ROOT, "prompts");
 const BUILTINS_PATH = join(SCRIPT_DIR, "builtins.json");
 const COMMAND_REGEX = /\.registerCommand\(\s*["']([^"']+)["']/g;
@@ -28,14 +29,18 @@ function listFiles(dir, predicate) {
 	return files;
 }
 
-function collectExtensionCommands() {
-	return listFiles(EXTENSIONS_DIR, (path) => path.endsWith(".ts")).flatMap((path) => {
-		const text = readFileSync(path, "utf8");
-		return Array.from(text.matchAll(COMMAND_REGEX), (match) => ({
-			name: match[1],
-			source: relative(ROOT, path),
-		}));
-	});
+const SOURCE_DIRS = [EXTENSIONS_DIR, VOICE_APP_DIR];
+
+function collectSourceCommands() {
+	return SOURCE_DIRS.flatMap((dir) =>
+		listFiles(dir, (path) => path.endsWith(".ts")).flatMap((path) => {
+			const text = readFileSync(path, "utf8");
+			return Array.from(text.matchAll(COMMAND_REGEX), (match) => ({
+				name: match[1],
+				source: relative(ROOT, path),
+			}));
+		}),
+	);
 }
 
 function collectPromptCommands() {
@@ -51,7 +56,7 @@ function collectPromptCommands() {
 const { commands } = JSON.parse(readFileSync(BUILTINS_PATH, "utf8"));
 if (!Array.isArray(commands)) throw new Error("Expected a commands array in scripts/builtins.json.");
 const builtins = new Set(commands);
-const collisions = [...collectExtensionCommands(), ...collectPromptCommands()]
+const collisions = [...collectSourceCommands(), ...collectPromptCommands()]
 	.filter(({ name }) => builtins.has(name))
 	.sort((a, b) => a.name.localeCompare(b.name) || a.source.localeCompare(b.source));
 

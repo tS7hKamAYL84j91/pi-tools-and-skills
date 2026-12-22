@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { createInterface } from "node:readline/promises";
 import { MAX_VOICE_REPLY, type VoiceReasoning } from "../lib/voice.ts";
-import { checkBundle, localSpeech } from "../lib/voice-local.ts";
+import { localSpeech } from "../lib/voice-local.ts";
 import type { startVoiceApp } from "./index.ts";
 
 // A delayed paste must never become the next turn's answer. No commands or Pi API here.
@@ -23,7 +23,7 @@ async function reviewedReply(ui: ReturnType<typeof createInterface>, text: strin
 
 export async function launchLocal(start: typeof startVoiceApp, bundle: string, directory: string, mode: "--local-readback" | "--reviewed" | "--pi-local") {
 	if (!process.stdin.isTTY || !process.stderr.isTTY || !/^\/tmp\/pi-voice-[a-z0-9_]{8}$/.test(directory)) throw new Error("Interactive desktop required");
-	checkBundle(bundle);
+	const speech = localSpeech(bundle);
 	const reviewed = mode === "--reviewed";
 	const prefix = randomBytes(6).toString("hex");
 	let turn = 0;
@@ -41,7 +41,7 @@ export async function launchLocal(start: typeof startVoiceApp, bundle: string, d
 		if (answer !== "LISTEN") { ui.close(); return; }
 		pi = await backend?.createPiVoice();
 		start(directory, {
-			speech: localSpeech(bundle), signal: owner.signal, current: () => !owner.signal.aborted,
+			speech, signal: owner.signal, current: () => !owner.signal.aborted,
 			reasoning: {
 				async answer(text, signal, deliver) {
 					if (pi) return pi.answer(text, signal, deliver);

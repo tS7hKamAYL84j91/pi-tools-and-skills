@@ -132,11 +132,12 @@ describe("MatrixJsSdkAdapter sdk logger", () => {
 		expect(onLog).not.toHaveBeenCalled();
 	});
 
-	it("routes runtime loglevel child loggers through the same filter", async () => {
-		// matrix-js-sdk derives console-bound child loggers from `logger.getChild`
-		// (loglevel registry names "matrix-[…]"); those bypass the client logger.
-		const { onLog } = await startWithLogger();
+	it("rebuilds cached runtime loglevel child loggers without changing the general factory", async () => {
+		// New SDK children inherit the SDK logger; existing children must be rebuilt.
 		const rtc = loglevel.getLogger("matrix-[MatrixRTCSession !room:matrix.org m.call#ROOM]");
+		const factory = loglevel.methodFactory;
+		const { onLog } = await startWithLogger();
+		expect(loglevel.methodFactory).toBe(factory);
 		rtc.debug("No membership changes detected for room !room:matrix.org");
 		rtc.info("Leaving call session in room !room:matrix.org");
 		rtc.error("MembershipManager encountered an unrecoverable error:", new Error("boom"));
