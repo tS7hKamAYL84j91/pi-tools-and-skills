@@ -21,6 +21,7 @@ import type { MatrixRoomMessageEvent } from "./attachments.js";
 import { createAttachmentDownloadResources } from "./attachment-download.js";
 import { markdownToMatrixContent } from "./markdown.js";
 import { addressesOwnUserIds, mentionedUserIds, mentionsAgent } from "./mention.js";
+import { sendMatrixAttachment } from "./outbound.js";
 import { BoundedRecentSet } from "./resource-bounds.js";
 import type { AttachmentDownloadResources } from "./resource-bounds.js";
 import type { MatrixConfig } from "./types.js";
@@ -95,6 +96,7 @@ export class MatrixBridgeClient {
 	private readonly downloadResources: AttachmentDownloadResources;
 	private lastReadRoomId: string | null = null;
 	private lifecycleController = new AbortController();
+	private sendingAttachment = false;
 
 	constructor(
 		private config: MatrixConfig,
@@ -254,9 +256,9 @@ export class MatrixBridgeClient {
 	 * The unread buffer was consumed (message_read). Let the adapter advance the
 	 * durable sync cursor it was holding back while messages were only in memory.
 	 */
-	noteInboundConsumed(roomId: string): void {
+	noteInboundConsumed(roomId: string, eventIds?: readonly string[]): void {
 		this.lastReadRoomId = roomId;
-		void this.adapter.flushCursor?.();
+		void this.adapter.flushCursor?.(eventIds);
 	}
 
 	/** Send a text message to the configured/bound room. */
@@ -268,6 +270,16 @@ export class MatrixBridgeClient {
 				: "Matrix room is not configured yet; send the bot a DM first.");
 		}
 		return this.sendTo(roomId, text);
+	}
+
+	/** Direct private-room attachment; never operates on the incoming reply cursor. */
+	async sendAttachment(message: string, name: string, signal?: AbortSignal): Promise<{ eventId: string }> {
+		if (this.sendingAttachment || !this.connected) throw new Error("Matrix attachment unavailable");
+		const lifetime = this.lifecycleController.signal;
+		this.sendingAttachment = true;
+		try {
+			return await sendMatrixAttachment(this.config, message, name, signal ? AbortSignal.any([signal, lifetime]) : lifetime);
+		} finally { this.sendingAttachment = false; }
 	}
 
 	/** Send a text message to an explicit Matrix room. */

@@ -13,6 +13,7 @@ import type {
 	MatrixMembershipEvent,
 	SyncStateStore,
 } from "./adapter.js";
+import { MAX_SYNC_CONSUMED_IDS, MAX_SYNC_EVENT_ID_LENGTH } from "./adapter.js";
 import { BoundedTaskSet } from "./resource-bounds.js";
 import type { MatrixConfig } from "./types.js";
 
@@ -141,8 +142,11 @@ export class MatrixJsSdkAdapter implements MatrixClientAdapter {
 	private syncState: SyncStateStore;
 	/** Newest cursor the SDK reported, whether or not it is durable yet. */
 	private latestToken: string | null = null;
-	/** Cursor already written to the store. */
+	/** Cursor and recent-read version already written together to the store. */
 	private persistedToken: string | null = null;
+	private consumedEventIds = new Set<string>();
+	private consumedVersion = 0;
+	private persistedConsumedVersion = 0;
 	/** Serialises cursor writes so two sync events cannot interleave a save. */
 	private cursorWrites: Promise<void> = Promise.resolve();
 	/**
@@ -151,6 +155,8 @@ export class MatrixJsSdkAdapter implements MatrixClientAdapter {
 	 */
 	private canPersistCursor?: () => boolean;
 	private readonly callbackTasks = new BoundedTaskSet(MAX_CALLBACK_TASKS);
+	private pendingTimeline = 0;
+	private stopping = false;
 	/** Wall clock at start; only used to reject replay when no token was saved. */
 	private startWallClockMs = Date.now();
 	/**
@@ -167,19 +173,25 @@ export class MatrixJsSdkAdapter implements MatrixClientAdapter {
 	}
 
 	async start(config: MatrixConfig, callbacks: MatrixAdapterCallbacks): Promise<void> {
+		this.stopping = false;
 		this.callbackTasks.open();
 		this.callbacks = callbacks;
+		this.startWallClockMs = Date.now();
+		const checkpoint = await this.syncState.load();
+		const savedToken = checkpoint?.nextBatch;
+		this.consumedEventIds = new Set(checkpoint?.consumedEventIds);
+		this.consumedVersion = this.persistedConsumedVersion = 0;
 		const sdk = await this.loadSdk();
 		await silenceSdkGlobalLogger(callbacks.onLog);
 
 		const store = new sdk.MemoryStore();
-		this.startWallClockMs = Date.now();
-		const savedToken = await this.syncState.load();
 		this.resumedFromSavedToken = Boolean(savedToken);
 		this.latestToken = savedToken ?? null;
 		this.persistedToken = savedToken ?? null;
 		if (savedToken) {
 			store.setSyncToken(savedToken);
+			// The SDK reads this hook, not getSyncToken(), for its first HTTP /sync.
+			store.getSavedSyncToken = async () => savedToken;
 		}
 
 		this.client = sdk.createClient({
@@ -207,6 +219,7 @@ export class MatrixJsSdkAdapter implements MatrixClientAdapter {
 	}
 
 	async stop(): Promise<void> {
+		this.stopping = true;
 		const drainCallbacks = this.callbackTasks.closeAndDrain();
 		if (this.client) {
 			try {
@@ -216,6 +229,7 @@ export class MatrixJsSdkAdapter implements MatrixClientAdapter {
 			}
 		}
 		await drainCallbacks;
+		await this.cursorWrites;
 		this.client = undefined;
 		this.connected = false;
 		this.callbacks?.onConnectionChange?.(false);
@@ -319,19 +333,24 @@ export class MatrixJsSdkAdapter implements MatrixClientAdapter {
 			const token = data?.nextSyncToken ?? data?.next_batch;
 			if (typeof token !== "string" || token.length === 0) return;
 			this.latestToken = token;
-			// Do not advance the durable cursor past messages that only exist in this
-			// process's unread buffer: a restart would skip mail Jim sent while the
-			// agent was busy in a long turn. The transport flushes on drain.
-			if (this.canPersistCursor && !this.canPersistCursor()) return;
-			await this.persistCursor(token, callbacks);
+			await this.flushCursor();
 		});
 	}
 
-	/** Persist the newest observed cursor if it is still only in memory. */
-	async flushCursor(): Promise<void> {
+	/** Save cursor and consumed message IDs once the unread buffer has drained. */
+	async flushCursor(consumedEventIds: readonly string[] = []): Promise<void> {
+		for (const id of consumedEventIds) {
+			if (!id || id.length > MAX_SYNC_EVENT_ID_LENGTH || this.consumedEventIds.has(id)) continue;
+			if (this.consumedEventIds.size === MAX_SYNC_CONSUMED_IDS) {
+				const oldest = this.consumedEventIds.values().next().value;
+				if (oldest !== undefined) this.consumedEventIds.delete(oldest);
+			}
+			this.consumedEventIds.add(id);
+			this.consumedVersion++;
+		}
 		const token = this.latestToken;
-		if (!token || token === this.persistedToken) return;
-		if (this.canPersistCursor && !this.canPersistCursor()) return;
+		// Timeline callbacks may still be downloading mail before it reaches the unread buffer.
+		if (!token || this.stopping || this.pendingTimeline > 0 || (this.canPersistCursor && !this.canPersistCursor())) return;
 		await this.persistCursor(token, this.callbacks);
 	}
 
@@ -339,13 +358,13 @@ export class MatrixJsSdkAdapter implements MatrixClientAdapter {
 		token: string,
 		callbacks?: MatrixAdapterCallbacks,
 	): Promise<void> {
-		if (token === this.persistedToken) return this.cursorWrites;
 		this.cursorWrites = this.cursorWrites.then(async () => {
-			// Re-check inside the queue: an earlier write may have covered it.
-			if (token === this.persistedToken) return;
+			const version = this.consumedVersion;
+			if (token === this.persistedToken && version === this.persistedConsumedVersion) return;
 			try {
-				await this.syncState.save(token);
+				await this.syncState.save({ nextBatch: token, consumedEventIds: [...this.consumedEventIds] });
 				this.persistedToken = token;
+				this.persistedConsumedVersion = version;
 			} catch (err) {
 				callbacks?.onLog?.(`failed to persist sync token: ${(err as Error).message}`, "error");
 			}
@@ -382,25 +401,34 @@ export class MatrixJsSdkAdapter implements MatrixClientAdapter {
 			if (sender === config.userId) return;
 			const status = event.getStatus?.();
 			const isLocalEcho = status !== undefined && status !== null && status !== "SENT" && status !== null;
+			const eventId = event.getId?.() ?? `${Date.now()}`;
+			if (this.consumedEventIds.has(eventId)) return;
 			const timestampMs = event.getTs?.() ?? Date.now();
 			const normalised: MatrixInboundEvent = {
 				roomId: event.getRoomId?.() ?? `${config.userId}-unknown`,
 				sender: sender ?? "unknown",
-				eventId: event.getId?.() ?? `${Date.now()}`,
+				eventId,
 				timestampMs,
 				content: (rawEvent.content as Record<string, unknown>) ?? {},
 				isHistorical: this.isFreshInitialSyncReplay(timestampMs),
 				isLocalEcho,
 			};
-			this.runCallback("timeline", callbacks, () => callbacks.onMessage(normalised));
+			this.pendingTimeline++;
+			if (!this.runCallback("timeline", callbacks, async () => {
+				try { await callbacks.onMessage(normalised); }
+				finally {
+					this.pendingTimeline--;
+					if (this.pendingTimeline === 0) await this.flushCursor();
+				}
+			})) this.pendingTimeline--;
 		});
 	}
 
 	/**
 	 * Reject replayed history from a fresh initial sync (no saved token).
 	 *
-	 * With a saved cursor every returned event is new — including mail sent while
-	 * this process was down — so age alone must never discard it.
+	 * On a resumed cursor, consumed IDs suppress known duplicates. Age alone
+	 * must not discard unread mail sent while this process was down.
 	 */
 	private isFreshInitialSyncReplay(timestampMs: number): boolean {
 		return !this.resumedFromSavedToken && timestampMs < this.startWallClockMs;
@@ -410,7 +438,7 @@ export class MatrixJsSdkAdapter implements MatrixClientAdapter {
 		kind: "membership" | "timeline",
 		callbacks: MatrixAdapterCallbacks,
 		operation: () => void | Promise<void>,
-	): void {
+	): boolean {
 		const accepted = this.callbackTasks.tryRun(
 			operation,
 			(error) => callbacks.onLog?.(
@@ -421,6 +449,7 @@ export class MatrixJsSdkAdapter implements MatrixClientAdapter {
 		if (!accepted) {
 			callbacks.onLog?.(`Matrix ${kind} event dropped: callback queue overflow.`, "warning");
 		}
+		return accepted;
 	}
 
 	private waitForPrepared(sdk: AnySdk, timeoutMs: number): Promise<void> {

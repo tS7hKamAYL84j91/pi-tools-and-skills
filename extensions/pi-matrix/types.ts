@@ -66,6 +66,8 @@ export interface MatrixConfig {
 	trustedSenders: string[];
 	/** Explicit dev/test escape hatch for accepting any Matrix sender. */
 	allowAnySender: boolean;
+	/** Derived for trusted sessions with one eligible private binding; not an operator setting. */
+	outbox?: { directory: string; recipient: string };
 	/** Optional inbound rate/buffer policy. Defaults are applied when omitted. */
 	ingress: MatrixIngressConfig;
 }

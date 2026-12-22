@@ -7,6 +7,47 @@ alongside this extension for count-only notifications and the messaging tools. O
 `channelLabel` if different). Read supported attachments only when needed;
 never execute them.
 
+## Outbound attachments
+
+On Linux, an already-enabled Matrix channel in a trusted Pi project supports
+`message_send { channel: "matrix", attachment: "diagram.png" }` on an eligible
+private binding. Add `message: "Caption"` if wanted; otherwise Matrix displays
+the filename. Text-only messages and replies are unchanged.
+
+No feature settings are needed. Run `/matrix` for the local staging directory
+under `~/.pi/agent/matrix-outbox/`. It is stable per homeserver, bot, private
+room and recipient; a different binding gets a different directory. Any
+preview-era `outboundAttachments` setting is ignored, so old staged files are
+not picked up automatically.
+
+Stage finished files intended only for that room. For example, use
+`install -d -m 700 -- "$outbox"` on first use and
+`install -m 600 -- diagram.png "$outbox/diagram.png"` to copy a finished file.
+The outbox and file must be same-owner, and the attachment argument is only
+the flat filename, not a path or URL. Links are rejected. Files are capped at
+8 MiB; PNG, JPEG, PDF, Ogg and WebM require a matching suffix and signature.
+This is not a malware scanner. Use an atomic rename if another process is
+writing the staged file.
+
+Delivery uses only the configured HTTPS homeserver, its existing bot credential,
+and its explicit private `roomId` (never a shared room or a reply destination).
+The settings must name exactly one distinct trusted peer other than the bot,
+without `allowAnySender`; shared-only and ambiguous routes have no outbox.
+The homeserver must confirm the bot's
+identity and the room must be invite-only, not world-readable or encrypted,
+with exactly those two joined accounts and no pending invites. Room state is
+checked before upload and again before send; Matrix does not make that check
+atomic with event submission. This is not recipient-bound encryption; shared
+room history can expose earlier attachments to people admitted later. Do not
+use it for material the room's history policy must not retain. Redirects and
+automatic retries are disabled. A failure can leave an unreferenced upload or an unconfirmed event; inspect the
+room before retrying. No peer, human or room authority is granted by this option.
+
+The loaded extension supplies the tool; a process without this version cannot
+send an attachment through it. There is no separate live sender or login. For
+isolated validation, `tests/matrix-outbound-lab.mjs` uses the synthetic lab's
+actual Pi SDK tool and recipient sync, then verifies downloaded PNG bytes.
+
 ## Architecture
 
 ```text
@@ -79,6 +120,18 @@ Example:
 ## Status and recovery
 
 Run `/matrix` for a diagnostic summary of configuration, connection state, room, sender policy, unread count, the last safe error, and the next recovery action. In headless modes, the same summary is emitted as text rather than relying on TUI-only notifications.
+
+The sync checkpoint keeps the opaque cursor and up to 512 recently read event
+IDs together, scoped to the homeserver, account and configured rooms. This
+suppresses known duplicates without dropping resumed mail by age. Cursor writes
+wait for timeline processing and the unread buffer to drain. Matrix messages are
+not drained into an exiting agent's best-effort shutdown follow-up.
+
+The extension refuses an unreadable, corrupt, or mismatched checkpoint rather
+than clearing it. Restore a known-good checkpoint for the same binding with Pi
+stopped; do not delete it as an automatic retry. Legacy cursor-only files have
+no integrity, binding check, or replay history. Bounded deduplication is not
+exactly-once delivery or proof a server honored an old cursor.
 
 The footer distinguishes `not configured`, `token unavailable`, `connecting`, `connected`, `disconnected`, and `error`. Reconnect through `/reload`; the SDK owns its sync loop, so a separate retry command would create competing lifecycle ownership. Token values are redacted from diagnostics and SDK feedback.
 

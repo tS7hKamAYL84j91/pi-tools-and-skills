@@ -27,10 +27,18 @@ export interface MatrixMembershipEvent {
 	membership: "invite" | "join" | "leave" | "ban" | string;
 }
 
-/** Sync-state persistence contract. */
+export const MAX_SYNC_CONSUMED_IDS = 512;
+export const MAX_SYNC_EVENT_ID_LENGTH = 512;
+
+/** The cursor and recent consumed IDs are saved together; tokens stay opaque. */
+export interface MatrixSyncCheckpoint {
+	nextBatch: string;
+	consumedEventIds: readonly string[];
+}
+
 export interface SyncStateStore {
-	load(): Promise<string | null>;
-	save(token: string): Promise<void>;
+	load(): Promise<MatrixSyncCheckpoint | null>;
+	save(checkpoint: MatrixSyncCheckpoint): Promise<void>;
 	reset(): Promise<void>;
 }
 
@@ -51,7 +59,7 @@ export interface MatrixClientAdapter {
 	 * Persist the newest observed sync cursor now, when the adapter is holding it
 	 * back because unread messages are still buffered in memory.
 	 */
-	flushCursor?(): Promise<void>;
+	flushCursor?(consumedEventIds?: readonly string[]): Promise<void>;
 	/**
 	 * Expose SDK crypto capabilities only when end-to-end encryption is enabled.
 	 * For unencrypted deployments this is null.

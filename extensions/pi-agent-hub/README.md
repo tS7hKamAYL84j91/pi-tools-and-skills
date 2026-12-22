@@ -31,6 +31,8 @@ rename does not edit live settings.
 Use `agent_peek` without a target to discover visible peers, then
 `agent_send { name, message }` for a direct message. Use the qualified name
 shown by Hub when a peer has a namespace; ambiguous names are not routed.
+On an eligible trusted Matrix channel, `message_send` accepts an `attachment` filename and an optional `message` caption. Other channels reject the attachment without sending the text.
+
 Use `message_send { channel, message }` for a provisioned human channel, not
 for peer dispatch.
 

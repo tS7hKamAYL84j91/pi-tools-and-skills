@@ -17,7 +17,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { join } from "node:path";
 
 import { registerChannel, unregisterChannel, notifyChannel } from "../../lib/message-transport.js";
-import { loadMatrixConfig } from "./config.js";
+import { loadMatrixConfig, matrixOutboxFor } from "./config.js";
 import { FileSyncStateStore } from "./sync-state.js";
 import { MatrixJsSdkAdapter } from "./js-sdk-adapter.js";
 import { MatrixBridgeClient } from "./client.js";
@@ -105,6 +105,7 @@ export function installMatrixExtension(pi: ExtensionAPI, voice?: MatrixVoiceBoot
 		const projectSettingsPath = join(c.cwd, ".pi", "settings.json");
 		try {
 			config = loadMatrixConfig(projectSettingsPath);
+			if (config) config.outbox = c.isProjectTrusted?.() ? matrixOutboxFor(config) : undefined;
 			channelLabel = config?.channelLabel ?? "matrix";
 		} catch (err) {
 			lastError = sanitizeMatrixError(err instanceof Error ? err.message : String(err));
@@ -130,7 +131,8 @@ export function installMatrixExtension(pi: ExtensionAPI, voice?: MatrixVoiceBoot
 		client = new MatrixBridgeClient(
 			config,
 			new MatrixJsSdkAdapter(
-				new FileSyncStateStore({ storagePath: config.storagePath }),
+				new FileSyncStateStore({ storagePath: config.storagePath,
+					binding: [config.homeserver, config.userId, config.roomId ?? "", config.sharedRoomId ?? ""] }),
 				{ canPersistCursor: () => (transport?.pendingCount("") ?? 0) === 0 },
 			),
 		);
@@ -184,7 +186,9 @@ export function installMatrixExtension(pi: ExtensionAPI, voice?: MatrixVoiceBoot
 			`you'll be notified with a count. Call message_read to fetch them. Matrix attachments may include ` +
 			`local file paths; use read on image/PDF/file paths when needed, never execute attachments. ` +
 			`Reply via message_send. Keep replies concise — the human reads on a phone.`;
-		event.systemPromptOptions.sections["message-channel"] = hint;
+		event.systemPromptOptions.sections["message-channel"] = hint + (config?.outbox
+			? ` To send a Matrix attachment, stage the intended file in ${config.outbox.directory} and pass its filename as attachment to message_send.`
+			: "");
 	});
 
 	// ── /matrix command ───────────────────────────────────────
@@ -201,7 +205,9 @@ export function installMatrixExtension(pi: ExtensionAPI, voice?: MatrixVoiceBoot
 				unreadCount: transport?.pendingCount("") ?? 0,
 				lastError,
 			});
-			emitMatrixMessage(c, summary, state === "connected" ? "info" : "warning");
+			const outbox = config?.outbox;
+			emitMatrixMessage(c, outbox ? `${summary}\nOutbound attachment directory: ${outbox.directory}` : summary,
+				state === "connected" ? "info" : "warning");
 		},
 	});
 }

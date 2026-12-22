@@ -131,6 +131,8 @@ class MatrixIngressLimiter {
 }
 
 export class MatrixTransport implements MessageTransport {
+	// An exiting Hub's best-effort injection is not a read; leave mail on Matrix.
+	readonly skipDuringShutdown = true;
 	private buffer: Array<{ roomId: string; message: InboundMessage }> = [];
 	private channelLabel: string;
 	private client: MatrixBridgeClient;
@@ -190,13 +192,22 @@ export class MatrixTransport implements MessageTransport {
 		}
 	}
 
+	async sendAttachment(message: string, name: string, signal?: AbortSignal): Promise<DeliveryResult> {
+		try {
+			const { eventId } = await this.client.sendAttachment(message, name, signal);
+			return { accepted: true, immediate: true, reference: eventId };
+		} catch {
+			return { accepted: false, immediate: false, error: "Matrix attachment not confirmed. Check the private outbox and Matrix room; do not retry blindly." };
+		}
+	}
+
 	receive(_agentId: string): InboundMessage[] {
 		this.limiter.flushDiagnostic();
 		const buffered = this.buffer.splice(0);
 		const latest = buffered.at(-1);
 		if (latest) {
 			this.pendingReplyTo = { roomId: latest.roomId, eventId: latest.message.id };
-			this.client.noteInboundConsumed?.(latest.roomId);
+			this.client.noteInboundConsumed?.(latest.roomId, buffered.map(({ message }) => message.id));
 		}
 		return buffered.map(({ message }) => message);
 	}

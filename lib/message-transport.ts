@@ -129,6 +129,9 @@ export interface MessageTransport {
 		meta?: MessageMetadata,
 	): Promise<DeliveryResult>;
 
+	/** Optional: send one file from the private outbox to the channel's fixed route. */
+	sendAttachment?(message: string, name: string, signal?: AbortSignal): Promise<DeliveryResult>;
+
 	/** Return all pending inbound messages for `agentId`, oldest first. */
 	receive(agentId: string, mailboxPath?: string): InboundMessage[];
 

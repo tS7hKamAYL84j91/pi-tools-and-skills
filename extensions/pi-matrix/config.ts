@@ -5,6 +5,7 @@
  * configured token environment variable. This package never writes secrets.
  */
 
+import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { PI_SETTINGS_PATH, readPiSettingsKey } from "../../lib/pi-settings.js";
@@ -195,6 +196,20 @@ export function loadMatrixConfig(
 		allowAnySender,
 		ingress: resolveIngress(raw.ingress),
 	};
+}
+
+/** Default for a trusted session with an unambiguous private binding. Never read a path from settings. */
+export function matrixOutboxFor(config: MatrixConfig): MatrixConfig["outbox"] {
+	const { homeserver, userId, roomId, sharedRoomId, allowAnySender, trustedSenders } = config;
+	if (process.platform !== "linux" || !roomId || !/^![^\s/]{1,255}$/.test(roomId) ||
+		roomId === sharedRoomId || allowAnySender || !MXID.test(userId)) return;
+	const [recipient, ...others] = new Set(trustedSenders.filter(sender => sender !== userId));
+	if (!recipient || others.length || !MXID.test(recipient)) return;
+	const origin = URL.parse(homeserver);
+	if (!origin || origin.protocol !== "https:" || origin.username || origin.password ||
+		origin.pathname !== "/" || origin.search || origin.hash) return;
+	const binding = createHash("sha256").update(JSON.stringify([origin.origin, userId, roomId, recipient])).digest("hex");
+	return { directory: join(homedir(), ".pi", "agent", "matrix-outbox", binding), recipient };
 }
 
 function resolveIngress(raw: unknown): MatrixIngressConfig {
