@@ -48,7 +48,9 @@ function loadConfig(path: string, transports: readonly FederationTransport[]) {
 }
 
 function matchesRoot(record: Readonly<AgentRecord> | undefined, name: string): record is Readonly<AgentRecord> {
-	return record !== undefined && record.kind !== "external" && record.name === name && !record.parentId && !record.namespace && record.visibility !== "scoped";
+	// Match the local registry's case-insensitive ASCII names; wire addresses stay canonical.
+	return record !== undefined && record.kind !== "external" && /^[A-Za-z0-9-]+$/.test(record.name) &&
+		record.name.toLowerCase() === name && !record.parentId && !record.namespace && record.visibility !== "scoped";
 }
 
 /** An extension-local view; never inserts a federated address into the native registry. */

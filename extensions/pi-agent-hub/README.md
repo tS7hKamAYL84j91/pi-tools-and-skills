@@ -68,7 +68,7 @@ and configure the restricted receiver for each incoming route. Follow the
 set `PI_AGENT_HUB_FEDERATION_CONFIG` only for the participating native Pi root
 session, pointing at a private `0600` JSON file with `self`, `outbound`, and
 `inbound`. The agent part of `self` must match the native root's active local
-registry name exactly at startup. Renaming a mismatched root later cannot
+registry name in lowercase at startup (`Gravitas-Pending` → `spark/gravitas-pending`). Renaming a mismatched root later cannot
 activate federation; renaming a matched root away from the configured name
 blocks federation. Use distinct host labels, a dedicated source key for each route, a
 pinned host key in a private `known_hosts` file, and a receiver-owned private

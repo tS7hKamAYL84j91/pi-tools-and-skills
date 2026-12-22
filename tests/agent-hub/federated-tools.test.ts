@@ -199,6 +199,14 @@ describe("federated native tools", () => {
 		expect(mocks.sshSend).toHaveBeenCalledTimes(2);
 	});
 
+	it("binds mixed-case native root names to their canonical lowercase address", async () => {
+		record.name = "Gravitas-Pending";
+		config.self = "spark/gravitas-pending";
+		required(config.inbound[0]).to = config.self;
+		await start(config);
+		expect((await tool("agent_send", { name: from, message: "ping" })).details.status).toBe("accepted");
+	});
+
 	it("cannot activate by renaming a mismatched root after startup", async () => {
 		record.name = "wrong-root";
 		await start(config);
