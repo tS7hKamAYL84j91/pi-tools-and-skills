@@ -59,7 +59,7 @@ export class MessagingCore {
 		for (const [, transport] of getChannels()) {
 			count += transport.pendingCount(record.id);
 		}
-		return count;
+		return count + (this.config.federation?.()?.pendingCount() ?? 0);
 	}
 
 	schedulePoke(): void {
@@ -213,6 +213,11 @@ export class MessagingCore {
 			}
 			if (confirmations.length > 0) await Promise.all(confirmations);
 			if (pending.length > 0) transport.prune(record.id);
+		}
+		// Federated messages have provenance but no native sender identity or reconciliation authority.
+		if (!shutdown) {
+			const federation = this.config.federation?.();
+			if (federation) all.push(...await federation.read());
 		}
 		return all;
 	}

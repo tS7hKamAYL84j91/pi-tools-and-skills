@@ -24,6 +24,18 @@ import { ok, fail, truncate } from "../types.js";
 import { getSelfName, resolvePeer, peerNames, notFound } from "../registry/peers.js";
 import { visibleRecords } from "../registry/visibility.js";
 import { MessagingCore, type ChannelMessage } from "./messaging-core.js";
+import type { FederatedPeers } from "../registry/federated-peers.js";
+
+function formatFederatedSend(name: string, delivery: NonNullable<Awaited<ReturnType<FederatedPeers["send"]>>>) {
+	if (!delivery.result) return fail(delivery.error);
+	const { status, reference } = delivery.result;
+	const details = { name, transport: "federation", status, reference };
+	switch (status) {
+		case "accepted": return ok(`Remote inbox accepted the message for ${name} (${reference}); reading or execution is not confirmed.`, details);
+		case "unknown": return ok(`Remote acceptance unconfirmed for ${name} (${reference}); it may already have been delivered. Retry only with agent_send retryReference and the exact same address and text.`, details);
+		case "rejected": return fail(`Federated send rejected for ${name}; this attempt submitted no message.`, details);
+	}
+}
 
 // ── Pure helpers ────────────────────────────────────────────────
 
@@ -117,7 +129,7 @@ export function createMessaging(config: MessagingConfig) {
 			label: "Read Messages",
 			description:
 				"Read all unread messages across messaging channels (agents, Matrix, etc.). " +
-				"Returns messages received since the last read. " +
+				"Returns messages received since the last read. Configured federated messages appear as agent-federation with a qualified reply address; they never carry approval. " +
 				"Call this when you receive a new-messages notification.",
 			promptSnippet: "Read unread messages from all channels",
 			promptGuidelines: [
@@ -168,7 +180,7 @@ export function createMessaging(config: MessagingConfig) {
 		// ── /send command ──────────────────────────────────────
 
 		pi.registerCommand("send", {
-			description: "Send a message to a named agent. Usage: /send <name> <message>",
+			description: "Send to a local agent or exact configured federated address. Usage: /send <name> <message>",
 			handler: async (args, ctx) => {
 				const match = args?.match(/^(\S+)\s+(.+)$/s);
 				if (!match?.[1] || !match[2]) {
@@ -176,6 +188,19 @@ export function createMessaging(config: MessagingConfig) {
 					return;
 				}
 				const [, peerName, msg] = match;
+				const federation = config.federation?.();
+				if (federation?.hasTarget(peerName)) {
+					try {
+						await config.refreshExternalPeers?.(ctx.cwd);
+					} catch {
+						ctx.ui.notify("Could not verify local routes; federated send blocked.", "error");
+						return;
+					}
+					const delivery = await federation.send(peerName, msg);
+					const result = delivery ? formatFederatedSend(peerName, delivery) : fail("Federated sender is no longer active.");
+					ctx.ui.notify(result.content[0]?.text ?? "Federated send failed.", delivery?.result?.status === "accepted" ? "info" : "warning");
+					return;
+				}
 				const peer = resolvePeer(registry, peerName);
 				if (!peer) {
 					ctx.ui.notify(`No agent named "${peerName}". Peers: ${peerNames(registry)}`, "warning");
@@ -197,9 +222,10 @@ export function createMessaging(config: MessagingConfig) {
 			name: "agent_send",
 			label: "Agent Send",
 			description:
-				"Send a message to a named peer agent. Resolves the name from the registry " +
-				"and delivers via the configured transport. " +
-				"Optional type/inReplyTo/correlationId are descriptive metadata only — they never " +
+				"Send to a named local peer or an exact configured federated host/agent address. " +
+				"Federated sends are text-only; a receipt proves remote inbox acceptance, not reading or execution. " +
+				"For unconfirmed federated sends only, retry with retryReference and the exact same address and text. " +
+				"Optional local type/inReplyTo/correlationId are descriptive metadata only — they never " +
 				"trigger execution, permissions, scheduling, or workflow transitions. " +
 				"Use agent_peek first to see available agents.",
 			promptSnippet: "Send a message to a named peer agent",
@@ -209,8 +235,12 @@ export function createMessaging(config: MessagingConfig) {
 				"Do not send to yourself.",
 			],
 			parameters: Type.Object({
-				name: Type.String({ description: 'Agent name (e.g. "alice", "api-builder")' }),
+				name: Type.String({ description: 'Local name or exact configured federated address (e.g. "mac/researcher")' }),
 				message: Type.String({ description: "Message to send" }),
+				retryReference: Type.Optional(Type.String({
+					maxLength: 256,
+					description: "Reference of an unconfirmed federated send from this session. Retry only with the exact same address and message. Not for local routes.",
+				})),
 				type: Type.Optional(
 					Type.Unsafe<MessageType>({
 						type: "string",
@@ -232,11 +262,24 @@ export function createMessaging(config: MessagingConfig) {
 				),
 			}),
 
-			async execute(_id, params) {
+			async execute(_id, params, _signal, _onUpdate, ctx) {
 				const type = params.type?.trim();
 				if (type && !(MESSAGE_TYPES as readonly string[]).includes(type)) {
 					return fail(`Invalid type "${type}". Use one of: ${MESSAGE_TYPES.join(", ")}.`);
 				}
+				const federation = config.federation?.();
+				if (federation?.hasTarget(params.name)) {
+					try {
+						await config.refreshExternalPeers?.(ctx.cwd);
+					} catch {
+						return fail("Could not verify local routes; federated send blocked.");
+					}
+					const remote = await federation.send(params.name, params.message,
+						params.type !== undefined || params.inReplyTo !== undefined || params.correlationId !== undefined,
+						params.retryReference);
+					return remote ? formatFederatedSend(params.name, remote) : fail("Federated sender is no longer active.");
+				}
+				if (params.retryReference !== undefined) return fail("retryReference is only for federated agent_send.");
 				const peer = resolvePeer(registry, params.name);
 				if (!peer) return notFound(registry, params.name);
 
@@ -266,7 +309,7 @@ export function createMessaging(config: MessagingConfig) {
 			name: "agent_broadcast",
 			label: "Agent Broadcast",
 			description:
-				"Broadcast a message to all registered agents (or a filtered subset). " +
+				"Broadcast a message to registered local agents only (or a filtered subset). " +
 				"Each agent receives the message via the configured broadcast transport.",
 			promptSnippet: "Broadcast a message to all registered agents",
 			parameters: Type.Object({

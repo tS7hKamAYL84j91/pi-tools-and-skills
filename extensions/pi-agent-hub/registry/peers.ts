@@ -11,6 +11,7 @@ import type { Registry } from "../types.js";
 import { agentBaseName, agentDisplayName, findAgentByDisplayName } from "../../../lib/agent-names.js";
 import { isReservedName, reservedNamesFor } from "./namespace-ownership.js";
 import { visibleRecords } from "./visibility.js";
+import type { FederatedPeerStatus } from "./federated-peers.js";
 
 /** Get the current agent's display name (namespace-qualified for helpers). */
 export function getSelfName(registry: Registry): string {
@@ -67,4 +68,18 @@ export function notFound(registry: Registry, name: string) {
 		`No agent named "${name}". Known peers: ${peerNames(registry)}`,
 		{ name, error: "not_found" },
 	);
+}
+
+function formatFederatedPeer(peer: FederatedPeerStatus) {
+	const explanation = peer.availability === "collision" ? " (local route also claims this address; neither route is usable)"
+		: peer.availability === "exact_address_required" ? " (use the exact qualified address shown)" : "";
+	return `${peer.name}: ${peer.availability}${explanation}`;
+}
+
+export function inspectFederatedPeer(peer: FederatedPeerStatus) {
+	return ok(`${formatFederatedPeer(peer)}. Federation reports delivery observations, not agent process health or session activity.`, { federated: [peer] });
+}
+
+export function formatFederatedPeers(peers: FederatedPeerStatus[]) {
+	return `\n\nFederated routes (not process health):\n${peers.map((peer) => `  ${formatFederatedPeer(peer)}`).join("\n")}`;
 }

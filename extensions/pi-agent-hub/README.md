@@ -21,9 +21,9 @@ rename does not edit live settings.
 
 | Tool | Purpose |
 | --- | --- |
-| `message_read` / `message_send` | Read and send messages across registered channels such as Matrix, AgentMail, and the agent transport. Sending depends on channel configuration. |
-| `agent_send` / `agent_broadcast` | Send direct or broadcast messages to registered peer agents. |
-| `agent_peek` / `agent_status` | Inspect peer activity and health; `agent_status` includes privacy-preserving aggregate counts for actionable states and pending messages. |
+| `message_read` / `message_send` | Read inboxes, including configured federated messages, and send via registered channels. For agent-to-agent replies use `agent_send`, not `message_send`. |
+| `agent_send` / `agent_broadcast` | Send directly to a local peer or exact configured federated address. Broadcast is local only. |
+| `agent_peek` / `agent_status` | Inspect local activity and health; list opted-in federated addresses and delivery observations separately. Local `agent_status` includes aggregate counts for actionable states and pending messages. |
 | `get_name` / `set_name` | Read or set this session's display/registry name. |
 
 ### Agent workflow
@@ -52,9 +52,65 @@ entries may fall outside the tail.
 
 - `/agents` — open the agent overlay for status, detail, direct messages, and stop/kill controls. The list fits the terminal: at 12–13 rows the status block is dropped, and below 12 rows the overlay reports that the terminal is too short instead of opening clipped.
 - `/agents external register <label>` and `/agents external list` — provision or look up an external mailbox UUID in the workspace. Registration does not make a lead claim. See [mailbox provisioning for managed panes](../../agent-hub-pane/README.md#provision-the-mailbox-uuids).
-- `/send` — send a direct peer message from the command line.
+- `/send <name> <message>` — send a direct peer message from the command line, including to an exact configured federated address.
 - `/panopticon-reconcile on|off` — toggle reconciliation follow-up notifications.
 - `/agent-list-mode` and `/agents-mode` — adjust agent list display mode.
+
+## SSH federation (opt-in)
+
+[Architecture diagram and two-machine test](../../docs/agent-hub-federation.md). SSH implements the `FederationTransport` interface; it is currently the only installed adapter.
+
+By default Agent Hub is local only. On each host, install the same extension
+and configure the restricted receiver for each incoming route. Follow the
+[launch configuration and receiver contract](../../docs/agent-hub-federation-interface.md):
+set `PI_AGENT_HUB_FEDERATION_CONFIG` only for the participating native Pi root
+session, pointing at a private `0600` JSON file with `self`, `outbound`, and
+`inbound`. The agent part of `self` must match the native root's active local
+registry name exactly at startup. Renaming a mismatched root later cannot
+activate federation; renaming a matched root away from the configured name
+blocks federation. Use distinct host labels, a dedicated source key for each route, a
+pinned host key in a private `known_hosts` file, and a receiver-owned private
+Maildir per incoming route. The receiver descriptor and the receiving session's
+`inbound` entry must match. Launch or reload each root with its own config;
+project settings and scoped children do not enable federation.
+
+- `agent_peek` lists configured outbound addresses (for example `mac/researcher`),
+  not a copy of the other host's registry. Send using `agent_send` or `/send`
+  with the exact address. If that address also claims a local route, neither
+  route is used. Bare names keep their local meanings.
+- For a new message, call `message_read` after the usual unread notification.
+  `agent-federation` records include the configured qualified `from` and the
+  receipt reference as `id`, never a local `senderId` or operator approval.
+  Reply to `from` with `agent_send`; the reverse route must also be configured.
+  Federation accepts plain UTF-8 text up to 4 KiB. It does not carry attachments
+  or the optional local `type`, `inReplyTo`, and `correlationId` fields.
+- `agent_status` reports federation separately from local process health. A
+  confirmed receipt is `reachable`, an uncertain attempt `unconfirmed`, and
+  a delivery observation older than five minutes `stale`. Before a send, the
+  route is `unknown`; there are no network probes. No remote activity, PID,
+  private path, process control, forwarding, human channels, or broadcast is
+  exposed through federation.
+- A matching SSH receipt confirms durable acceptance by the remote inbox, not
+  that the agent read the message or ran anything. An unconfirmed send may
+  already be delivered. Do not resend it as a new message: call `agent_send`
+  with the exact same `name` and `message` and set `retryReference` to the
+  unconfirmed receipt reference. Hub keeps up to 64 such references in memory
+  for that session; retry is not available after reload or from a local route.
+  There is no durable outbound queue or automatic retry. The receiver
+  deduplicates replays even after a read. Retain the route Maildir's `cur`
+  entries as replay records; do not put it
+  under native Hub's ephemeral registry or prune it as a local inbox. A crash
+  after acknowledging a read but before the tool returns can leave the message
+  only in `cur` for operator recovery.
+
+Verify each direction with `agent_peek`, `agent_send`, and then `message_read` on
+its recipient, comparing the receipt reference and qualified `from`. From the
+repo root, run the isolated two-host SSH smoke test with
+`bash tests/agent-hub/federation-docker/run.sh`. To revoke an incoming route,
+remove its forced-command key on that receiver; remove the
+paired outbound configuration and reload. To roll back the extension feature,
+remove the launch environment variable and reload; preserve existing incoming
+mail and receipt files for recovery.
 
 ## Operator-declared external routes
 

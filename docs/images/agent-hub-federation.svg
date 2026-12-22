@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="1120" viewBox="0 0 800 1120" role="img" aria-labelledby="title desc">
+<title id="title">Federated Agent Hub</title>
+<desc id="desc">Alice sends to beta/bob using Agent Hub on Alpha. The route binds a transport. SSH is implemented; HTTP tunnelling is a future adapter. A receiver authenticates the route and deposits the message into a private inbox. Bob reads it through his local Agent Hub and replies over a separately configured reverse route.</desc>
+<defs>
+  <marker id="tip" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#1e625a"/></marker>
+  <style>
+    text { font: 23px 'DejaVu Sans',sans-serif; fill: #173044; }
+    .title { font-size: 38px; font-weight: bold; }
+    .label { font-weight: bold; font-size: 20px; letter-spacing: 2px; fill: #236558; }
+    .strong { font-weight: bold; }
+    .small { font-size: 19px; fill: #42596a; }
+    .paper { fill: white; stroke: #cbd8dd; stroke-width: 2; }
+    .flow { fill:none;stroke:#1e625a;stroke-width:3;marker-end:url(#tip); }
+  </style>
+</defs>
+<rect width="800" height="1120" fill="#f3f7f8"/>
+<text x="40" y="59" class="title">Federated Agent Hub</text>
+<text x="42" y="96" class="small">One message, two machines, no shared registry</text>
+<rect class="paper" x="40" y="130" width="630" height="244" rx="20"/>
+<text x="68" y="168" class="label">ALPHA  /  SENDER</text>
+<text x="68" y="214" class="strong">Alice → agent_send(“beta/bob”)</text>
+<path d="M90 230v34" class="flow"/>
+<text x="68" y="298" class="strong">Local Agent Hub</text>
+<text x="68" y="335" class="small">Check sender, destination and route policy.</text>
+<path d="M204 374v40" class="flow"/>
+<rect x="40" y="418" width="630" height="79" rx="14" fill="#164f49"/>
+<text x="355" y="467" text-anchor="middle" style="fill:white;font-weight:bold">FederationTransport · bind → send</text>
+<path class="flow" d="M204 497v37"/>
+<path d="M520 497v37" stroke="#8193a2" stroke-width="3" stroke-dasharray="6 5"/>
+<rect x="40" y="538" width="319" height="100" rx="14" fill="#d8f0e7" stroke="#409180" stroke-width="2"/>
+<text x="200" y="578" text-anchor="middle" class="strong">SSH · implemented</text>
+<text x="200" y="612" text-anchor="middle" class="small">Pinned host &amp; route key</text>
+<rect x="380" y="538" width="290" height="100" rx="14" fill="#f3f7f8" stroke="#8193a2" stroke-dasharray="7 6" stroke-width="2"/>
+<text x="525" y="578" text-anchor="middle" class="strong">HTTP tunnel</text>
+<text x="525" y="612" text-anchor="middle" class="small">Future adapter only</text>
+<path class="flow" d="M204 638v50"/>
+<rect class="paper" x="40" y="692" width="630" height="298" rx="20"/>
+<text x="68" y="732" class="label">BETA  /  RECEIVER</text>
+<text x="68" y="775" class="strong">Restricted receiver → private Maildir</text>
+<text x="68" y="809" class="small">Sender comes from the authenticated route.</text>
+<path class="flow" d="M90 827v36"/>
+<text x="68" y="902" class="strong">Local Agent Hub wakes Bob</text>
+<text x="68" y="941">message_read → from alpha/alice</text>
+<path class="flow" d="M670 908h44V218h-39"/>
+<text class="small" transform="translate(752 760) rotate(-90)">Reply via a separate reverse route</text>
+<text x="42" y="1043" class="strong">Receipt = stored in the destination inbox.</text>
+<text x="42" y="1080" class="small">Not proof of reading, execution or approval.</text>
+</svg>

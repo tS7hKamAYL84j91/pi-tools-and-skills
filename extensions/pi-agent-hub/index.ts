@@ -12,6 +12,7 @@ import {
 import { getMaildirTransport } from "../../lib/transports/maildir.js";
 import { createMessaging } from "./messaging/messaging.js";
 import { setupExternalPeerSource } from "./registry/external-peer-source.js";
+import type { FederatedPeers } from "./registry/federated-peers.js";
 import { setupHealth } from "./registry/health.js";
 import { setupPeek } from "./registry/peek.js";
 import { getSelfName } from "./registry/peers.js";
@@ -31,6 +32,8 @@ export default function setupPanopticon(pi: ExtensionAPI): void {
 	const registry = new Registry(selfId, () => pi.getSessionName());
 	const externalPeers = setupExternalPeerSource(pi, registry);
 	const listMode = createAgentListModeStore();
+	let federation: FederatedPeers | undefined;
+	const getFederation = () => federation;
 
 	// Set up modules — registers tools/commands, returns module handles
 	const operationalState = new OperationalStateStore(pi);
@@ -54,10 +57,12 @@ export default function setupPanopticon(pi: ExtensionAPI): void {
 	const messaging = createMessaging({
 		send: maildir,
 		broadcast: maildir,
+		federation: getFederation,
+		refreshExternalPeers: externalPeers.refresh,
 		onMessage: (text) => reconciler.handleInboundMessage(text),
 	})(pi, registry);
-	setupPeek(pi, registry, listMode);
-	setupHealth(pi, registry, listMode);
+	setupPeek(pi, registry, listMode, getFederation);
+	setupHealth(pi, registry, listMode, getFederation);
 	const ui = setupUI(pi, {
 		selfId,
 		registry,
@@ -73,6 +78,16 @@ export default function setupPanopticon(pi: ExtensionAPI): void {
 	pi.on("session_start", async (event, ctx) => {
 		await externalPeers.refresh(ctx.cwd);
 		registry.register(ctx);
+		const federationPath = process.env.PI_AGENT_HUB_FEDERATION_CONFIG;
+		if (federationPath !== undefined) {
+			try {
+				const { loadFederatedPeers } = await import("./registry/federated-peers.js");
+				const { sshTransport } = await import("./federation/ssh.js");
+				federation = loadFederatedPeers(federationPath, registry, [sshTransport]);
+			} catch {
+				ctx.ui.notify("Agent Hub federation disabled: invalid PI_AGENT_HUB_FEDERATION_CONFIG.", "warning");
+			}
+		}
 		operationalState.restore(ctx, event);
 		messaging.init(ctx);
 		reconciler.start(ctx);
@@ -122,6 +137,7 @@ export default function setupPanopticon(pi: ExtensionAPI): void {
 		reconciler.stop();
 		await messaging.drainAll();
 		messaging.dispose();
+		federation = undefined;
 		unregisterChannel("agent");
 		ui.stop();
 		registry.unregister();

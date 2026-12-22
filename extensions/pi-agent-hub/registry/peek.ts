@@ -17,6 +17,8 @@ import {
 	findAgentByDisplayName,
 } from "../../../lib/agent-names.js";
 import { filterAgentList, visibleRecords } from "./visibility.js";
+import { formatFederatedPeers, inspectFederatedPeer } from "./peers.js";
+import type { GetFederatedPeers } from "./federated-peers.js";
 
 // ── Setup ───────────────────────────────────────────────────────
 
@@ -24,14 +26,15 @@ export function setupPeek(
 	pi: ExtensionAPI,
 	registry: Registry,
 	listMode: AgentListModeStore,
+	getFederation?: GetFederatedPeers,
 ): void {
 	pi.registerTool({
 		name: "agent_peek",
 		label: "Agent Peek",
 		description:
-			"List agents discovered in the shared registry, or read the activity log of a specific agent. " +
-			"With no target: returns all registered agents and their status. " +
-			"With a target: reads the agent's recent session activity, not inbox replies.",
+			"List visible local agents and all configured federated addresses for this session. " +
+			"With a local target: read recent session activity, not inbox replies. " +
+			"With an exact federated address: report route availability only; no remote session activity is exposed.",
 		promptSnippet: "Discover agents or read a specific agent's activity log",
 		parameters: Type.Object({
 			target: Type.Optional(
@@ -49,15 +52,23 @@ export function setupPeek(
 
 		async execute(_toolCallId, params, _signal) {
 			const self = registry.getRecord();
-			const visible = visibleRecords(self, registry.readAllPeers());
+			const all = registry.readAllPeers();
+			const federation = getFederation?.();
+			if (params.target) {
+				const route = federation?.inspect(params.target, all);
+				if (route) return inspectFederatedPeer(route);
+			}
+			const visible = visibleRecords(self, all);
 			const records = params.target
 				? visible
 				: filterAgentList(self, visible, listMode.get(self));
 			const selfId = registry.selfId;
 
 			if (!params.target) {
+				const federated = federation?.list(all) ?? [];
+				const remote = federated.length ? formatFederatedPeers(federated) : "";
 				if (records.length === 0)
-					return ok("No agents registered.", { agents: [] });
+					return ok(`No agents registered.${remote}`, { agents: [], ...(federated.length ? { federated } : {}) });
 
 				const listing = records.map(
 					(r) =>
@@ -69,7 +80,7 @@ export function setupPeek(
 				);
 
 				return ok(
-					`${records.length} registered agent(s):\n${listing.join("\n")}\n\nUse agent_peek with an agent name to read their activity.\nUse agent_send to message a peer.`,
+					`${records.length} registered agent(s):\n${listing.join("\n")}${remote}\n\nUse agent_peek with a local agent name to read their activity.\nUse agent_send to message a peer.`,
 					{
 						agents: records.map((r) => ({
 							name: agentDisplayName(r, records),
@@ -85,6 +96,7 @@ export function setupPeek(
 							parentId: r.parentId,
 							visibility: r.visibility ?? "global",
 						})),
+						...(federated.length ? { federated } : {}),
 					},
 				);
 			}
