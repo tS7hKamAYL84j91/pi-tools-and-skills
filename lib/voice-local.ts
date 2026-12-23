@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { MAX_INPUT_BYTES, MAX_OUTPUT_BYTES, MAX_VOICE_TRANSCRIPT, type VoiceSpeech } from "./voice.ts";
+import { MAX_OUTPUT_BYTES, MAX_VOICE_TRANSCRIPT, type VoiceSpeech } from "./voice.ts";
 
 // Keep audio, transcripts and diagnostics out of argv, files and the Pi log.
 export function run(file: string, args: string[], input: Buffer, limit: number, signal: AbortSignal, finish?: AbortSignal): Promise<Buffer> {

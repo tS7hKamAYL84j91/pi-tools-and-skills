@@ -147,6 +147,7 @@ export function installVoiceExtension(pi: ExtensionAPI, options: {
 
 export { desktopAudio, localSpeech };
 export { selectSpeech } from "./providers.js";
+export { installReviewedVoice } from "./reviewed.js";
 export { installSpeakNext } from "./speak-next.js";
 
 export default function voice(pi: ExtensionAPI) {
@@ -156,8 +157,8 @@ export default function voice(pi: ExtensionAPI) {
 		get talkLab() { return pi.getFlag("voice-talk-lab") === true; },
 		get speech() {
 			const dir = pi.getFlag("voice-dir");
-			if (typeof dir !== "string" || !isAbsolute(dir)) return;
-			try { return localSpeech(dir); } catch { return; }
+			if (typeof dir !== "string" || !isAbsolute(dir)) return undefined;
+			try { return localSpeech(dir); } catch { return undefined; }
 		},
 		desktop: desktopAudio,
 	});

@@ -26,7 +26,7 @@ function fixture() {
 	};
 	room.connect = async (target, _, opts) => { assert.equal(target, url); assert.equal(opts.autoSubscribe, false); room.connected = true; };
 	room.disconnect = () => { room.closed = true; };
-	const sdk = { Room: class { constructor() { return room; } }, RoomEvent: events, Track: { Source: { Microphone: "microphone" } },
+	const sdk = { Room: function Room() { return room; }, RoomEvent: events, Track: { Source: { Microphone: "microphone" } },
 		async createLocalAudioTrack(opts) { assert.equal(opts.deviceId.exact, args.deviceId); assert.equal(opts.echoCancellation, true); return mic; } };
 	const access = { url, room: room.name, peer: peer.identity, authorized: (turn, sid) => (turn === 1 && sid === "voice") || (turn === 2 && sid === "second"), audioOnly: true, expiresAt: Date.now() + 60000, token: "fixture" };
 	const client = createDesktopVoiceClient({ sdk, approvedOrigin: origin, approvedUrl: url, roomName: room.name, peer: peer.identity,

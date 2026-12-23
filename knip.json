@@ -21,6 +21,9 @@
 	"tags": [
 		"-lintignore"
 	],
+	"ignoreBinaries": [
+		"python3"
+	],
 	"ignoreDependencies": [
 		"@termwright/pty"
 	]

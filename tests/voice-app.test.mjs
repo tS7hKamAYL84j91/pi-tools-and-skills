@@ -181,8 +181,10 @@ test("one reviewed connection survives delayed Pi, multiple corrections, interru
 	send({ type: "ready", version: 1 });
 	const mic = await receive();
 	function say(value) {
-		for (let i = 0; i < 58; i++) send({ type: "mic", id: mic.id, at: clock += 20,
-			pcm: Buffer.alloc(640, i < 16 ? value : 0).toString("base64") });
+		for (let i = 0; i < 58; i++) {
+			clock += 20;
+			send({ type: "mic", id: mic.id, at: clock, pcm: Buffer.alloc(640, i < 16 ? value : 0).toString("base64") });
+		}
 	}
 	async function approve(value) {
 		await until(() => reviews.length);
