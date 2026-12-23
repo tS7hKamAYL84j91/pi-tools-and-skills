@@ -1,4 +1,4 @@
-/** Matrix status, diagnostics, and safe error rendering helpers. */
+/** Matrix status text, diagnostic summary, and secret/ANSI error sanitisation. */
 
 import type { MatrixConfig } from "./types.js";
 
@@ -23,106 +23,81 @@ const SECRET_PATTERNS = [
 	/(access[_ -]?token["':=\s]+)[^\s,"']+/gi,
 ];
 
+const ESC = String.fromCharCode(27);
+const BEL = String.fromCharCode(7);
+const OSC_RE = new RegExp(`${ESC}\\][^${BEL}]*(?:${BEL}|${ESC}\\\\)`, "g");
+const CSI_RE = new RegExp(`${ESC}\\[[0-?]*[ -/]*[@-~]`, "g");
+const CTRL_RE = new RegExp(`[${String.fromCharCode(0)}-${String.fromCharCode(31)}${String.fromCharCode(127)}]`, "g");
+
+const CONNECTION_LABELS: Record<MatrixConnectionState, string> = {
+	not_configured: "not configured",
+	token_unavailable: "token unavailable",
+	connecting: "connecting",
+	connected: "connected",
+	disconnected: "disconnected",
+	error: "connection failed",
+};
+
+const STATUS_LABELS: Record<MatrixConnectionState, string> = {
+	not_configured: "not configured",
+	token_unavailable: "token unavailable",
+	connecting: "connecting",
+	connected: "connected",
+	disconnected: "disconnected",
+	error: "error",
+};
+
+const RECOVERY_HINTS: Record<Exclude<MatrixConnectionState, "connected">, string> = {
+	not_configured: "add a pi-matrix block to .pi/settings.json, set the token env var, then run /reload",
+	token_unavailable: "set the configured Matrix token environment variable, then run /reload",
+	connecting: "wait for sync; if it stalls, verify homeserver, network, and credentials, then run /reload",
+	disconnected: "run /reload to restart the Matrix client; if it repeats, verify homeserver and credentials",
+	error: "fix the reported Matrix error, then run /reload to reconnect",
+};
+
 /** Remove secrets and terminal control sequences before displaying an SDK error. */
 export function sanitizeMatrixError(message: string | null | undefined): string | null {
-	if (!message) {
-		return null;
+	if (!message) return null;
+	let out = message;
+	for (const re of SECRET_PATTERNS) {
+		out = out.replace(re, (_m: string, prefix?: string) => `${prefix ?? ""}[redacted]`);
 	}
-
-	let sanitized = message;
-	for (const pattern of SECRET_PATTERNS) {
-		sanitized = sanitized.replace(pattern, (_match: string, prefix?: string) => `${prefix ?? ""}[redacted]`);
-	}
-
-	const escapeCharacter = String.fromCharCode(27);
-	const bell = String.fromCharCode(7);
-	sanitized = [...sanitized
-		.replace(new RegExp(`${escapeCharacter}\\][^${bell}]*(?:${bell}|${escapeCharacter}\\\\)`, "g"), "")
-		.replace(new RegExp(`${escapeCharacter}\\[[0-?]*[ -/]*[@-~]`, "g"), "")]
-		.map((character) => {
-			const code = character.charCodeAt(0);
-			return code < 32 || code === 127 ? " " : character;
-		})
-		.join("")
-		.trim();
-	return sanitized.length <= 500 ? sanitized : `${sanitized.slice(0, 499)}…`;
+	out = out.replace(OSC_RE, "").replace(CSI_RE, "").replace(CTRL_RE, " ").trim();
+	return out.length <= 500 ? out : `${out.slice(0, 499)}…`;
 }
 
-export function classifyMatrixConfigError(message: string): MatrixConnectionState {
-	return /env var "[^"]+" is not set/.test(message) ? "token_unavailable" : "error";
-}
+export const classifyMatrixConfigError = (message: string): MatrixConnectionState =>
+	/env var "[^"]+" is not set/.test(message) ? "token_unavailable" : "error";
 
 export function matrixStatusText(input: MatrixDiagnosticInput): string {
-	const unreadTag = input.unreadCount > 0 ? ` msg:${input.unreadCount}` : "";
-	switch (input.state) {
-		case "not_configured":
-			return "pi-matrix: not configured";
-		case "token_unavailable":
-			return "pi-matrix: token unavailable";
-		case "connecting":
-			return "pi-matrix: connecting";
-		case "connected":
-			return `pi-matrix: connected${unreadTag}`;
-		case "disconnected":
-			return `pi-matrix: disconnected${unreadTag}`;
-		case "error":
-			return "pi-matrix: error";
-	}
+	const showUnread = input.state === "connected" || input.state === "disconnected";
+	const unread = showUnread && input.unreadCount > 0 ? ` msg:${input.unreadCount}` : "";
+	return `pi-matrix: ${STATUS_LABELS[input.state]}${unread}`;
 }
 
 export function matrixDiagnosticSummary(input: MatrixDiagnosticInput): string {
-	const configured = input.config || input.state !== "not_configured" ? "yes" : "no";
-	const room = input.config?.roomId ?? "DM/latest inbound room";
-	const policy = input.config
-		? input.config.allowAnySender
+	const { config, state, unreadCount } = input;
+	const room = config?.roomId && config.sharedRoomId
+		? `${config.roomId} (shared: ${config.sharedRoomId})`
+		: config?.roomId ?? config?.sharedRoomId ?? "DM/latest inbound room";
+	const policy = !config
+		? "unavailable until config loads"
+		: config.allowAnySender
 			? "any sender (explicit dev/test override)"
-			: input.config.trustedSenders.length > 0
-				? `${input.config.trustedSenders.length} trusted sender(s)`
-				: "deny all senders"
-		: "unavailable until config loads";
-	const lastError = sanitizeMatrixError(input.lastError) ?? "none";
+			: config.trustedSenders.length > 0
+				? `${config.trustedSenders.length} trusted sender(s)`
+				: "deny all senders";
+	const recovery = state === "connected"
+		? unreadCount > 0 ? "call message_read to fetch unread messages" : "no action needed"
+		: RECOVERY_HINTS[state];
 	return [
 		"Matrix diagnostic summary",
-		`- configured: ${configured}`,
-		`- connection: ${connectionLabel(input.state)}`,
+		`- configured: ${config || state !== "not_configured" ? "yes" : "no"}`,
+		`- connection: ${CONNECTION_LABELS[state]}`,
 		`- room: ${room}`,
 		`- sender policy: ${policy}`,
-		`- unread: ${input.unreadCount}`,
-		`- last error: ${lastError}`,
-		`- recovery: ${recoveryAction(input)}`,
+		`- unread: ${unreadCount}`,
+		`- last error: ${sanitizeMatrixError(input.lastError) ?? "none"}`,
+		`- recovery: ${recovery}`,
 	].join("\n");
-}
-
-function connectionLabel(state: MatrixConnectionState): string {
-	switch (state) {
-		case "not_configured":
-			return "not configured";
-		case "token_unavailable":
-			return "token unavailable";
-		case "connecting":
-			return "connecting";
-		case "connected":
-			return "connected";
-		case "disconnected":
-			return "disconnected";
-		case "error":
-			return "connection failed";
-	}
-}
-
-function recoveryAction(input: MatrixDiagnosticInput): string {
-	switch (input.state) {
-		case "not_configured":
-			return "add a pi-matrix block to .pi/settings.json, set the token env var, then run /reload";
-		case "token_unavailable":
-			return "set the configured Matrix token environment variable, then run /reload";
-		case "connecting":
-			return "wait for sync; if it stalls, verify homeserver, network, and credentials, then run /reload";
-		case "connected":
-			return input.unreadCount > 0 ? "call message_read to fetch unread messages" : "no action needed";
-		case "disconnected":
-			return "run /reload to restart the Matrix client; if it repeats, verify homeserver and credentials";
-		case "error":
-			return "fix the reported Matrix error, then run /reload to reconnect";
-	}
 }

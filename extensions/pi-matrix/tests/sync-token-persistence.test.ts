@@ -11,9 +11,29 @@
 import { describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
+	lastStore: undefined as
+		| {
+			token: string | null;
+			setSyncToken: (token: string) => void;
+			getSyncToken: () => string | null;
+			getSavedSyncToken: () => Promise<string | null>;
+		}
+		| undefined,
 	sdk: {
 		MemoryStore: class {
-			setSyncToken(_token: string) {}
+			token: string | null = null;
+			constructor() {
+				mocks.lastStore = this;
+			}
+			setSyncToken(token: string) {
+				this.token = token;
+			}
+			getSyncToken() {
+				return this.token;
+			}
+			getSavedSyncToken(): Promise<string | null> {
+				return Promise.resolve(null);
+			}
 		},
 		createClient: vi.fn(),
 		ClientEvent: { Sync: "sync" },
@@ -29,6 +49,8 @@ import { MatrixBridgeClient } from "../client.js";
 import { MatrixTransport } from "../transport.js";
 import type { MatrixAdapterCallbacks, MatrixClientAdapter, MatrixInboundEvent } from "../adapter.js";
 import type { MatrixConfig } from "../types.js";
+
+const waitFor = <T>(fn: () => T | Promise<T>) => vi.waitFor(fn, { interval: 1 });
 
 type Handler = (...args: unknown[]) => unknown;
 
@@ -128,14 +150,14 @@ describe("MatrixJsSdkAdapter sync cursor persistence", () => {
 			nextSyncToken: "s_1_2_3",
 			catchingUp: false,
 		});
-		await vi.waitFor(() => expect(saveFn).toHaveBeenCalled());
+		await waitFor(() => expect(saveFn).toHaveBeenCalled());
 		expect(saveCalls).toEqual(["s_1_2_3"]);
 	});
 
 	it("still accepts the legacy raw next_batch body", async () => {
 		const { client, saveCalls } = await startHarness(null);
 		client.emit("sync", "SYNCING", "PREPARED", { next_batch: "legacy_token" });
-		await vi.waitFor(() => expect(saveCalls).toEqual(["legacy_token"]));
+		await waitFor(() => expect(saveCalls).toEqual(["legacy_token"]));
 	});
 
 	it("saves once per distinct cursor and skips repeats", async () => {
@@ -143,7 +165,7 @@ describe("MatrixJsSdkAdapter sync cursor persistence", () => {
 		client.emit("sync", "SYNCING", "PREPARED", { nextSyncToken: "s_1" });
 		client.emit("sync", "SYNCING", "SYNCING", { nextSyncToken: "s_1" });
 		client.emit("sync", "SYNCING", "SYNCING", { nextSyncToken: "s_2" });
-		await vi.waitFor(() => expect(saveCalls).toEqual(["s_1", "s_2"]));
+		await waitFor(() => expect(saveCalls).toEqual(["s_1", "s_2"]));
 	});
 
 	it("surfaces a persistence failure instead of silently dropping the cursor", async () => {
@@ -151,17 +173,140 @@ describe("MatrixJsSdkAdapter sync cursor persistence", () => {
 			throw new Error("disk full");
 		});
 		client.emit("sync", "SYNCING", "PREPARED", { nextSyncToken: "s_1" });
-		await vi.waitFor(() =>
+		await waitFor(() =>
 			expect(onLog).toHaveBeenCalledWith("failed to persist sync token: disk full", "error"),
 		);
 	});
 
 	it("does not treat a sync error state as connected or token-bearing", async () => {
 		const { client, saveCalls, onLog } = await startHarness(null);
-		client.emit("sync", "ERROR", "SYNCING", { error: new Error("boom") });
+		client.emit("sync", "ERROR", "SYNCING", { error: new Error("boom"), nextSyncToken: "s_error" });
 		await Promise.resolve();
 		expect(saveCalls).toEqual([]);
 		expect(onLog).not.toHaveBeenCalled();
+	});
+
+	it("wires getSavedSyncToken on MemoryStore so matrix-js-sdk resumes from the saved cursor", async () => {
+		await startHarness("s_resumed");
+		expect(mocks.lastStore?.getSyncToken()).toBe("s_resumed");
+		expect(await mocks.lastStore?.getSavedSyncToken()).toBe("s_resumed");
+
+		await startHarness(null);
+		expect(mocks.lastStore?.getSyncToken()).toBeNull();
+		expect(await mocks.lastStore?.getSavedSyncToken()).toBeNull();
+	});
+
+	it("holds the sync cursor while async timeline callbacks are in flight and flushes when done", async () => {
+		let releaseMessage!: () => void;
+		const inFlight = new Promise<void>((resolve) => {
+			releaseMessage = resolve;
+		});
+		const client = createFakeClient();
+		mocks.sdk.createClient.mockReturnValue(client);
+		const saveCalls: string[] = [];
+		let unread = 0;
+		const adapter = new MatrixJsSdkAdapter(
+			{
+				load: vi.fn(async () => "s_saved"),
+				save: vi.fn(async (token: string) => {
+					saveCalls.push(token);
+				}),
+				reset: vi.fn(async () => {}),
+			},
+			{ canPersistCursor: () => unread === 0 },
+		);
+		await adapter.start(config(), {
+			onMembership: () => {},
+			onMessage: async () => {
+				await inFlight;
+				unread = 1;
+			},
+		} as unknown as MatrixAdapterCallbacks);
+
+		// SDK emits Timeline and Sync in the same turn before async onMessage completes.
+		client.emit("timeline", timelineEvent({ id: "$evt1", ts: Date.now() }), null, false);
+		client.emit("sync", "SYNCING", "PREPARED", { nextSyncToken: "s_after_evt1" });
+		await new Promise((resolve) => setImmediate(resolve));
+		expect(saveCalls).toEqual([]);
+
+		// Completing onMessage buffers unread mail, so the cursor must stay held until drained.
+		releaseMessage();
+		await new Promise((resolve) => setImmediate(resolve));
+		expect(saveCalls).toEqual([]);
+
+		// Once message_read drains the buffer, flushCursor persists the held token.
+		unread = 0;
+		await adapter.flushCursor();
+		expect(saveCalls).toEqual(["s_after_evt1"]);
+		await adapter.stop();
+	});
+
+	it("ignores removed timeline events", async () => {
+		const { client, inbound } = await startHarness("s_saved");
+		client.emit("timeline", timelineEvent({ id: "$removed", ts: Date.now() }), null, false, true);
+		client.emit("timeline", timelineEvent({ id: "$kept", ts: Date.now() }), null, false, false);
+		await waitFor(() => expect(inbound).toHaveLength(1));
+		expect(inbound[0]?.eventId).toBe("$kept");
+	});
+
+	it("survives transient RECONNECTING before PREPARED and fails fast on M_UNKNOWN_TOKEN or stop", async () => {
+		const listeners = new Map<string, Handler[]>();
+		const onceListeners = new Map<string, Handler[]>();
+		const asyncClient = {
+			on: (event: string, handler: Handler) => {
+				listeners.set(event, [...(listeners.get(event) ?? []), handler]);
+			},
+			off: (event: string, handler: Handler) => {
+				listeners.set(event, (listeners.get(event) ?? []).filter((h) => h !== handler));
+				onceListeners.set(event, (onceListeners.get(event) ?? []).filter((h) => h !== handler));
+			},
+			once: (event: string, handler: Handler) => {
+				onceListeners.set(event, [...(onceListeners.get(event) ?? []), handler]);
+			},
+			startClient: vi.fn(async () => {}),
+			stopClient: vi.fn(async () => {}),
+			emit: (event: string, ...args: unknown[]) => {
+				for (const h of listeners.get(event) ?? []) h(...args);
+				const pending = onceListeners.get(event) ?? [];
+				onceListeners.set(event, []);
+				for (const h of pending) h(...args);
+			},
+		};
+		mocks.sdk.createClient.mockReturnValue(asyncClient);
+
+		const adapter = new MatrixJsSdkAdapter({
+			load: vi.fn(async () => null),
+			save: vi.fn(async () => {}),
+			reset: vi.fn(async () => {}),
+		});
+		const startPromise = adapter.start(config(), {
+			onMembership: () => {},
+			onMessage: () => {},
+		} as unknown as MatrixAdapterCallbacks);
+		await waitFor(() => expect(asyncClient.startClient).toHaveBeenCalledTimes(1));
+		asyncClient.emit("sync", "RECONNECTING", null, { error: new Error("transient") });
+		asyncClient.emit("sync", "PREPARED", "RECONNECTING", { nextSyncToken: "s_ok" });
+		await expect(startPromise).resolves.toBeUndefined();
+		await adapter.stop();
+
+		// Fatal M_UNKNOWN_TOKEN rejects immediately instead of waiting for the 30s timeout.
+		const badStart = adapter.start(config(), {
+			onMembership: () => {},
+			onMessage: () => {},
+		} as unknown as MatrixAdapterCallbacks);
+		await waitFor(() => expect(asyncClient.startClient).toHaveBeenCalledTimes(2));
+		asyncClient.emit("sync", "ERROR", null, { error: { errcode: "M_UNKNOWN_TOKEN" } });
+		await expect(badStart).rejects.toThrow(/M_UNKNOWN_TOKEN/);
+		await adapter.stop();
+
+		// Calling stop() mid-startup rejects waitForPrepared immediately without leaking the timer.
+		const stoppedStart = adapter.start(config(), {
+			onMembership: () => {},
+			onMessage: () => {},
+		} as unknown as MatrixAdapterCallbacks);
+		await waitFor(() => expect(asyncClient.startClient).toHaveBeenCalledTimes(3));
+		await adapter.stop();
+		await expect(stoppedStart).rejects.toThrow(/stopped before sync reached prepared/);
 	});
 });
 
@@ -171,7 +316,7 @@ describe("MatrixJsSdkAdapter fresh-initial-sync replay guard", () => {
 		const startedAtMs = Date.now();
 		client.emit("timeline", timelineEvent({ id: "$old", ts: startedAtMs - 60_000 }), null, false);
 		client.emit("timeline", timelineEvent({ id: "$new", ts: startedAtMs + 5_000 }), null, false);
-		await vi.waitFor(() => expect(inbound).toHaveLength(2));
+		await waitFor(() => expect(inbound).toHaveLength(2));
 		expect(inbound[0]).toMatchObject({ eventId: "$old", isHistorical: true });
 		expect(inbound[1]).toMatchObject({ eventId: "$new", isHistorical: false });
 	});
@@ -181,7 +326,7 @@ describe("MatrixJsSdkAdapter fresh-initial-sync replay guard", () => {
 		expect(load).toHaveBeenCalled();
 		const startedAtMs = Date.now();
 		client.emit("timeline", timelineEvent({ id: "$downtime", ts: startedAtMs - 90_000 }), null, false);
-		await vi.waitFor(() => expect(inbound).toHaveLength(1));
+		await waitFor(() => expect(inbound).toHaveLength(1));
 		// A resumed cursor means the SDK already skipped history: this is new mail.
 		expect(inbound[0]).toMatchObject({ eventId: "$downtime", isHistorical: false });
 	});
@@ -208,7 +353,7 @@ describe("MatrixJsSdkAdapter held cursor on a busy turn", () => {
 	it("flushing twice does not rewrite the same cursor", async () => {
 		const { client, saveFn, adapter } = await startHarness(null, undefined, () => true);
 		client.emit("sync", "SYNCING", "PREPARED", { nextSyncToken: "s_1" });
-		await vi.waitFor(() => expect(saveFn).toHaveBeenCalledTimes(1));
+		await waitFor(() => expect(saveFn).toHaveBeenCalledTimes(1));
 		await adapter.flushCursor();
 		expect(saveFn).toHaveBeenCalledTimes(1);
 	});
@@ -222,7 +367,7 @@ describe("MatrixJsSdkAdapter held cursor on a busy turn", () => {
 		expect(saveCalls).toEqual([]);
 		drained = true;
 		client.emit("sync", "SYNCING", "SYNCING", { nextSyncToken: "s_3" });
-		await vi.waitFor(() => expect(saveCalls).toEqual(["s_3"]));
+		await waitFor(() => expect(saveCalls).toEqual(["s_3"]));
 	});
 });
 
@@ -258,6 +403,11 @@ describe("MatrixTransport drain signal", () => {
 			{ flushCursor } as unknown as MatrixClientAdapter,
 		);
 		bridge.noteInboundConsumed("!room:example.org");
-		await vi.waitFor(() => expect(flushCursor).toHaveBeenCalledTimes(1));
+		await waitFor(() => expect(flushCursor).toHaveBeenCalledTimes(1));
+	});
+
+	it("skips shutdown drains so exiting sessions do not discard unread mail or advance the cursor", () => {
+		const transport = new MatrixTransport({} as MatrixBridgeClient, "matrix");
+		expect(transport.skipDuringShutdown).toBe(true);
 	});
 });

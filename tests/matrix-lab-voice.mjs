@@ -115,6 +115,7 @@ try {
 			catch { return false; }
 		},
 	});
+	let teardownError;
 	try {
 		phase = "arm disposable originating owner";
 		assert(!session.getAllTools().length && !sessionManager.getSessionFile());
@@ -202,14 +203,15 @@ try {
 			}
 			if (turnProved) assert(exitCode === 0 && ended && !rejectedDispatch);
 		} catch (error) {
-			if (turnProved) throw error;
-			console.error("Synthetic voice teardown unconfirmed");
+			if (turnProved) teardownError = error;
+			else console.error("Synthetic voice teardown unconfirmed");
 		} finally {
 			session.dispose();
 			await rm(scratch, { recursive: true, force: true });
 			if (!turnProved && state.armed) console.error(`Matrix voice lab last stage: ${state.lastRingStage}`);
 		}
 	}
+	if (teardownError) throw teardownError;
 	phase = "verify no SDK requests after unload";
 	await lab.finish({ rtcClosed });
 	lab = undefined;

@@ -30,10 +30,11 @@ function fixture(overrides: Partial<LaunchOptions> = {}) {
 	const closeSdk = vi.fn();
 	const readAuthorization = vi.fn(async () => "fixture-only");
 	vi.mocked(createUnixTrustedLocalBroker).mockReturnValue({ issueTrustedLocalGrant: issue });
+	const leadMediaPeer = msc4195MediaPeer(options.botMxid, `${options.botMxid}:${options.voiceDeviceId}`) ?? "";
 	vi.mocked(getUnixTrustedLocalTarget).mockImplementation(async (_socket, binding) => ({
 		sessionId: `fixture-${binding.membershipEventId}`, sfuUrl: options.sfuUrl, sfuRoom: `fixture-${binding.ringEventId}`,
 		mediaPeer: binding.mediaPeer, leadMemberId: `${options.botMxid}:${options.voiceDeviceId}`,
-		leadMediaPeer: msc4195MediaPeer(options.botMxid, `${options.botMxid}:${options.voiceDeviceId}`)!, socketIdentity: "fixture:inode",
+		leadMediaPeer, socketIdentity: "fixture:inode",
 	}));
 	vi.mocked(hasPrivateVoiceLeaseSocket).mockResolvedValue(true);
 	vi.mocked(prepareOwnedLocalMatrixVoice).mockResolvedValue({ bootstrap: { getSession: () => undefined, owner: { open: vi.fn() } }, close: closeSdk });
@@ -163,7 +164,7 @@ it.each(["session_shutdown", "session_start"])("cancels pending SDK identity ver
 		for (const [key, handler] of on.mock.calls) if (name === key) await handler({}, { cwd, isProjectTrusted: () => true, model: GRAVITAS_PILOT_MODEL });
 	};
 	const pending = fire("session_start", options.workspace);
-	await vi.waitFor(() => expect(whoami).toHaveBeenCalledOnce());
+	await vi.waitFor(() => expect(whoami).toHaveBeenCalledOnce(), { interval: 1 });
 	await fire(event, "/fixture/other");
 	resolveWhoami({ user_id: options.botMxid, device_id: options.voiceDeviceId });
 	await pending;
@@ -177,7 +178,7 @@ it("does not start the SDK if disarmed while owner authorization is pending", as
 	const readAuthorization = vi.fn(() => new Promise<string>((resolve) => { finish = resolve; }));
 	const f = fixture({ readAuthorization });
 	const pending = f.prepare();
-	await vi.waitFor(() => expect(readAuthorization).toHaveBeenCalledOnce());
+	await vi.waitFor(() => expect(readAuthorization).toHaveBeenCalledOnce(), { interval: 1 });
 	await expect(f.registered?.closeAfterBrokerDrain()).resolves.toBe(false);
 	expect(f.registered?.status().safeToClose).toBe(false);
 	finish("fixture-only");

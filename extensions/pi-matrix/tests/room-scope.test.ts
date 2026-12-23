@@ -122,6 +122,14 @@ describe("room binding helpers", () => {
 		expect(shouldJoinMatrixInvite(bound, OTHER_ROOM, JIM)).toBe(false);
 		expect(shouldJoinMatrixInvite(bound, GM_ROOM, `@mallory:${HOME}`)).toBe(false);
 		expect(shouldJoinMatrixInvite(makeConfig(), OTHER_ROOM, JIM)).toBe(true);
+
+		const withShared = makeConfig({ roomId: GM_ROOM, sharedRoomId: "!shared:matrix.example.net" });
+		expect(shouldJoinMatrixInvite(withShared, "!shared:matrix.example.net", JIM)).toBe(true);
+		expect(shouldJoinMatrixInvite(withShared, OTHER_ROOM, JIM)).toBe(false);
+
+		const sharedOnly = makeConfig({ sharedRoomId: "!shared:matrix.example.net" });
+		expect(shouldJoinMatrixInvite(sharedOnly, "!shared:matrix.example.net", JIM)).toBe(true);
+		expect(shouldJoinMatrixInvite(sharedOnly, OTHER_ROOM, JIM)).toBe(false);
 	});
 });
 

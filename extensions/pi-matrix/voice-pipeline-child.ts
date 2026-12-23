@@ -1,13 +1,13 @@
-import { spawn } from "node:child_process";
 import { isAbsolute } from "node:path";
 import { checkBundle } from "../../lib/voice-local.ts";
 import { MAX_VOICE_REPLY, MAX_VOICE_TRANSCRIPT } from "../../lib/voice.ts";
+import { attachBoundedLineReader, decodeCanonicalBase64, spawnIsolatedPython } from "./primitives.ts";
 import type { MatrixOutput } from "./voice-pipeline.ts";
 
 const MAX_QUEUED_INPUT_BYTES = 64 * 1024;
-
 type Turn = { callId: string; turnId: number };
-export interface MatrixPiPort {
+
+interface MatrixPiPort {
 	origin: { callId: string };
 	signal: AbortSignal;
 	current(): boolean;
@@ -17,10 +17,13 @@ export interface MatrixPiPort {
 	close(): void;
 }
 
-/** The child receives only admitted mic PCM and approved text. No join or TUI authority. */
-export function openPipecatChild(launch: { python: string; script: string; bundle: string },
+/** The child receives only admitted mic PCM and approved text; no join or TUI authority. */
+export function openPipecatChild(
+	launch: { python: string; script: string; bundle: string },
 	route: { id: string; signal: AbortSignal; authenticated(): boolean; revoke(): void },
-	output: MatrixOutput, port: MatrixPiPort) {
+	output: MatrixOutput,
+	port: MatrixPiPort,
+) {
 	const { python, script, bundle } = launch;
 	const { callId } = port.origin;
 	const generation = route.id;
@@ -28,34 +31,30 @@ export function openPipecatChild(launch: { python: string; script: string; bundl
 	const valid = () => !signal.aborted && route.authenticated() && port.current();
 	if (!valid() || !isAbsolute(python) || !isAbsolute(script)) throw new Error("Invalid pipeline launch");
 	checkBundle(bundle);
-	const child = spawn(python, ["-IB", script, bundle], { cwd: "/", env: {
-		HOME: "/nonexistent", OPENBLAS_NUM_THREADS: "1", OMP_NUM_THREADS: "1", CUDA_VISIBLE_DEVICES: "", LOGURU_LEVEL: "ERROR",
-	}, stdio: ["pipe", "pipe", "ignore"] });
+
+	const child = spawnIsolatedPython(python, ["-IB", script, bundle], { LOGURU_LEVEL: "ERROR" });
 	const fail = () => route.revoke();
 	let ready = false, stopping = false, input = 0, request = 0, number = 0;
 	let signalReady!: (ok: boolean) => void;
-	const initialized = new Promise<boolean>(resolve => { signalReady = resolve; });
+	const initialized = new Promise<boolean>((resolve) => { signalReady = resolve; });
 	let stage: "listening" | "review" | "reply" | "done" = "done";
 	let writer = new AbortController();
 	let sending = Promise.resolve();
-	const exited = new Promise<boolean>(resolve => child.once("close", code => { resolve(code === 0); fail(); }));
+	let closeReader = () => {};
+	const exited = new Promise<boolean>((resolve) => child.once("close", (code) => { resolve(code === 0); fail(); }));
 	const startup = setTimeout(fail, 12_000).unref();
+
 	const send = (frame: object) => {
 		if (stopping || !valid()) return false;
 		const line = `${JSON.stringify(frame)}\n`;
 		if (child.stdin.writableLength + Buffer.byteLength(line) > MAX_QUEUED_INPUT_BYTES) return false;
-		try {
-			// write(false) queued the bytes. Only reject at the bounded queue limit.
-			child.stdin.write(line);
-			return true;
-		} catch { return false; }
+		try { child.stdin.write(line); return true; } catch { return false; }
 	};
 	function clear() {
 		const old = number;
 		writer.abort();
 		if (stage === "reply") {
 			port.delivery({ callId, turnId: old }, "discarded");
-			// On terminal shutdown the participant clears its own source before disconnect.
 			sending = sending.then(() => { if (!stopping && !signal.aborted) return output.clear(old); });
 			void sending.catch(fail);
 		}
@@ -64,6 +63,7 @@ export function openPipecatChild(launch: { python: string; script: string; bundl
 	function stop() {
 		if (stopping) return;
 		stopping = true;
+		closeReader();
 		signalReady(false);
 		clearTimeout(startup);
 		clear();
@@ -80,26 +80,17 @@ export function openPipecatChild(launch: { python: string; script: string; bundl
 		if (msg.generation !== generation || !Number.isSafeInteger(turn)) return fail();
 		if (!ready) {
 			if (kind !== "ready" || turn !== 0) return fail();
-			ready = true;
-			signalReady(true);
-			clearTimeout(startup);
-			return;
+			ready = true; signalReady(true); clearTimeout(startup); return;
 		}
 		const tag = { callId, turnId: turn };
 		if (kind === "start") {
 			if (turn !== number + 1) return fail();
 			clear();
 			if (!port.start(tag)) return fail();
-			number = turn;
-			writer = new AbortController();
-			stage = "listening";
-			return;
+			number = turn; writer = new AbortController(); stage = "listening"; return;
 		}
 		if (seq !== ++request || turn < 1 || turn > number) return fail();
-		const ack = (result: object = {}) => {
-			if (!send({ generation, kind: "ack", seq, turn, ...result })) fail();
-		};
-		// Pipecat's output interruption and the detector's next start travel independently.
+		const ack = (result: object = {}) => { if (!send({ generation, kind: "ack", seq, turn, ...result })) fail(); };
 		if (kind === "clear" && msg.pcm === "") {
 			if (turn === number) {
 				if (stage === "reply") clear();
@@ -115,14 +106,14 @@ export function openPipecatChild(launch: { python: string; script: string; bundl
 			const reply = await port.review(tag, msg.transcript);
 			if (turn !== number || stopping) return;
 			if (!reply) { stage = "done"; return ack({ approval: "withheld" }); }
-			if (!valid() || reply.turnId !== turn || reply.callId !== callId || reply.approval !== "approved" ||
-				!reply.text.trim() || reply.text.length > MAX_VOICE_REPLY) return fail();
+			if (!valid() || reply.turnId !== turn || reply.callId !== callId || reply.approval !== "approved"
+				|| !reply.text.trim() || reply.text.length > MAX_VOICE_REPLY) return fail();
 			stage = "reply";
 			return ack({ approval: "approved", text: reply.text });
 		}
 		if (stage !== "reply" || (kind !== "audio" && kind !== "drain")) return fail();
-		const pcm = Buffer.from(msg.pcm, "base64");
-		if (pcm.toString("base64") !== msg.pcm || pcm.length !== (kind === "audio" ? 1920 : 0)) return fail();
+		const pcm = decodeCanonicalBase64(msg.pcm);
+		if (!pcm || pcm.length !== (kind === "audio" ? 1920 : 0)) return fail();
 		const current = writer.signal;
 		sending = sending.then(async () => {
 			if (current.aborted) return;
@@ -130,7 +121,7 @@ export function openPipecatChild(launch: { python: string; script: string; bundl
 			try {
 				if (kind === "audio") await output.capture(turn, pcm, current);
 				else await output.drain(turn, current);
-			} catch (error) { if (!current.aborted) throw error; }
+			} catch (err) { if (!current.aborted) throw err; }
 		});
 		await sending;
 		if (current.aborted) return;
@@ -140,31 +131,21 @@ export function openPipecatChild(launch: { python: string; script: string; bundl
 		}
 		ack();
 	}
-	let partial = Buffer.alloc(0);
-	child.stdout.on("data", (chunk: Buffer) => {
-		if (stopping) return;
-		partial = Buffer.concat([partial, chunk]);
-		let end: number;
-		while ((end = partial.indexOf(10)) >= 0) {
-			if (end > 32768) return fail();
-			void receive(partial.toString("utf8", 0, end)).catch(fail);
-			partial = partial.subarray(end + 1);
-		}
-		if (partial.length > 32768) fail();
-	});
-	child.on("error", fail);
-	child.stdin.on("error", fail);
-	child.stdout.on("error", fail);
+
+	closeReader = attachBoundedLineReader(child.stdout, 32768, (raw) => {
+		if (!stopping) void receive(raw.toString("utf8")).catch(fail);
+	}, fail);
+	for (const stream of [child, child.stdin, child.stdout]) stream.on("error", fail);
 	child.stdout.on("end", fail);
 	signal.addEventListener("abort", stop, { once: true });
 	if (!send({ generation })) stop();
+
 	return {
 		initialized,
 		isReady: () => ready && valid() && !stopping,
 		input: (pcm: Buffer) => ready && pcm.length === 640 && send({ generation, kind: "mic", seq: ++input, pcm: pcm.toString("base64") }),
 		async close() {
 			stop();
-			// Teardown also waits independently for the participant's successful close.
 			const [clean] = await Promise.all([exited, sending.catch(() => undefined)]);
 			if (!clean) throw new Error("Pipeline teardown unconfirmed");
 		},

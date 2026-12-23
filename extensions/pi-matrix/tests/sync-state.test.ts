@@ -38,7 +38,6 @@ describe("FileSyncStateStore", () => {
 			expect(await store.load()).toBeNull();
 			expect(() => {
 				// Quarantined file should exist after corrupt load.
-				const fs = require("node:fs");
 				fs.accessSync(join(dir, "sync.corrupt.json"));
 			}).not.toThrow();
 		} finally {
@@ -80,6 +79,31 @@ describe("FileSyncStateStore", () => {
 			const store = new FileSyncStateStore({ storagePath: dir });
 			await store.save("s1_2_3");
 			expect(fs.statSync(dir).mode & 0o777).toBe(0o750);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("quarantines sync state missing a non-empty nextBatch string", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "matrix-sync-test-"));
+		try {
+			fs.writeFileSync(join(dir, "sync.json"), '{"nextBatch":""}', "utf-8");
+			const store = new FileSyncStateStore({ storagePath: dir });
+			expect(await store.load()).toBeNull();
+			expect(() => fs.accessSync(join(dir, "sync.corrupt.json"))).not.toThrow();
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("resets persisted sync state and ignores missing files", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "matrix-sync-test-"));
+		try {
+			const store = new FileSyncStateStore({ storagePath: dir });
+			await expect(store.reset()).resolves.toBeUndefined();
+			await store.save("s1_2_3");
+			await store.reset();
+			expect(await store.load()).toBeNull();
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}

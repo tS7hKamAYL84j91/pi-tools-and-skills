@@ -25,7 +25,7 @@ registerHooks({
 			return next(specifier, context);
 		} catch (err) {
 			if (specifier.endsWith(".js") && !specifier.startsWith("node:")) {
-				return next(specifier.slice(0, -3) + ".ts", context);
+				return next(`${specifier.slice(0, -3)}.ts`, context);
 			}
 			throw err;
 		}

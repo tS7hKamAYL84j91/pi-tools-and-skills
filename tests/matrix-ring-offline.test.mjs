@@ -9,7 +9,7 @@ async function until(predicate, ms = 5000) {
 	const start = Date.now();
 	while (Date.now() - start < ms) {
 		if (predicate()) return;
-		await new Promise((resolve) => setTimeout(resolve, 10));
+		await new Promise((resolve) => setTimeout(resolve, 1));
 	}
 	assert.fail(`fixture did not reach expected state within ${ms}ms`);
 }

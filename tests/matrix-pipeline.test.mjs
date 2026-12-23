@@ -13,13 +13,13 @@ const { attachMatrixPipeline } = await import("../extensions/pi-matrix/voice-pip
 const { stageMatrixVoice } = await import("../voice-app/matrix.ts");
 const { openPipecatChild } = await import("../extensions/pi-matrix/voice-pipeline-child.ts");
 
-export async function until(ok, ms = 3000) {
+async function until(ok, ms = 3000) {
 	const deadline = Date.now() + ms;
-	while (!ok() && Date.now() < deadline) await delay(10);
+	while (!ok() && Date.now() < deadline) await delay(1);
 	assert(ok(), "offline condition timed out");
 }
 
-export function exclusiveOwner() {
+function exclusiveOwner() {
 	const manager = createVoiceManager();
 	return { isIdle: manager.isIdle, open: launch => manager.open(launch, {
 		current: () => true, reasoning: { close() {}, answer() { throw new Error("No fallback"); } },
@@ -178,7 +178,7 @@ init=json.loads(input())
 def send(**msg): print(json.dumps(dict(generation=init['generation'],**msg)),flush=True)
 ${text}
 assert not sys.stdin.readline()
-time.sleep(.15)
+time.sleep(.02)
 (root/'${name}-closed').touch()
 `);
 			return { python: "/usr/bin/python3", script };
@@ -188,9 +188,9 @@ assert json.loads(input())['kind']=='listen'
 frame=json.loads(input())
 assert frame['kind']=='audio'
 send(kind='ack',turn=1,seq=1)
-${reason === "authenticated" ? `for i in range(200):
+${reason === "authenticated" ? `for i in range(2000):
     if (root/'typed').exists(): break
-    time.sleep(.01)
+    time.sleep(.001)
 send(kind='mic', participantSid='P', publicationSid='T', sequence=1, pcm=base64.b64encode(bytes(640)).decode())` : ""}`);
 		const beforeReady = reason === "failed-join" || reason === "early-revoke";
 		if (beforeReady) writeFileSync(participant.script, `import sys,pathlib,json,time
@@ -220,7 +220,9 @@ ${reason === "authenticated" ? `assert json.loads(input())['kind']=='mic'
 			assert(content.startsWith(authenticated ? "[Authenticated Jim Matrix voice " : "[Desktop voice "));
 			branch.push({ id: "q", type: "message", message: { role: "user", content } },
 				{ id: "a", type: "message", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "ok" }] } });
-			queueMicrotask(() => handlers.forEach(fn => fn({ aborted: false }, ctx)));
+			queueMicrotask(() => {
+				for (const fn of handlers) fn({ aborted: false }, ctx);
+			});
 		} }, { sessionId: "fixture", owner: exclusiveOwner(), participant, pipeline: { ...pipeline, bundle: dir } });
 		t.after(stage.disarm);
 		const pin = { policy: "matrix-jim-v1", operatorMxid: f.policy.operatorMxid, roomId: f.policy.roomId, sessionId: "fixture" };
@@ -231,7 +233,7 @@ ${reason === "authenticated" ? `assert json.loads(input())['kind']=='mic'
 			if (reason === "early-revoke") f.proof.abort();
 			await until(() => f.count.leaves === 1);
 			stage.disarm();
-			await delay(150);
+			await delay(25);
 			assert(!existsSync(join(dir, "playing")));
 			assert(!stage.status().mediaIdle && !stage.status().safeToClose);
 			return;
@@ -250,7 +252,7 @@ ${reason === "authenticated" ? `assert json.loads(input())['kind']=='mic'
 		assert(!stage.status().safeToClose && !stage.status().mediaIdle);
 		await until(() => f.count.leaves === 1 && existsSync(join(dir, "rtc-closed")) && existsSync(join(dir, "pipe-closed")));
 		if (reason === "failed-exit") {
-			await delay(80);
+			await delay(20);
 			assert(!stage.status().safeToClose && !stage.status().mediaIdle);
 		} else await until(() => stage.status().safeToClose && stage.status().mediaIdle);
 	});
@@ -278,9 +280,11 @@ for (const mode of ["control", "denied", "ambiguous", "aborted", "disarm", "revo
 				return result;
 			});
 		}
+		const origJoin = session.joinRoomSession;
 		session.joinRoomSession = () => {
 			joins++;
 			if (mode === "during lead join") ctx.sessionManager.getLeafId = () => "other";
+			return origJoin();
 		};
 		const stage = stageMatrixVoice({ on() {} }, { sessionId: "original", pipeline: {},
 			participant: { python: "/nonexistent/python", script: "/nonexistent/script" },
@@ -335,7 +339,7 @@ for (const mode of ["control", "denied", "ambiguous", "aborted", "disarm", "revo
 		stage.disarm(); free = true;
 		if (granted) assert(!stage.status().safeToClose);
 		release.resolve();
-		await delay(20);
+		await delay(5);
 		const unresolved = mode === "leave failure" || mode === "ambiguous";
 		assert.equal(stage.status().leasePending, unresolved);
 		assert.equal(stage.status().safeToClose, !unresolved);
@@ -373,7 +377,7 @@ test("coarse lastRingStage tracks ring drop points and media transitions without
 		f.client.store.setSyncToken(token);
 		f.client.emit(ClientEvent.Sync, SyncState.Syncing, SyncState.Syncing, { nextSyncToken: token, catchingUp: false });
 	};
-	await delay(15);
+	await delay(2);
 	// Ordinary text message must not overwrite "none".
 	send(EventType.RoomMessage, { msgtype: "m.text", body: "secret text" });
 	assert.equal(stage.status().lastRingStage, "none");

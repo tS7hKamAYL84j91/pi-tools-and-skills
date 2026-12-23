@@ -15,8 +15,8 @@ const TEST_FILE_MAX_LINES = 1_000;
 /** Production roots whose modules must be production-reachable (ADR-054). */
 const PRODUCTION_MODULE_ROOTS = ["extensions", "lib"];
 
-/** Roots scanned for importers: production roots plus tests and script CLIs. */
-const IMPORTER_SCAN_ROOTS = [...PRODUCTION_MODULE_ROOTS, "tests", "scripts"];
+/** Roots scanned for importers: production roots plus app entrypoints, tests, and script CLIs. */
+const IMPORTER_SCAN_ROOTS = [...PRODUCTION_MODULE_ROOTS, "fleet-mcp", "voice-app", "tests", "scripts"];
 
 function testFiles(): string[] {
 	return listFiles("tests", [".test.ts"]);

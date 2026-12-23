@@ -9,6 +9,9 @@ const mocks = vi.hoisted(() => {
 		start: ReturnType<typeof vi.fn>;
 		stop: ReturnType<typeof vi.fn>;
 		isConnected: ReturnType<typeof vi.fn>;
+		connected: boolean;
+		onInbound?: (msg: unknown) => void;
+		onConnectionChange?: (connected: boolean) => void;
 	}> = [];
 	return {
 		instances,
@@ -16,6 +19,7 @@ const mocks = vi.hoisted(() => {
 		unregisterChannel: vi.fn(),
 		loadMatrixConfig: vi.fn(),
 		startError: undefined as Error | undefined,
+		startBlocker: undefined as Promise<void> | undefined,
 	};
 });
 
@@ -25,13 +29,23 @@ vi.mock("../config.js", () => ({
 
 vi.mock("../client.js", () => ({
 	MatrixBridgeClient: class {
-		start = vi.fn(async () => {
+		connected = true;
+		onInbound?: (msg: unknown) => void;
+		onConnectionChange?: (connected: boolean) => void;
+		start = vi.fn(async (onInbound?: (msg: unknown) => void, _notify?: unknown, onConnectionChange?: (connected: boolean) => void) => {
+			this.onInbound = onInbound;
+			this.onConnectionChange = onConnectionChange;
+			const blocker = mocks.startBlocker;
+			if (blocker) {
+				mocks.startBlocker = undefined;
+				await blocker;
+			}
 			if (mocks.startError) {
 				throw mocks.startError;
 			}
 		});
 		stop = vi.fn(async () => {});
-		isConnected = vi.fn(() => true);
+		isConnected = vi.fn(() => this.connected);
 
 		constructor() {
 			mocks.instances.push(this);
@@ -102,6 +116,7 @@ describe("Matrix lifecycle", () => {
 		vi.clearAllMocks();
 		mocks.instances.length = 0;
 		mocks.startError = undefined;
+		mocks.startBlocker = undefined;
 		mocks.loadMatrixConfig.mockReturnValue(MATRIX_CONFIG);
 	});
 
@@ -142,5 +157,89 @@ describe("Matrix lifecycle", () => {
 			expect.stringContaining("allowAnySender is enabled"),
 			"warning",
 		);
+	});
+
+	it("handles session_shutdown while startup is pending without crashing or leaking the client", async () => {
+		const api = createApi();
+		matrixExtension(api);
+		let releaseStart!: () => void;
+		mocks.startBlocker = new Promise<void>((resolve) => {
+			releaseStart = resolve;
+		});
+
+		const starting = emit(api, "session_start", {}, createContext());
+		await vi.waitFor(() => expect(mocks.instances).toHaveLength(1), { interval: 1 });
+		await emit(api, "session_shutdown", {});
+		releaseStart();
+		await expect(starting).resolves.toBeUndefined();
+
+		expect(mocks.unregisterChannel).toHaveBeenCalledWith("matrix");
+		expect(mocks.instances[0]?.stop).toHaveBeenCalled();
+	});
+
+	it("does not let a superseded session_start clobber a newer session", async () => {
+		const api = createApi();
+		matrixExtension(api);
+		let releaseFirst!: () => void;
+		mocks.startBlocker = new Promise<void>((resolve) => {
+			releaseFirst = resolve;
+		});
+
+		const firstStart = emit(api, "session_start", {}, createContext());
+		await vi.waitFor(() => expect(mocks.instances).toHaveLength(1), { interval: 1 });
+		await emit(api, "session_start", { reason: "reload" }, createContext());
+		expect(mocks.instances).toHaveLength(2);
+
+		releaseFirst();
+		await expect(firstStart).resolves.toBeUndefined();
+		expect(mocks.instances[0]?.stop).toHaveBeenCalled();
+		expect(mocks.instances[1]?.stop).not.toHaveBeenCalled();
+		expect(mocks.unregisterChannel).toHaveBeenCalledTimes(1);
+	});
+
+	it("updates the status bar on disconnect/reconnect and clears unread count on drain", async () => {
+		const api = createApi();
+		matrixExtension(api);
+		const context = createContext();
+		await emit(api, "session_start", {}, context);
+
+		const instance = mocks.instances[0];
+		const registeredTransport = mocks.registerChannel.mock.calls[0]?.[1] as { receive: (id: string) => unknown[] };
+		instance?.onInbound?.({
+			roomId: "!room:example",
+			senderMxid: "@jim:example",
+			body: "hello",
+			eventId: "$e1",
+			timestampMs: Date.now(),
+		});
+		expect(context.ui.setStatus).toHaveBeenLastCalledWith("pi-matrix", "pi-matrix: connected msg:1");
+
+		registeredTransport.receive("agent");
+		expect(context.ui.setStatus).toHaveBeenLastCalledWith("pi-matrix", "pi-matrix: connected");
+
+		if (instance) instance.connected = false;
+		instance?.onConnectionChange?.(false);
+		expect(context.ui.setStatus).toHaveBeenLastCalledWith("pi-matrix", "pi-matrix: disconnected");
+
+		if (instance) instance.connected = true;
+		instance?.onConnectionChange?.(true);
+		expect(context.ui.setStatus).toHaveBeenLastCalledWith("pi-matrix", "pi-matrix: connected");
+	});
+
+	it("injects the message-channel prompt section and serves /matrix diagnostics", async () => {
+		const api = createApi();
+		matrixExtension(api);
+		const context = createContext();
+		await emit(api, "session_start", {}, context);
+
+		const sections: Record<string, string> = {};
+		await emit(api, "before_agent_start", { systemPromptOptions: { sections } });
+		expect(sections["message-channel"]).toContain('via "matrix"');
+
+		const command = (api.registerCommand as ReturnType<typeof vi.fn>).mock.calls[0]?.[1] as {
+			handler: (args: string, c: ReturnType<typeof createContext>) => Promise<void>;
+		};
+		await command.handler("", context);
+		expect(context.ui.notify).toHaveBeenCalledWith(expect.stringContaining("connected"), "info");
 	});
 });

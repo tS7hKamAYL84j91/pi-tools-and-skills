@@ -16,8 +16,11 @@ const hash = data => createHash("sha256").update(data).digest("hex");
 
 async function until(read) {
 	const deadline = performance.now() + 12000;
-	let value;
-	while (!(value = read()) && performance.now() < deadline) await wait(25);
+	let value = read();
+	while (!value && performance.now() < deadline) {
+		await wait(25);
+		value = read();
+	}
 	assert(value, "synthetic delivery timed out");
 	return value;
 }

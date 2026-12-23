@@ -86,7 +86,7 @@ async function targetFixture() {
 		if (mode.status !== 200) { res.writeHead(mode.status).end(); return; }
 		if (mode.oversize) {
 			res.writeHead(200, { "content-type": "application/json" });
-			res.end('{"type":"target","padding":"' + "x".repeat(20 * 1024) + '"}');
+			res.end(`{"type":"target","padding":"${"x".repeat(20 * 1024)}"}`);
 			return;
 		}
 		res.writeHead(200, { "content-type": mode.contentType });
@@ -110,7 +110,7 @@ it("sends only the observed binding; EOF aborts and an acknowledged owned leave 
 	expect(grant.receipt).toMatchObject(binding);
 	expect(grant.join).toEqual(f.streams[0]?.frame.join);
 	f.streams[0]?.res.destroy();
-	await vi.waitFor(() => expect(grant.revoked.aborted).toBe(true));
+	await vi.waitFor(() => expect(grant.revoked.aborted).toBe(true), { interval: 1 });
 	expect(await issue(f.broker)).toBeUndefined();
 	await Promise.all([grant.leave(), grant.leave()]);
 	expect(f.deletes).toEqual([`/leases/${f.streams[0]?.frame.leaseId}`]);
@@ -126,12 +126,12 @@ it("a wrong-call revocation frame fails closed only on its stream, never the oth
 	const [first, second] = f.streams;
 	if (!a || !b || !first || !second) throw new Error("missing fixture grants");
 	first.res.write(`${JSON.stringify({ type: "revoke", leaseId: second.frame.leaseId, sessionId: second.frame.receipt.sessionId })}\n`);
-	await vi.waitFor(() => expect(a.revoked.reason).toBe("invalid-control"));
+	await vi.waitFor(() => expect(a.revoked.reason).toBe("invalid-control"), { interval: 1 });
 	expect(b.revoked.aborted).toBe(false);
 	await a.leave();
 	expect(f.deletes).toEqual([`/leases/${first.frame.leaseId}`]);
 	second.res.write(`${JSON.stringify({ type: "revoke", leaseId: second.frame.leaseId, sessionId: second.frame.receipt.sessionId })}\n`);
-	await vi.waitFor(() => expect(b.revoked.reason).toBe("revoked"));
+	await vi.waitFor(() => expect(b.revoked.reason).toBe("revoked"), { interval: 1 });
 	await b.leave();
 });
 

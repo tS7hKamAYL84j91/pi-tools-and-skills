@@ -164,6 +164,19 @@ describe("loadMatrixConfig", () => {
 		expect(loadMatrixConfig(projectSettingsPath)?.storagePath).toBe("/tmp/custom-sync");
 	});
 
+	it("keeps defaultStoragePath inside matrix-sync even for dot-only channelLabel", async () => {
+		writeSettings({
+			homeserver: "https://matrix.org",
+			userId: "@agent-bot:matrix.org",
+			accessTokenEnv: "MATRIX_TEST_TOKEN",
+			channelLabel: "..",
+		});
+		const { loadMatrixConfig } = await import("../../extensions/pi-matrix/config.js");
+		const loaded = loadMatrixConfig(projectSettingsPath);
+		expect(loaded?.storagePath).toContain("matrix-sync");
+		expect(loaded?.storagePath.endsWith("/matrix")).toBe(true);
+	});
+
 	it("is suppressed for a disabled process or a spawned subagent", async () => {
 		writeSettings({
 			homeserver: "https://matrix.org",
