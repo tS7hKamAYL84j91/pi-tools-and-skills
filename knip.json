@@ -7,17 +7,22 @@
 		"scripts/*.mjs",
 		"agent-hub-pane/*.mjs",
 		"fleet-mcp/index.ts",
-		"voice-app/index.ts"
+		"voice-app/index.ts",
+		"tests/**/*.mjs"
 	],
 	"project": [
 		"extensions/**/*.ts",
 		"lib/**/*.ts",
 		"tests/**/*.ts",
+		"tests/**/*.mjs",
 		"fleet-mcp/**/*.ts",
 		"voice-app/**/*.ts"
 	],
 	"tags": [
 		"-lintignore"
+	],
+	"ignoreBinaries": [
+		"python3"
 	],
 	"ignoreDependencies": [
 		"@termwright/pty"

@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { MAX_INPUT_BYTES, MAX_OUTPUT_BYTES, MAX_VOICE_TRANSCRIPT, type VoiceSpeech } from "./voice.ts";
+import { MAX_OUTPUT_BYTES, MAX_VOICE_TRANSCRIPT, type VoiceSpeech } from "./voice.ts";
 
 // Keep audio, transcripts and diagnostics out of argv, files and the Pi log.
 export function run(file: string, args: string[], input: Buffer, limit: number, signal: AbortSignal, finish?: AbortSignal): Promise<Buffer> {
@@ -16,11 +16,11 @@ export function run(file: string, args: string[], input: Buffer, limit: number, 
 		const chunks: Buffer[] = [];
 		let size = 0;
 		let failed = false;
-		const stop = () => {
-			failed = true;
-			if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+		const kill = (reason: NodeJS.Signals) => {
+			if (child.pid && child.exitCode === null && child.signalCode === null) child.kill(reason);
 		};
-		const endCapture = () => { child.kill("SIGINT"); };
+		const stop = () => { failed = true; kill("SIGKILL"); };
+		const endCapture = () => kill("SIGINT");
 		finish?.addEventListener("abort", endCapture, { once: true });
 		const timeout = setTimeout(stop, finish ? 20_000 : 65_000).unref();
 		signal.addEventListener("abort", stop, { once: true });
@@ -89,7 +89,7 @@ export function checkBundle(dir: string) {
 }
 
 export function localSpeech(dir: string): VoiceSpeech {
-	if (!isAbsolute(dir)) throw new Error("Voice requires an absolute engine directory");
+	checkBundle(dir);
 	return {
 		async transcribe(pcm, signal) {
 			if (!hasSpeechEnergy(pcm)) return "";

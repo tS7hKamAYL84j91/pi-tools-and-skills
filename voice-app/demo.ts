@@ -44,7 +44,8 @@ export async function demo(start: typeof startVoiceApp) {
 			});
 		}
 		assert.equal((await exit)[0], 0);
-		assert(app?.isIdle());
+		assert(app);
+		assert(app.isIdle());
 		assert.equal(closed, 1);
 		assert.equal(recognized, 2);
 		assert.deepEqual(answers, ["noted", "amber"]);

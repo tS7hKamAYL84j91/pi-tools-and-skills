@@ -220,4 +220,40 @@ describe("shared EO Leads room, mention-only", () => {
 		await a.adapter.text("!someone-else:matrix.example.net", "@lead-a hijack", "$x:1");
 		expect(a.transport.receive("a")).toEqual([]);
 	});
+
+	it("does not download attachments for unmentioned media in the shared room", async () => {
+		const account = makeAccount();
+		const a = await startAgent(account, PRIVATE_A, ["lead-a"], "A");
+		const fetchMock = vi.fn(async () => new Response("image-bytes", { headers: { "content-type": "image/png" } }));
+		vi.stubGlobal("fetch", fetchMock);
+		try {
+			await a.adapter.emit({
+				roomId: SHARED,
+				eventId: "$media-unmentioned:1",
+				content: {
+					msgtype: "m.image",
+					body: "photo.png",
+					url: "mxc://matrix.example.net/unmentioned",
+					info: { mimetype: "image/png", size: 11 },
+				},
+			});
+			expect(fetchMock).not.toHaveBeenCalled();
+			expect(a.transport.receive("a")).toEqual([]);
+
+			await a.adapter.emit({
+				roomId: SHARED,
+				eventId: "$media-other-lead:1",
+				content: {
+					msgtype: "m.image",
+					body: "@lead-b photo.png",
+					url: "mxc://matrix.example.net/other-lead",
+					info: { mimetype: "image/png", size: 11 },
+				},
+			});
+			expect(fetchMock).not.toHaveBeenCalled();
+			expect(a.transport.receive("a")).toEqual([]);
+		} finally {
+			vi.unstubAllGlobals();
+		}
+	});
 });

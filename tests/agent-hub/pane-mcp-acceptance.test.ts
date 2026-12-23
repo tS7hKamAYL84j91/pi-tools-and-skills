@@ -1,13 +1,27 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { expect, it } from "vitest";
 import { paneChildEnv } from "./helpers.js";
 
 it("runs MCP and keyboard through one sidebar, pins its tab, and keeps close human-confirmed", () => {
 	const dir = mkdtempSync(join(tmpdir(), "pane-mcp-acceptance-"));
 	try {
+		const sessions: Record<string, { sessionFile: string; sessionLeafId: string; sessionSnapshotAt: number }> = {};
+		for (const [name, cwd] of [["lead", "/work"], ["helper", "/helper"]] as const) {
+			const p = SessionManager.create(cwd, join(dir, `source-${name}`));
+			const first = p.appendMessage({ role: "user", content: "fixture root", timestamp: 1 });
+			const active = p.appendMessage({ role: "user", content: "fixture active", timestamp: 2 });
+			p.branch(first);
+			p.appendMessage({ role: "user", content: "abandoned disk branch", timestamp: 3 });
+			p.branch(active);
+			const sessionFile = p.getSessionFile() ?? "";
+			chmodSync(sessionFile, 0o600);
+			sessions[name] = { sessionFile, sessionLeafId: active, sessionSnapshotAt: Date.now() };
+		}
+		writeFileSync(join(dir, "fixture-sessions.json"), JSON.stringify(sessions));
 		const result = spawnSync("python3", ["-c", String.raw`
 import os, pty, subprocess, select, time, json, sys, socket, http.client, fcntl, termios, struct
 from concurrent.futures import ThreadPoolExecutor
@@ -19,13 +33,12 @@ agent_home=root/'pi';profiles=agent_home/'agents';profiles.mkdir(parents=True)
 (profiles/'reviewer.md').write_text('---\nname: reviewer\ndescription: fixture reviewer\ntools: read, grep\nmodel: fixture/model\n---\nReview fixture only.')
 config=root/'mcp.json';config.write_text(json.dumps(dict(port=port,bearerToken=token,maxPanes=6)));config.chmod(0o600)
 base=dict(pid=os.getpid(),startedAt=int(time.time()*1000),heartbeat=int(time.time()*1000),status='waiting',model='fixture/model')
+sessions=json.loads((root/'fixture-sessions.json').read_text())
 for name,pane,tab,cwd in [('lead',2,1,'/work'),('helper',3,1,'/helper'),('foreign',4,2,'/foreign')]:
  row=dict(base,id=name,name=name,cwd=cwd,zellij=dict(sessionName='fixture',paneId=pane))
  if name!='lead':row['namespace']='lead'
  else:row['declared_name']='lead'
- if name!='foreign':
-  code="""import {SessionManager} from '@earendil-works/pi-coding-agent';import {chmodSync} from 'node:fs';const p=SessionManager.create(process.argv[1],process.argv[2]);const first=p.appendMessage({role:'user',content:'fixture root',timestamp:1});const active=p.appendMessage({role:'user',content:'fixture active',timestamp:2});p.branch(first);p.appendMessage({role:'user',content:'abandoned disk branch',timestamp:3});p.branch(active);chmodSync(p.getSessionFile(),384);process.stdout.write(JSON.stringify({sessionFile:p.getSessionFile(),sessionLeafId:active,sessionSnapshotAt:Date.now()}));"""
-  row.update(json.loads(subprocess.check_output([sys.argv[3],'--input-type=module','-e',code,cwd,str(root/('source-'+name))],text=True)))
+ if name!='foreign': row.update(sessions[name])
  (registry/(name+'.json')).write_text(json.dumps(row))
 stub=root/'zellij'
 stub.write_text('''#!'''+sys.executable+'''
@@ -34,7 +47,7 @@ from pathlib import Path
 root=Path('''+repr(str(root))+''');args=sys.argv[1:];action=args[3]
 with (root/'calls').open('a') as f:f.write(json.dumps(args)+chr(10))
 if action=='list-panes':
- if (root/'slow').exists():time.sleep(.5)
+ if (root/'slow').exists():time.sleep(.2)
  p=[dict(id=99,tab_id=2 if (root/'moved').exists() else 1,is_plugin=False,is_focused=(root/'focused').exists(),pane_cwd='/view')]
  for name,pane,tab,cwd in [('lead',2,1,'/work'),('helper',3,1,'/helper'),('foreign',4,2,'/foreign')]:
   if (root/('closed-'+str(pane))).exists():continue
@@ -62,7 +75,7 @@ elif action=='new-pane':
   artifacts['sessionId']=native[0]['id'];artifacts['context']=[r['message']['content'] for r in native[1:] if r.get('type')=='message' and r['message'].get('role')=='user']
  (root/('bootstrap-'+name+'.json')).write_text(json.dumps(artifacts))
  (root/'agents'/(name+'.json')).write_text(json.dumps(row))
- if (root/'uncertain').exists():time.sleep(.3)
+ if (root/'uncertain').exists():time.sleep(.15)
  print('bad receipt' if (root/'uncertain').exists() else 'terminal_'+str(pane))
 elif action=='close-pane':
  pane=int(args[args.index('--pane-id')+1].split('_')[1]);(root/('closed-'+str(pane))).touch()

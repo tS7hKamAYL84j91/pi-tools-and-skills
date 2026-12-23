@@ -1,13 +1,34 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { installReviewedVoice } from "../extensions/pi-voice/reviewed.ts";
 import { setImmediate, setTimeout as wait } from "node:timers/promises";
 import test from "node:test";
 import { reviewedVoiceBridge } from "../extensions/pi-voice/thread.ts";
 import { startVoiceApp } from "../voice-app/index.ts";
+import { localSpeech } from "../lib/voice-local.ts";
+
+test("rejects group or world writable local speech engines before opening audio", t => {
+	const bundle = mkdtempSync(`${process.cwd()}/.voice-test-`);
+	t.after(() => rmSync(bundle, { recursive: true, force: true }));
+	for (const name of ["model.bin", "voice.onnx", "voice.onnx.json", "whisper-cli", "piper"]) {
+		writeFileSync(`${bundle}/${name}`, "", { mode: 0o700 });
+	}
+	assert(localSpeech(bundle));
+	chmodSync(`${bundle}/whisper-cli`, 0o722);
+	assert.throws(() => localSpeech(bundle), /Invalid engine bundle/);
+});
+
+test("unclean pi-local launch explains the clean environment before prompting", () => {
+	const result = spawnSync(process.execPath, ["voice-app/index.ts", "--pi-local", "/invalid", "/invalid"], {
+		env: { PATH: process.env.PATH, HOME: "/nonexistent" }, encoding: "utf8", timeout: 5000,
+	});
+	assert.equal(result.status, 1);
+	assert.match(result.stderr, /env -i PATH=.*PI_OFFLINE=1/);
+	assert.doesNotMatch(result.stderr, /Type LISTEN/);
+});
 
 test("standalone desktop runs with synthetic PCM, no Pi or Matrix imports", () => {
 	const result = spawnSync(process.execPath, ["--input-type=module", "-e", `
@@ -160,8 +181,10 @@ test("one reviewed connection survives delayed Pi, multiple corrections, interru
 	send({ type: "ready", version: 1 });
 	const mic = await receive();
 	function say(value) {
-		for (let i = 0; i < 58; i++) send({ type: "mic", id: mic.id, at: clock += 20,
-			pcm: Buffer.alloc(640, i < 16 ? value : 0).toString("base64") });
+		for (let i = 0; i < 58; i++) {
+			clock += 20;
+			send({ type: "mic", id: mic.id, at: clock, pcm: Buffer.alloc(640, i < 16 ? value : 0).toString("base64") });
+		}
 	}
 	async function approve(value) {
 		await until(() => reviews.length);

@@ -137,4 +137,16 @@ describe("MatrixTransport", () => {
 			expect(warning).not.toContain("@alice:example");
 		}
 	});
+
+	it("returns a rejected DeliveryResult on send errors and supports lifecycle no-ops", async () => {
+		const client = createClient();
+		client.send.mockRejectedValueOnce(new Error("send failed"));
+		const transport = new MatrixTransport(client as unknown as MatrixBridgeClient);
+		transport.init("agent");
+		transport.ack("agent", "$e1");
+		transport.prune("agent");
+		transport.cleanup("agent");
+		const result = await transport.send({ id: "peer", name: "peer", cwd: "/", pid: 1 } as never, "agent", "hi");
+		expect(result).toEqual({ accepted: false, immediate: false, error: "send failed" });
+	});
 });

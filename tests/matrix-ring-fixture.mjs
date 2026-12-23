@@ -86,9 +86,12 @@ export async function ringFixture(options = {}) {
 	client.reEmitter.reEmit(room, [RoomEvent.Timeline, RoomEvent.TimelineReset]);
 
 	// The real MSC4195 lead join/leave would talk to a homeserver; stub the SDK
-	// session so the fixture stays offline. The lead membership is injected directly.
+	// session so the fixture stays offline. The lead membership is injected on join.
 	const session = client.matrixRTC.getRoomSession(room);
-	session.joinRoomSession = async () => {};
+	session.joinRoomSession = async () => {
+		const roomName = current?.target.sfuRoom;
+		if (roomName) queueMicrotask(() => writeLeadMembership(roomName));
+	};
 	let leaveSeq = 0;
 	session.leaveRoomSession = async () => {
 		// Vacate the bot lead so sessionMembershipsForSlot reports no own membership.
@@ -157,8 +160,6 @@ export async function ringFixture(options = {}) {
 				revoked: proof.signal,
 				leave() { count.leaves++; },
 			};
-			// Commit the bot lead shortly after the grant so the dynamic target can resolve.
-			leadTimer = setTimeout(() => writeLeadMembership(target.sfuRoom), 30);
 			return grant;
 		},
 	};
@@ -168,8 +169,11 @@ export async function ringFixture(options = {}) {
 		client.emit(ClientEvent.Sync, SyncState.Syncing, SyncState.Syncing, { nextSyncToken: token, catchingUp: false });
 	};
 
-	async function ring() {
-		await delay(15); // ensure ring ts is strictly after attach time
+	async function ring(opts = {}) {
+		if (!opts.skipDelay) {
+			const start = Date.now();
+			while (Date.now() <= start) await delay(1); // ensure ring ts is strictly after attach time
+		}
 		seq++;
 		const target = { sessionId: randomUUID(), sfuRoom: `room-${seq}` };
 		current = { target };
@@ -196,7 +200,7 @@ export async function ringFixture(options = {}) {
 	}
 
 	function stop() {
-		if (leadTimer) clearTimeout(leadTimer);
+		if (leadTimer) clearImmediate(leadTimer);
 		leadTimer = null;
 		try { client.matrixRTC.stop(); } catch { /* not started */ }
 	}

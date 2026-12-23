@@ -32,6 +32,7 @@ class Detector(FrameProcessor):
         self.port = port
         self.number = 0
         self.recording = False
+        self.discarding = False
         self.frames = deque()
         params = VADParams(stop_secs=0.45)
         self.vad = VADController(SileroVADAnalyzer(sample_rate=16000, params=params), audio_idle_timeout=0)
@@ -60,6 +61,7 @@ class Detector(FrameProcessor):
                 self.recording = False
                 await self.push_frame(Turn(self.number, b''.join(self.frames)))
                 self.frames.clear()
+            self.discarding = False
 
     async def process_frame(self, frame, direction):
         await super().process_frame(frame, direction)
@@ -73,10 +75,13 @@ class Detector(FrameProcessor):
                 return
             if not self.recording and len(self.frames) >= 25:
                 self.frames.popleft()
-            if len(self.frames) >= 750:
-                await self.push_error(error_msg='Utterance limit exceeded', fatal=True)
-                return
-            self.frames.append(frame.audio)
+            if self.recording and len(self.frames) >= 750:
+                # Discard an overlong (>15s) utterance entirely; stay alive for the next turn.
+                self.frames.clear()
+                self.recording = False
+                self.discarding = True
+            elif not self.discarding:
+                self.frames.append(frame.audio)
             await self.vad.process_frame(frame)
             await self.turns.process_frame(frame)
             return
@@ -130,5 +135,6 @@ def voice_pipeline(port, speech, sink):
                          Stage(detector, port.review, name='ReviewedPi'),
                          Stage(detector, speech.synthesize, name='LocalTTS'),
                          Stage(detector, output, name='DesktopPCM', sink=sink)])
+    # Call lifetime is bounded by the owner's liveUntil and broker revocation.
     return PipelineWorker(pipeline, params=PipelineParams(audio_in_sample_rate=16000, audio_out_sample_rate=22050),
-                          enable_rtvi=False, enable_turn_tracking=False, idle_timeout_secs=30)
+                          enable_rtvi=False, enable_turn_tracking=False, idle_timeout_secs=None)

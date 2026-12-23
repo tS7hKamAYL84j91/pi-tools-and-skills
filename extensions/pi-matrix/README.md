@@ -7,6 +7,22 @@ alongside this extension for count-only notifications and the messaging tools. O
 `channelLabel` if different). Read supported attachments only when needed;
 never execute them.
 
+## Outbound attachments
+
+On Linux, an enabled Matrix channel in a trusted Pi project supports
+`message_send { channel: "matrix", attachment: "diagram.png" }` on an eligible
+single-recipient private binding. Add `message: "Caption"` if needed; otherwise
+Matrix displays the filename. Text-only sends and replies are unchanged.
+
+Run `/matrix` to see the derived staging directory under
+`~/.pi/agent/matrix-outbox/`, keyed by homeserver origin, bot MXID, private
+room ID, and recipient. Stage finished `0600` files in a `0700` same-owner
+directory; pass only a flat filename (no paths, links, or URLs). Files are
+capped at 8 MiB and validated against suffix and magic bytes (PNG, JPEG, PDF,
+Ogg, WebM). Delivery uses only the configured HTTPS homeserver, bot credential,
+and explicit unencrypted private `roomId` after checking room membership before
+and after upload.
+
 ## Architecture
 
 ```text
@@ -79,6 +95,16 @@ Example:
 ## Status and recovery
 
 Run `/matrix` for a diagnostic summary of configuration, connection state, room, sender policy, unread count, the last safe error, and the next recovery action. In headless modes, the same summary is emitted as text rather than relying on TUI-only notifications.
+
+The sync checkpoint stores the opaque cursor together with up to 512 recently
+read event IDs, bound to the homeserver, account, and configured rooms with a
+SHA-256 integrity digest. Read IDs are suppressed on replay without discarding
+unread downtime mail by age. Cursor writes wait for timeline callbacks and
+unread buffer drain; exiting Hub shutdown follow-ups do not drain Matrix mail.
+
+Unreadable, corrupt, or binding-mismatched checkpoints fail closed without
+clearing or replacing `sync.json`. Legacy cursor-only files remain readable
+without integrity or replay history.
 
 The footer distinguishes `not configured`, `token unavailable`, `connecting`, `connected`, `disconnected`, and `error`. Reconnect through `/reload`; the SDK owns its sync loop, so a separate retry command would create competing lifecycle ownership. Token values are redacted from diagnostics and SDK feedback.
 

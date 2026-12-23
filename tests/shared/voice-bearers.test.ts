@@ -11,6 +11,7 @@ import { openVoiceStdio } from "../../extensions/pi-matrix/voice-stdio.js";
 import { desktopThread } from "../../extensions/pi-voice/thread.js";
 import voice, { installVoiceExtension, localSpeech, selectSpeech } from "../../extensions/pi-voice/index.js";
 
+const waitFor = <T>(fn: () => T | Promise<T>) => vi.waitFor(fn, { interval: 1 });
 const audio = Buffer.alloc(1024, 8);
 const peer = { senderMxid: "@caller:example.invalid", roomId: "!room:example.invalid" };
 afterEach(() => vi.unstubAllEnvs());
@@ -39,13 +40,24 @@ function fixture() {
 	return { pi, ctx, event, command, streamSimple, speech, desktop };
 }
 
-it("does not open the microphone on load, with no engine dir, for workers, on refusal or after session replacement", async () => {
+it("rejects missing or invalid engine bundles before asking to open desktop voice", async () => {
 	const { pi, event, command, ctx } = fixture();
 	voice(pi as never);
 	event("session_start");
 	await command();
+	const empty = mkdtempSync(join(tmpdir(), "fixture-no-engine-"));
+	try {
+		pi.getFlag.mockReturnValue(empty);
+		await command();
+	} finally { rmSync(empty, { recursive: true, force: true }); }
 	expect(ctx.ui.confirm).not.toHaveBeenCalled();
-	pi.getFlag.mockReturnValue("/fixture");
+	expect(ctx.ui.notify).not.toHaveBeenCalledWith(expect.stringContaining("Recording"));
+});
+
+it("does not open the microphone on load, for workers, on refusal or after session replacement", async () => {
+	const { pi, event, command, ctx, speech, desktop } = fixture();
+	installVoiceExtension(pi as never, { speech, desktop });
+	event("session_start");
 	vi.stubEnv("PI_PANOPTICON_PARENT_ID", "child");
 	await command();
 	expect(ctx.ui.confirm).not.toHaveBeenCalled();
@@ -57,6 +69,7 @@ it("does not open the microphone on load, with no engine dir, for workers, on re
 	event("session_start");
 	await pending;
 	expect(ctx.ui.confirm).toHaveBeenCalledTimes(2);
+	expect(desktop.record).not.toHaveBeenCalled();
 	expect(ctx.ui.notify).not.toHaveBeenCalledWith(expect.stringContaining("Recording"));
 });
 
@@ -75,7 +88,7 @@ it("routes desktop and admitted Matrix audio through one speech stack and one ex
 	}, { executable: "/fixture", args: [], audio: "pcm-v1" }, (launch, grant, hooks) => openVoiceStdio(launch, grant, hooks, () => child));
 	f.event("session_start");
 	await f.command();
-	await vi.waitFor(() => expect(f.desktop.play).toHaveBeenCalledWith(audio, expect.any(AbortSignal)));
+	await waitFor(() => expect(f.desktop.play).toHaveBeenCalledWith(audio, expect.any(AbortSignal)));
 	expect(matrix.accept(peer, fixtureJoin())).toBeUndefined();
 	await f.command("stop");
 	expect(matrix.accept({ ...peer, roomId: "wrong" }, fixtureJoin())).toBeUndefined();
@@ -85,7 +98,7 @@ it("routes desktop and admitted Matrix audio through one speech stack and one ex
 	expect(f.desktop.record).toHaveBeenCalledOnce();
 	const feed = (...values: object[]) => child.stdout.write(values.map(value => JSON.stringify(value) + "\n").join(""));
 	feed({ type: "ready", encrypted: true, audio: "pcm-v1" }, { type: "start", id: 1 }, { type: "audio", id: 1, pcm: audio.toString("base64") });
-	await vi.waitFor(() => expect(frames[1]).toEqual({ type: "audio", id: 1, pcm: audio.toString("base64") }));
+	await waitFor(() => expect(frames[1]).toEqual({ type: "audio", id: 1, pcm: audio.toString("base64") }));
 	feed({ type: "played", id: 1 });
 	await new Promise(resolve => setImmediate(resolve));
 	expect(stt.request).toHaveBeenCalledTimes(2);
@@ -97,14 +110,14 @@ it("routes desktop and admitted Matrix audio through one speech stack and one ex
 		expect(JSON.parse(request.messages[0].content)).toEqual({ transcript: "question", previousExchanges: [] });
 	}
 	feed({ type: "start", id: 2 }, { type: "audio", id: 2, pcm: audio.toString("base64") });
-	await vi.waitFor(() => expect(frames[2]?.id).toBe(2));
+	await waitFor(() => expect(frames[2]?.id).toBe(2));
 	const calls = f.streamSimple.mock.calls as unknown as [unknown, { messages: [{ content: string }] }][];
 	expect(JSON.parse(calls[2]?.[1].messages[0].content ?? "{}").previousExchanges).toEqual([{ transcript: "question", reply: "answer" }]);
 	feed({ type: "start", id: 3 }, { type: "turn", id: 3, text: "bypass speech" });
 	expect(child.kill).toHaveBeenCalledOnce();
 	expect(owner.isIdle()).toBe(false);
 	child.emit("close");
-	await vi.waitFor(() => expect(owner.isIdle()).toBe(true));
+	await waitFor(() => expect(owner.isIdle()).toBe(true));
 	expect(f.streamSimple).toHaveBeenCalledTimes(3);
 	expect(f.pi.sendUserMessage).not.toHaveBeenCalled();
 });
@@ -138,14 +151,14 @@ it.each([[false, false], [true, false], [false, true], [true, true]])("routes ST
 	const selected = selectSpeech({ local: app.speech, stt: recognize ? stt : undefined, tts: synthesize ? tts : undefined });
 	const f = threadFixture(app, selected);
 	await f.command("thread");
-	await vi.waitFor(() => expect(f.pi.sendUserMessage).toHaveBeenCalledOnce());
+	await waitFor(() => expect(f.pi.sendUserMessage).toHaveBeenCalledOnce());
 	expect(f.pi.sendUserMessage.mock.calls[0]?.[0]).toMatch(/\nquestion$/);
 	expect(f.ctx.ui.confirm).toHaveBeenCalledWith("Open desktop voice?", expect.stringContaining(
 		`Microphone audio → ${recognize ? "remote API (https://speech.invalid)" : "local STT"}; reply text → ${synthesize ? "remote API (https://render.invalid)" : "local TTS"}.`,
 	));
 	expect(tts.request).not.toHaveBeenCalled();
 	f.settle();
-	await vi.waitFor(() => expect(f.owner.isIdle()).toBe(true));
+	await waitFor(() => expect(f.owner.isIdle()).toBe(true));
 	expect(f.streamSimple).not.toHaveBeenCalled();
 	expect(f.ctx.model).toEqual({ id: "fixture", provider: "fixture" });
 	expect(f.speech.transcribe).toHaveBeenCalledTimes(recognize ? 0 : 1);
@@ -188,10 +201,10 @@ it("refuses route drift before capture, between stages and after an API returns"
 	expect(stt.request).not.toHaveBeenCalled();
 	tts.approved.model = "speak";
 	await f.command("thread");
-	await vi.waitFor(() => expect(f.pi.sendUserMessage).toHaveBeenCalledOnce());
+	await waitFor(() => expect(f.pi.sendUserMessage).toHaveBeenCalledOnce());
 	tts.approved.endpoint = "https://changed.invalid/tts";
 	f.settle();
-	await vi.waitFor(() => expect(f.owner.isIdle()).toBe(true));
+	await waitFor(() => expect(f.owner.isIdle()).toBe(true));
 	expect(tts.request).not.toHaveBeenCalled();
 	expect(f.desktop.play).not.toHaveBeenCalled();
 	const other = stages();
@@ -209,7 +222,7 @@ it("rejects a launcher selection replacement during transcript review", async ()
 		return true;
 	});
 	await f.command("thread");
-	await vi.waitFor(() => expect(owner.isIdle()).toBe(true));
+	await waitFor(() => expect(owner.isIdle()).toBe(true));
 	expect(f.ctx.ui.confirm).toHaveBeenCalledTimes(2);
 	expect(f.pi.sendUserMessage).not.toHaveBeenCalled();
 	expect(f.desktop.play).not.toHaveBeenCalled();
@@ -223,13 +236,13 @@ it("cancels the selected API, rejects late data and never retries against local 
 	const speech = selectSpeech({ local: app.speech, stt, tts });
 	const f = threadFixture(app, speech);
 	await f.command("thread");
-	await vi.waitFor(() => expect(f.pi.sendUserMessage).toHaveBeenCalledOnce());
+	await waitFor(() => expect(f.pi.sendUserMessage).toHaveBeenCalledOnce());
 	f.settle();
-	await vi.waitFor(() => expect(tts.request).toHaveBeenCalledOnce());
+	await waitFor(() => expect(tts.request).toHaveBeenCalledOnce());
 	await f.command("stop");
 	expect(tts.request.mock.calls[0]?.[2].aborted).toBe(true);
 	finish(audio);
-	await vi.waitFor(() => expect(f.owner.isIdle()).toBe(true));
+	await waitFor(() => expect(f.owner.isIdle()).toBe(true));
 	expect(f.desktop.play).not.toHaveBeenCalled();
 	stt.request.mockRejectedValueOnce(new Error("private adapter detail"));
 	await expect(speech.transcribe(audio, new AbortController().signal)).rejects.toThrow(/^Speech stage unavailable or not approved$/);
@@ -268,7 +281,7 @@ it("never steers, expands commands or approves tools from continuous speech; sto
 it("submits a reviewed desktop turn once to the original Pi session and speaks only its settled reply", async () => {
 	const f = threadFixture();
 	await f.command("thread");
-	await vi.waitFor(() => expect(f.pi.sendUserMessage).toHaveBeenCalledOnce());
+	await waitFor(() => expect(f.pi.sendUserMessage).toHaveBeenCalledOnce());
 	expect(f.ctx.ui.confirm).toHaveBeenCalledTimes(2);
 	expect(f.pi.sendUserMessage).toHaveBeenCalledWith(expect.stringMatching(/^\[Desktop voice [\da-f-]+\]\nquestion$/), { expandPromptTemplates: false });
 	expect(f.speech.synthesize).not.toHaveBeenCalled();
@@ -276,7 +289,7 @@ it("submits a reviewed desktop turn once to the original Pi session and speaks o
 		{ id: "request", type: "message", message: { role: "assistant", stopReason: "toolUse", content: [] } },
 		{ id: "result", type: "message", message: { role: "toolResult", content: [{ type: "text", text: "not for speech" }] } },
 	]);
-	await vi.waitFor(() => expect(f.owner.isIdle()).toBe(true));
+	await waitFor(() => expect(f.owner.isIdle()).toBe(true));
 	expect(f.streamSimple).not.toHaveBeenCalled();
 	expect(f.speech.synthesize).toHaveBeenCalledWith("thread reply", expect.any(AbortSignal));
 	expect(f.desktop.play).toHaveBeenCalledOnce();
@@ -292,14 +305,14 @@ it("leaves the reviewed turn on its original in-memory Pi branch when navigation
 	f.pi.sendUserMessage.mockImplementation((content: string) => manager.appendMessage({ role: "user", content, timestamp: Date.now() }));
 	f.event("session_start");
 	await f.command("thread");
-	await vi.waitFor(() => expect(f.pi.sendUserMessage).toHaveBeenCalledOnce());
+	await waitFor(() => expect(f.pi.sendUserMessage).toHaveBeenCalledOnce());
 	const original = manager.appendMessage({ role: "assistant", content: [{ type: "text", text: "original reply" }],
 		stopReason: "stop", timestamp: Date.now() } as never);
 	manager.branch(base);
 	f.event("session_tree");
 	manager.appendMessage({ role: "user", content: "different branch", timestamp: Date.now() });
 	f.event("agent_settled", { aborted: false });
-	await vi.waitFor(() => expect(owner.isIdle()).toBe(true));
+	await waitFor(() => expect(owner.isIdle()).toBe(true));
 	expect(manager.getBranch(original).slice(1)).toMatchObject([
 		{ message: { role: "user", content: f.pi.sendUserMessage.mock.calls[0]?.[0] } },
 		{ message: { role: "assistant", content: [{ text: "original reply" }] } },
@@ -317,7 +330,7 @@ it.each(["decline", "tree", "session", "busy"])("rejects a desktop thread handof
 		return mode !== "decline";
 	});
 	await f.command("thread");
-	await vi.waitFor(() => expect(f.owner.isIdle()).toBe(true));
+	await waitFor(() => expect(f.owner.isIdle()).toBe(true));
 	expect(f.ctx.ui.confirm).toHaveBeenCalledTimes(2);
 	expect(f.pi.sendUserMessage).not.toHaveBeenCalled();
 	expect(f.desktop.play).not.toHaveBeenCalled();
@@ -335,7 +348,7 @@ it("blocks thread submission on pinned launchers or deceptive control characters
 	const f = threadFixture();
 	f.speech.transcribe.mockResolvedValue("look \u202ehere");
 	await f.command("thread");
-	await vi.waitFor(() => expect(f.owner.isIdle()).toBe(true));
+	await waitFor(() => expect(f.owner.isIdle()).toBe(true));
 	expect(f.ctx.ui.confirm).toHaveBeenCalledOnce();
 	expect(f.pi.sendUserMessage).not.toHaveBeenCalled();
 });
@@ -356,14 +369,14 @@ it("expires a pending handoff without speaking a later settlement", async () => 
 it.each(["stop", "tree", "session", "abort", "queued", "custom_message", "compaction", "oversize"])("does not speak a stale or unrelated thread reply after %s", async mode => {
 	const f = threadFixture();
 	await f.command("thread");
-	await vi.waitFor(() => expect(f.pi.sendUserMessage).toHaveBeenCalledOnce());
+	await waitFor(() => expect(f.pi.sendUserMessage).toHaveBeenCalledOnce());
 	if (mode === "stop") await f.command("stop");
 	if (mode === "tree") f.event("session_tree");
 	if (mode === "session") f.ctx.sessionManager.getSessionId.mockReturnValue("other");
 	if (mode === "queued") f.ctx.sessionManager.getBranch().push({ id: "other", type: "message", message: { role: "user", content: "different" } });
 	f.settle(mode === "abort", ["compaction", "custom_message"].includes(mode) ? [{ id: "injected", type: mode }] : [],
 		mode === "oversize" ? "x".repeat(2001) : "thread reply");
-	await vi.waitFor(() => expect(f.owner.isIdle()).toBe(true));
+	await waitFor(() => expect(f.owner.isIdle()).toBe(true));
 	expect(f.speech.synthesize).not.toHaveBeenCalled();
 	expect(f.streamSimple).not.toHaveBeenCalled();
 });
@@ -376,7 +389,7 @@ for (const mode of ["thread", "talk"]) {
 		const thread = desktopThread({ ...f.pi, sendMessage, getActiveTools: () => [] } as never)(f.ctx as never, () => true, continuous);
 		const speak = vi.fn();
 		const pending = thread.answer("question", new AbortController().signal, speak);
-		await vi.waitFor(() => expect(continuous ? sendMessage : f.pi.sendUserMessage).toHaveBeenCalledOnce());
+		await waitFor(() => expect(continuous ? sendMessage : f.pi.sendUserMessage).toHaveBeenCalledOnce());
 		expect(f.ctx.ui.confirm).toHaveBeenCalledTimes(continuous ? 0 : 1);
 		const prompt = continuous ? sendMessage.mock.calls[0]?.[0].content : f.pi.sendUserMessage.mock.calls[0]?.[0];
 		const content = scenario === "wrong prompt" ? prompt + "!" : prompt;
@@ -402,13 +415,13 @@ it("cancels pending desktop synthesis when navigating away from the originating 
 	let finish!: (pcm: typeof audio) => void;
 	f.speech.synthesize.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
 	await f.command("thread");
-	await vi.waitFor(() => expect(f.pi.sendUserMessage).toHaveBeenCalledOnce());
+	await waitFor(() => expect(f.pi.sendUserMessage).toHaveBeenCalledOnce());
 	f.settle();
-	await vi.waitFor(() => expect(f.speech.synthesize).toHaveBeenCalledOnce());
+	await waitFor(() => expect(f.speech.synthesize).toHaveBeenCalledOnce());
 	f.event("session_tree");
 	expect(f.speech.synthesize.mock.calls[0]?.[1].aborted).toBe(true);
 	finish(audio);
-	await vi.waitFor(() => expect(f.owner.isIdle()).toBe(true));
+	await waitFor(() => expect(f.owner.isIdle()).toBe(true));
 	expect(f.desktop.play).not.toHaveBeenCalled();
 });
 
@@ -417,7 +430,7 @@ it("fences recording on selection and endpoint drift and requires fresh consent"
 	installVoiceExtension(f.pi as never, f);
 	f.event("session_start");
 	await f.command();
-	await vi.waitFor(() => expect(f.desktop.play).toHaveBeenCalledOnce());
+	await waitFor(() => expect(f.desktop.play).toHaveBeenCalledOnce());
 	Object.assign(f.ctx.model, { baseUrl: "https://changed.invalid/" });
 	await f.command();
 	expect(f.desktop.record).toHaveBeenCalledOnce();
@@ -436,7 +449,7 @@ it("suppresses delivery if the selected model changes during synthesis", async (
 	});
 	f.event("session_start");
 	await f.command();
-	await vi.waitFor(() => expect(owner.isIdle()).toBe(true));
+	await waitFor(() => expect(owner.isIdle()).toBe(true));
 	expect(f.speech.synthesize).toHaveBeenCalledOnce();
 	expect(f.desktop.play).not.toHaveBeenCalled();
 });
@@ -448,11 +461,11 @@ it("does not remember a reply interrupted before playback", async () => {
 	let finish!: (pcm: typeof audio) => void;
 	f.speech.synthesize.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
 	await f.command();
-	await vi.waitFor(() => expect(f.speech.synthesize).toHaveBeenCalledOnce());
+	await waitFor(() => expect(f.speech.synthesize).toHaveBeenCalledOnce());
 	await f.command();
 	expect(f.speech.synthesize.mock.calls[0]?.[1].aborted).toBe(true);
 	finish(audio);
-	await vi.waitFor(() => expect(f.desktop.play).toHaveBeenCalledOnce());
+	await waitFor(() => expect(f.desktop.play).toHaveBeenCalledOnce());
 	const calls = f.streamSimple.mock.calls as unknown as [unknown, { messages: [{ content: string }] }][];
 	expect(JSON.parse(calls[1]?.[1].messages[0].content ?? "{}").previousExchanges).toEqual([]);
 });
@@ -464,7 +477,7 @@ it("interrupts stale recognition and holds ownership until recording and speech 
 	let finish!: (text: string) => void;
 	f.speech.transcribe.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
 	await f.command();
-	await vi.waitFor(() => expect(f.speech.transcribe).toHaveBeenCalledOnce());
+	await waitFor(() => expect(f.speech.transcribe).toHaveBeenCalledOnce());
 	await new Promise(resolve => setImmediate(resolve));
 	let capture!: (pcm: typeof audio) => void;
 	f.desktop.record.mockReturnValueOnce(new Promise(resolve => { capture = resolve; }));
@@ -476,20 +489,26 @@ it("interrupts stale recognition and holds ownership until recording and speech 
 	await new Promise(resolve => setImmediate(resolve));
 	expect(owner.isIdle()).toBe(false);
 	finish("obsolete");
-	await vi.waitFor(() => expect(owner.isIdle()).toBe(true));
+	await waitFor(() => expect(owner.isIdle()).toBe(true));
 	expect(f.streamSimple).not.toHaveBeenCalled();
 });
+
+function speechModelFiles(dir: string) {
+	for (const name of ["model.bin", "voice.onnx", "voice.onnx.json"]) writeFileSync(join(dir, name), "", { mode: 0o600 });
+}
 
 it.each(["abort", "oversize"])("reaps the local speech process on %s", async (mode) => {
 	const dir = mkdtempSync(join(tmpdir(), "pi-speech-"));
 	const controller = new AbortController();
 	try {
+		speechModelFiles(dir);
+		writeFileSync(join(dir, "whisper-cli"), "", { mode: 0o700 });
 		const pidFile = join(dir, "pid");
 		const action = mode === "abort" ? "exec /usr/bin/sleep 30" : "exec /usr/bin/head -c 3000000 /dev/zero";
 		writeFileSync(join(dir, "piper"), `#!/bin/sh\nread -r text\necho $$ > "$(dirname "$0")/pid"\n${action}\n`, { mode: 0o700 });
 		const pending = expect(localSpeech(dir).synthesize("answer", controller.signal)).rejects.toThrow("unavailable");
 		if (mode === "abort") {
-			await vi.waitFor(() => expect(Number(readFileSync(pidFile, "utf8"))).toBeGreaterThan(1));
+			await waitFor(() => expect(Number(readFileSync(pidFile, "utf8"))).toBeGreaterThan(1));
 			controller.abort();
 		}
 		await pending;
@@ -504,6 +523,7 @@ it.each(["abort", "oversize"])("reaps the local speech process on %s", async (mo
 it("pipes WAV to local STT and text to TTS without passing transcript or inherited environment in argv", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "pi-speech-"));
 	try {
+		speechModelFiles(dir);
 		vi.stubEnv("VOICE_FIXTURE_INHERITED", "must-not-pass");
 		writeFileSync(join(dir, "whisper-cli"), `#!/bin/sh\nset -eu\ntest -z "\${VOICE_FIXTURE_INHERITED:-}"\ntest "$6" = -\ntest "$(/usr/bin/head -c4)" = RIFF\n/usr/bin/cat >/dev/null\necho question\n`, { mode: 0o700 });
 		writeFileSync(join(dir, "piper"), '#!/bin/sh\nset -eu\ntest "$#" = 3\nread -r text\ntest "$text" = answer\nprintf "AB"\n', { mode: 0o700 });

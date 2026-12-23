@@ -31,7 +31,7 @@ signal.signal(signal.SIGTERM,stop)
 log('start')
 try:
     if 'list-panes' in args:
-        time.sleep(0.65)
+        time.sleep(0.22)
         print(json.dumps([dict(id=99,tab_id=1,is_plugin=False,is_focused=True,pane_cwd='/view'),dict(id=2,tab_id=1,is_plugin=False,pane_cwd='/work'),dict(id=3,tab_id=1,is_plugin=False,pane_cwd='/work')]),flush=True)
     elif 'focus-pane-id' in args: (root/'focused').touch()
     elif 'close-pane' in args: (root/'closed').touch()
@@ -73,9 +73,9 @@ try:
     assert p.poll() is None and not (root/'closed').exists()
     started=time.monotonic(); os.write(master,b'j'); until(b'Action cancelled',0.4)
     assert time.monotonic()-started<0.4
-    time.sleep(0.1)
+    time.sleep(0.04)
     assert not (root/'focused').exists()
-    os.write(master,b'k'); time.sleep(0.05)
+    os.write(master,b'k'); time.sleep(0.02)
     # Confirmation sent before the arming query completes is not replayed.
     reset(); os.write(master,b'c'); wait_active(); os.write(master,b'y')
     until(b'Action pending; input not queued'); until(b'Close #2 [W] Y/n lead')
@@ -93,15 +93,15 @@ try:
     deadline=time.monotonic()+3
     while not (root/'focused').exists() and time.monotonic()<deadline: time.sleep(0.01)
     assert (root/'focused').exists(), calls()
-    time.sleep(0.1)
+    time.sleep(0.04)
     # The advertised n cancellation must not turn into a queued new-agent form.
     reset(); os.write(master,b'\\r'); wait_active(); reset()
     os.write(master,b'n'); until(b'Action cancelled',0.4)
     assert b'Name:' not in data
     deadline=time.monotonic()+1
-    while active() and time.monotonic()<deadline: time.sleep(0.01)
+    while active() and time.monotonic()<deadline: time.sleep(0.005)
     assert active()==0
-    time.sleep(0.05)
+    time.sleep(0.02)
     # Quit also aborts a pending subprocess rather than waiting its deadline.
     reset(); os.write(master,b'\\r'); wait_active(); reset()
     started=time.monotonic(); os.write(master,b'q'); until(b'\\x1b[?25h',0.4)

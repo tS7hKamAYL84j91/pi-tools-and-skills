@@ -25,7 +25,6 @@ Add the extension and Matrix settings to that workspace's `.pi/settings.json`:
     "accessTokenEnv": "MATRIX_BOT_TOKEN",
     "trustedSenders": ["@user:matrix.example.net"],
     "allowAnySender": false,
-    "encryption": false,
     "channelLabel": "matrix",
     "attachmentCachePath": "~/.pi/agent/matrix-attachments",
     "maxAttachmentBytes": 26214400,
@@ -61,8 +60,8 @@ Attachments are cached locally and are not auto-executed. Remove old files from 
 | Symptom | Fix |
 |---------|-----|
 | `matrix: env var "NAME" is not set` | Ensure your workspace/runtime launcher or secret manager sets the env var named by `matrix.accessTokenEnv`. |
-| Status bar shows `matrix: off` | Homeserver unreachable — verify URL, network, TLS, and bot credentials. |
-| Status bar shows `matrix: err` | Client error — check pi logs for `matrix:` prefixed errors. |
+| Status bar shows `pi-matrix: disconnected` | Homeserver unreachable — verify URL, network, TLS, and bot credentials, then run `/reload`. |
+| Status bar shows `pi-matrix: error` | Client error — run `/matrix` or check pi logs for `matrix:` prefixed errors. |
 | Messages not arriving | Verify `trustedSenders` includes your MXID and that the bot is in the room. Empty `trustedSenders` denies inbound messages unless `allowAnySender: true` is set for dev/test. |
 | Attachment shows `MIME type not allowed` | Add a narrow MIME prefix/class to `allowedMimePrefixes` or send a supported file type. |
 | Attachment shows `maxAttachmentBytes` | Raise the per-attachment limit only if the room and sender are trusted. |

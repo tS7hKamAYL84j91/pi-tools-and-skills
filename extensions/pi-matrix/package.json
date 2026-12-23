@@ -12,12 +12,14 @@
 		"pi-package"
 	],
 	"private": true,
+	"type": "module",
 	"pi": {
 		"extensions": [
 			"./index.ts"
 		]
 	},
 	"dependencies": {
+		"loglevel": "^1.9.2",
 		"matrix-js-sdk": "^41.9.0"
 	},
 	"peerDependencies": {

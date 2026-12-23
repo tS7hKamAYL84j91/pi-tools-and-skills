@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { setImmediate as tick, setTimeout as wait } from "node:timers/promises";
+import { setImmediate as tick } from "node:timers/promises";
 import test from "node:test";
 import { createDesktopVoiceClient } from "../voice-app/desktop-client.mjs";
 
@@ -26,7 +26,7 @@ function fixture() {
 	};
 	room.connect = async (target, _, opts) => { assert.equal(target, url); assert.equal(opts.autoSubscribe, false); room.connected = true; };
 	room.disconnect = () => { room.closed = true; };
-	const sdk = { Room: class { constructor() { return room; } }, RoomEvent: events, Track: { Source: { Microphone: "microphone" } },
+	const sdk = { Room: function Room() { return room; }, RoomEvent: events, Track: { Source: { Microphone: "microphone" } },
 		async createLocalAudioTrack(opts) { assert.equal(opts.deviceId.exact, args.deviceId); assert.equal(opts.echoCancellation, true); return mic; } };
 	const access = { url, room: room.name, peer: peer.identity, authorized: (turn, sid) => (turn === 1 && sid === "voice") || (turn === 2 && sid === "second"), audioOnly: true, expiresAt: Date.now() + 60000, token: "fixture" };
 	const client = createDesktopVoiceClient({ sdk, approvedOrigin: origin, approvedUrl: url, roomName: room.name, peer: peer.identity,
@@ -93,13 +93,15 @@ test("withheld turns need no track; two normal replies require fresh authorized 
 	assert(await client.stop());
 });
 
-test("hung sink cannot block microphone and room teardown or claim success", async () => {
+test("hung sink cannot block microphone and room teardown or claim success", async t => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
 	const { client, sink, room, mic } = fixture();
 	await client.connect(args);
 	await client.play(1, "voice");
 	sink.clear = () => new Promise(() => {});
 	const stopped = client.stop();
 	assert(mic.stopped && room.closed);
+	t.mock.timers.tick(1500);
 	assert.equal(await stopped, false);
 });
 
@@ -123,7 +125,8 @@ for (const fault of ["origin", "consent", "url", "expiry", "scope", "room", "par
 }
 
 for (const cancellation of ["stop", "expiry", "reconnecting"]) {
-	test(`${cancellation} during device selection releases late mic`, async () => {
+	test(`${cancellation} during device selection releases late mic`, async t => {
+		if (cancellation === "expiry") t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
 		const { client, room, mic, sdk, access, sink } = fixture();
 		const gate = Promise.withResolvers();
 		sdk.createLocalAudioTrack = () => gate.promise;
@@ -131,7 +134,7 @@ for (const cancellation of ["stop", "expiry", "reconnecting"]) {
 		const pending = client.connect(args);
 		await tick();
 		if (cancellation === "stop") await client.stop();
-		if (cancellation === "expiry") await wait(50);
+		if (cancellation === "expiry") t.mock.timers.tick(50);
 		if (cancellation === "reconnecting") room.emit(events.Reconnecting);
 		gate.resolve(mic);
 		await assert.rejects(pending);

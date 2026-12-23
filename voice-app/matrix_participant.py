@@ -2,11 +2,21 @@
 import asyncio
 import base64
 import json
+import math
 import sys
 from urllib.parse import urlsplit
 
 from livekit import rtc
 from livekit.rtc._proto.stats_pb2 import DTLS_TRANSPORT_CONNECTED
+
+# Bounded Matrix-only ready chime: two soft notes. It deliberately never joins an
+# output turn, so it cannot advance or invalidate the STT/reply write epochs.
+RATE = 48000
+FRAME_SAMPLES = 960  # 20 ms @ 48 kHz
+FRAME_BYTES = FRAME_SAMPLES * 2
+CUE_HZ = (587.33, 880.00)  # D5 -> A5 gentle ascending pair
+CUE_NOTE_FRAMES = 6  # 120 ms per note @ 48 kHz, 20 ms frames
+CUE_GAP_FRAMES = 3  # 60 ms silence between notes
 
 
 def protected(stats):
@@ -27,6 +37,7 @@ class Participant:
         self.turn = 0
         self.retired = 0
         self.sequence = 0
+        self.cued = False
         self.callbacks = []
 
     def revoke(self, *_):
@@ -136,6 +147,48 @@ class Participant:
             raise ValueError('Invalid generation')
         self.snapshot()
 
+    def _cue_frames(self):
+        # Soft (faded) two-note chime as whole 20 ms frames, bounded to a fixed count.
+        fade = FRAME_SAMPLES // 4
+        total = CUE_NOTE_FRAMES * FRAME_SAMPLES
+        body = bytearray()
+        for idx, hz in enumerate(CUE_HZ):
+            note = bytearray(total * 2)
+            for i in range(total):
+                env = 1.0
+                if i < fade:
+                    env = i / fade
+                elif i > total - fade:
+                    env = (total - i) / fade
+                value = int(32767 * 0.30 * env * math.sin(2 * math.pi * hz * i / RATE))
+                note[2 * i] = value & 0xff
+                note[2 * i + 1] = (value >> 8) & 0xff
+            body.extend(note)
+            if idx == 0:
+                body.extend(b'\x00\x00' * (CUE_GAP_FRAMES * FRAME_SAMPLES))
+        return bytes(body)
+
+    async def cue(self):
+        # One bounded chime after media.listen is admitted. Never advances the output
+        # turn/retired epochs and yields to fresh reply audio or revocation.
+        if self.cued or self.revoked.is_set():
+            return
+        if self.turn > self.retired:
+            return  # a new output owns the sink; do not fight it
+        self.snapshot()
+        self.cued = True
+        payload = self._cue_frames()
+        for off in range(0, len(payload), FRAME_BYTES):
+            if self.revoked.is_set() or self.turn > self.retired:
+                return  # onset cancel
+            self.snapshot()
+            frame = payload[off:off + FRAME_BYTES]
+            if len(frame) != FRAME_BYTES:
+                break
+            await self.source.capture_frame(rtc.AudioFrame(frame, RATE, 1, FRAME_SAMPLES))
+            await asyncio.sleep(.02)  # pace to realtime so the bounded queue keeps both notes
+        await self.source.wait_for_playout()
+
     async def close(self):
         self.revoke()
         for event, callback in self.callbacks:
@@ -170,6 +223,7 @@ async def main():
 
     async def commands():
         listen = None
+        cue = None
         seq = 0
         try:
             while line := await reader.readline():
@@ -180,15 +234,26 @@ async def main():
                     listen = asyncio.create_task(participant.listen(emit))
                     listen.add_done_callback(lambda _: participant.revoke())
                     continue
+                if msg['kind'] == 'cue' and listen is not None and cue is None:
+                    cue = asyncio.create_task(participant.cue())
+                    cue.add_done_callback(lambda t: t.exception() if not t.cancelled() else None)
+                    continue
                 seq += 1
                 if msg['seq'] != seq or not listen:
                     raise ValueError('Invalid sequence')
+                if cue is not None and not cue.done():
+                    cue.cancel()  # Speech output takes precedence over the chime.
+                    await asyncio.gather(cue, return_exceptions=True)
+                    participant.source.clear_queue()
                 await asyncio.wait_for(participant.output(msg['kind'], msg['turn'], base64.b64decode(msg['pcm'], validate=True)), 1.5)
                 await emit(dict(kind='ack', seq=seq, turn=msg['turn']))
         finally:
             if listen:
                 listen.cancel()
                 await asyncio.gather(listen, return_exceptions=True)
+            if cue is not None:
+                cue.cancel()
+                await asyncio.gather(cue, return_exceptions=True)
 
     try:
         async with asyncio.timeout(10):
@@ -196,7 +261,7 @@ async def main():
                 auto_subscribe=False, connect_timeout=10, single_peer_connection=False))
             await participant.bind()
         await emit(dict(kind='ready', room=room.name, peer=participant.seat.identity, lead=room.local_participant.identity,
-                        participantSid=participant.sid, publicationSid=participant.track_sid, dtlsSrtp=True))
+                        participantSid=participant.sid, publicationSid=participant.track_sid, dtlsSrtp=True, cue=True))
         tasks = [asyncio.create_task(commands()), asyncio.create_task(participant.revoked.wait())]
         await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         for task in tasks:

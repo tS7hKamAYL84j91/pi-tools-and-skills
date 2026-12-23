@@ -1,56 +1,109 @@
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, expect, it } from "vitest";
-import { paneChildEnv } from "./helpers.js";
+
+interface BootstrapModule {
+	prepareStandingBootstrap(
+		name: string,
+		lead: Record<string, unknown>,
+		options: Record<string, unknown>,
+		roots: { userDir: string; sessionDir: string },
+	): { args: string[]; verify(lead: Record<string, unknown>): void };
+	creationOptionsSchema: { safeParse(v: unknown): { success: boolean } };
+}
+
+const { prepareStandingBootstrap, creationOptionsSchema } = (await import(
+	pathToFileURL(resolve("agent-hub-pane/pi-agents-pane-bootstrap.mjs")).href
+)) as BootstrapModule;
+
 let root: string;
 beforeEach(() => { root = mkdtempSync(join(tmpdir(), "pane-bootstrap-")); });
 afterEach(() => { rmSync(root, { recursive: true, force: true }); });
-function probe(code: string): unknown {
-	const source = `import {prepareStandingBootstrap,creationOptionsSchema} from ${JSON.stringify(new URL(`file://${resolve("agent-hub-pane/pi-agents-pane-bootstrap.mjs")}`).href)};
-import {SessionManager} from '@earendil-works/pi-coding-agent';
-import {mkdirSync,writeFileSync,readFileSync,chmodSync,statSync} from 'node:fs';
-import {join} from 'node:path';
-const root=${JSON.stringify(root)}, userDir=join(root,'profiles'),sessionDir=join(root,'children');
-const roots={userDir,sessionDir};
-const lead={model:'fixture/model',sessionId:null,navigation:{cwd:root}};
-${code}`;
-	return JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", source], { encoding: "utf8", env: paneChildEnv() }));
+
+function makeFixtures() {
+	const userDir = join(root, "profiles");
+	const sessionDir = join(root, "children");
+	const lead: { model: string; sessionId: string | null; navigation: Record<string, unknown> } = {
+		model: "fixture/model",
+		sessionId: null,
+		navigation: { cwd: root },
+	};
+	return { userDir, sessionDir, roots: { userDir, sessionDir }, lead };
 }
 
 it("loads the real standalone Node seam and leaves default New unchanged", () => {
-	expect(probe("process.stdout.write(JSON.stringify(prepareStandingBootstrap('worker',lead,{},roots).args));")).toEqual([]);
+	const { lead, roots } = makeFixtures();
+	expect(prepareStandingBootstrap("worker", lead, {}, roots).args).toEqual([]);
 });
+
 it("uses private bootstrap files, exact model argv and profile tool restrictions", () => {
-	const result = probe(`mkdirSync(userDir);writeFileSync(join(userDir,'reviewer.md'),'---\\nname: reviewer\\ndescription: review\\ntools: read, grep\\nmodel: fixture/model:tag\\n---\\nReview only.'.replaceAll('\\\\n','\\n'));
-const b=prepareStandingBootstrap('worker',lead,{profile:'reviewer',initial_prompt:'Inspect the fixture carefully.'},roots);
-const p=b.args[b.args.indexOf('--append-system-prompt')+1];const initial=b.args.find(a=>a.startsWith('@')).slice(1);
-process.stdout.write(JSON.stringify({args:b.args,prompt:readFileSync(p,'utf8'),initial:readFileSync(initial,'utf8'),mode:statSync(p).mode&511,sessionMode:statSync(b.args[b.args.indexOf('--session')+1]).mode&511}));` ) as { args: string[]; prompt: string; initial: string; mode: number; sessionMode: number };
-	expect(result.args).toEqual(expect.arrayContaining(["--provider", "fixture", "--model", "model:tag", "--tools", "read,grep"]));
-	expect(result.args.join(" ")).not.toContain("Inspect the fixture");
-	expect(result.prompt).toContain("Review only.");
-	expect(result.initial).toBe("Inspect the fixture carefully.");
-	expect(result.mode).toBe(0o600);
-	expect(result.sessionMode).toBe(0o600);
+	const { userDir, lead, roots } = makeFixtures();
+	mkdirSync(userDir);
+	writeFileSync(join(userDir, "reviewer.md"), "---\nname: reviewer\ndescription: review\ntools: read, grep\nmodel: fixture/model:tag\n---\nReview only.");
+	const b = prepareStandingBootstrap("worker", lead, { profile: "reviewer", initial_prompt: "Inspect the fixture carefully." }, roots);
+	const promptPath = b.args[b.args.indexOf("--append-system-prompt") + 1] ?? "";
+	const initialPath = (b.args.find((a) => a.startsWith("@")) ?? "").slice(1);
+	const sessionPath = b.args[b.args.indexOf("--session") + 1] ?? "";
+	expect(b.args).toEqual(expect.arrayContaining(["--provider", "fixture", "--model", "model:tag", "--tools", "read,grep"]));
+	expect(b.args.join(" ")).not.toContain("Inspect the fixture");
+	expect(readFileSync(promptPath, "utf8")).toContain("Review only.");
+	expect(readFileSync(initialPath, "utf8")).toBe("Inspect the fixture carefully.");
+	expect(statSync(promptPath).mode & 511).toBe(0o600);
+	expect(statSync(sessionPath).mode & 511).toBe(0o600);
 });
+
 it("clones the published active branch even when it is not the last disk branch", () => {
-	const result = probe(`const p=SessionManager.create(root,join(root,'parent'));const first=p.appendMessage({role:'user',content:'first',timestamp:1});const active=p.appendMessage({role:'user',content:'active',timestamp:2});p.branch(first);p.appendMessage({role:'user',content:'other disk branch',timestamp:3});p.branch(active);chmodSync(p.getSessionFile(),384);
-lead.sessionId=p.getSessionId();Object.assign(lead.navigation,{sessionFile:p.getSessionFile(),sessionLeafId:active,sessionSnapshotAt:Date.now()});
-const before=readFileSync(p.getSessionFile(),'utf8');const b=prepareStandingBootstrap('worker',lead,{fork:true},roots);b.verify(lead);const child=SessionManager.open(b.args[b.args.indexOf('--session')+1]);
-process.stdout.write(JSON.stringify({context:child.buildSessionContext().messages.map(m=>m.content),same:before===readFileSync(p.getSessionFile(),'utf8'),model:b.args.slice(b.args.indexOf('--provider'),b.args.indexOf('--provider')+4)}));`) as { context: string[]; same: boolean; model: string[] };
-	expect(result.context).toEqual(["first", "active"]);
-	expect(result.same).toBe(true);
-	expect(result.model).toEqual(["--provider", "fixture", "--model", "model"]);
+	const { lead, roots } = makeFixtures();
+	const p = SessionManager.create(root, join(root, "parent"));
+	const first = p.appendMessage({ role: "user", content: "first", timestamp: 1 });
+	const active = p.appendMessage({ role: "user", content: "active", timestamp: 2 });
+	p.branch(first);
+	p.appendMessage({ role: "user", content: "other disk branch", timestamp: 3 });
+	p.branch(active);
+	const sessionFile = p.getSessionFile() ?? "";
+	chmodSync(sessionFile, 0o600);
+	lead.sessionId = p.getSessionId();
+	Object.assign(lead.navigation, { sessionFile, sessionLeafId: active, sessionSnapshotAt: Date.now() });
+	const before = readFileSync(sessionFile, "utf8");
+	const b = prepareStandingBootstrap("worker", lead, { fork: true }, roots);
+	b.verify(lead);
+	const child = SessionManager.open(b.args[b.args.indexOf("--session") + 1] ?? "");
+	expect(child.buildSessionContext().messages.map((m) => ("content" in m ? m.content : undefined))).toEqual(["first", "active"]);
+	expect(before === readFileSync(sessionFile, "utf8")).toBe(true);
+	const idx = b.args.indexOf("--provider");
+	expect(b.args.slice(idx, idx + 4)).toEqual(["--provider", "fixture", "--model", "model"]);
 });
+
 it("refuses source drift after cloning and different-model history sharing without consent", () => {
-	const result = probe(`const p=SessionManager.create(root,join(root,'parent'));p.appendMessage({role:'user',content:'context',timestamp:1});chmodSync(p.getSessionFile(),384);lead.sessionId=p.getSessionId();Object.assign(lead.navigation,{sessionFile:p.getSessionFile(),sessionLeafId:p.getLeafId(),sessionSnapshotAt:Date.now()});
-let cross=false;try{prepareStandingBootstrap('worker',lead,{fork:true,model:'fixture/other'},roots)}catch{cross=true}
-const b=prepareStandingBootstrap('worker',lead,{fork:true},roots);p.appendMessage({role:'user',content:'changed',timestamp:2});let drift=false;try{b.verify(lead)}catch{drift=true}process.stdout.write(JSON.stringify({cross,drift}));`);
-	expect(result).toEqual({ cross: true, drift: true });
+	const { lead, roots } = makeFixtures();
+	const p = SessionManager.create(root, join(root, "parent"));
+	p.appendMessage({ role: "user", content: "context", timestamp: 1 });
+	const sessionFile = p.getSessionFile() ?? "";
+	chmodSync(sessionFile, 0o600);
+	lead.sessionId = p.getSessionId();
+	Object.assign(lead.navigation, { sessionFile, sessionLeafId: p.getLeafId(), sessionSnapshotAt: Date.now() });
+	let cross = false;
+	try { prepareStandingBootstrap("worker", lead, { fork: true, model: "fixture/other" }, roots); } catch { cross = true; }
+	const b = prepareStandingBootstrap("worker", lead, { fork: true }, roots);
+	p.appendMessage({ role: "user", content: "changed", timestamp: 2 });
+	let drift = false;
+	try { b.verify(lead); } catch { drift = true; }
+	expect({ cross, drift }).toEqual({ cross: true, drift: true });
 });
+
 it("refuses arbitrary bootstrap keys and requires explicit project-profile selection", () => {
-	const result = probe(`mkdirSync(join(root,'.pi','agents'),{recursive:true});writeFileSync(join(root,'.pi','agents','project.md'),'---\\nname: project\\ndescription: project\\ntools: read\\n---\\nProject instructions.'.replaceAll('\\\\n','\\n'));
-let refused=false;try{prepareStandingBootstrap('worker',lead,{profile:'project'},roots)}catch{refused=true}const selected=prepareStandingBootstrap('worker',lead,{profile:'project',allow_project_profile:true},roots);process.stdout.write(JSON.stringify({refused,selected:selected.args.includes('--append-system-prompt'),invalid:creationOptionsSchema.safeParse({cwd:'/elsewhere'}).success}));`);
-	expect(result).toEqual({ refused: true, selected: true, invalid: false });
+	const { lead, roots } = makeFixtures();
+	mkdirSync(join(root, ".pi", "agents"), { recursive: true });
+	writeFileSync(join(root, ".pi", "agents", "project.md"), "---\nname: project\ndescription: project\ntools: read\n---\nProject instructions.");
+	let refused = false;
+	try { prepareStandingBootstrap("worker", lead, { profile: "project" }, roots); } catch { refused = true; }
+	const selected = prepareStandingBootstrap("worker", lead, { profile: "project", allow_project_profile: true }, roots);
+	expect({
+		refused,
+		selected: selected.args.includes("--append-system-prompt"),
+		invalid: creationOptionsSchema.safeParse({ cwd: "/elsewhere" }).success,
+	}).toEqual({ refused: true, selected: true, invalid: false });
 });

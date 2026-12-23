@@ -7,7 +7,7 @@ type Turn = { callId: string; turnId: number };
 type Route = { sessionId: string; routeId: string; authenticated(): boolean; signal: AbortSignal };
 
 /** Trusted owner supplies the route capability, never the media peer. Register once per Pi. */
-export function reviewedTurnPort(pi: ExtensionAPI, options: { pinModel?: boolean } = {}) {
+export function reviewedTurnPort(pi: ExtensionAPI, options: { pinModel?: boolean; followAppends?: boolean } = {}) {
 	const bridge = reviewedVoiceBridge(pi, options);
 	let occupied = false;
 	return (ctx: ExtensionContext, route: Route, authority?: MatrixAuthority) => {
@@ -22,6 +22,7 @@ export function reviewedTurnPort(pi: ExtensionAPI, options: { pinModel?: boolean
 		let active: AbortController | undefined;
 		let state: "listening" | "review" | "reply" | "delivered" | "local-drained" | "discarded" = "discarded";
 		let settled = Promise.resolve();
+		let checkpoint: (() => boolean) | undefined;
 		occupied = true;
 		lifetime.addEventListener("abort", () => {
 			active?.abort();
@@ -38,6 +39,7 @@ export function reviewedTurnPort(pi: ExtensionAPI, options: { pinModel?: boolean
 				active?.abort();
 				active = new AbortController();
 				id = turn.turnId;
+				checkpoint = options.followAppends ? port.reasoning.checkpoint() : undefined;
 				state = "listening";
 				return true;
 			},
@@ -45,11 +47,12 @@ export function reviewedTurnPort(pi: ExtensionAPI, options: { pinModel?: boolean
 				if (!current(turn) || !active || state !== "listening" || typeof transcript !== "string" ||
 					!transcript.trim() || transcript.length > MAX_VOICE_TRANSCRIPT) return;
 				const generation = active;
+				const stillSameTurn = checkpoint;
 				const { callId, turnId } = turn;
 				state = "review";
 				// Interrupt only delivery. A submitted Pi turn still owns settlement and its branch update.
 				const work = settled.then(async () => {
-					if (generation.signal.aborted || !current({ callId, turnId })) return;
+					if (generation.signal.aborted || !current({ callId, turnId }) || stillSameTurn?.() === false) return;
 					let text: string;
 					try { text = await port.reasoning.answer(transcript, generation.signal); }
 					catch (error) { if (generation.signal.aborted) return; throw error; }

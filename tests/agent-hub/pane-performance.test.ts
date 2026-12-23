@@ -35,9 +35,9 @@ elif 'list-panes' in sys.argv:
         counter.write_text(str(count))
         if count == 1:
             (root/'background-started').touch()
-            time.sleep(1.0)
+            time.sleep(0.35)
             print('invalid inspection'); sys.exit(0)
-        elif count in (2,3): time.sleep(0.6)
+        elif count in (2,3): time.sleep(0.2)
     rows = [dict(id=99,tab_id=1,is_plugin=False,is_focused=not (root/'away').exists(),pane_cwd=str(root)), dict(id=2,tab_id=1,is_plugin=False,pane_cwd=str(root)), dict(id=3,tab_id=1,is_plugin=False,pane_cwd=str(root))]
     print(json.dumps([row for row in rows if row['id'] != 2 or not (root/'closed').exists()]))
 ''')
@@ -63,7 +63,7 @@ def update(model):
 try:
     until(b'l:lead q:quit')
     data = b''
-    assert not select.select([master],[],[],0.8)[0], 'idle repaint'
+    assert not select.select([master],[],[],0.32)[0], 'idle repaint'
     assert calls() == [], ('startup/idle Zellij subprocesses', calls())
     update('fixture/updated-model')
     until(b'updated-model')
@@ -86,7 +86,7 @@ try:
     until(b'No verified pane to close')
     assert b'\\x1b[?1000l' not in data, 'inspection failure disabled mouse'
     os.write(master,b'n')
-    time.sleep(0.15)
+    time.sleep(0.06)
     while select.select([master],[],[],0)[0]: data += os.read(master,65536)
     assert b'Name:' not in data and b'\\x1b[?1000l' not in data, 'failed inspect armed or disabled input'
     (root/'fail').unlink()
@@ -111,7 +111,7 @@ try:
     # Name entry must also recheck focus without requiring a background poll.
     (root/'away').touch()
     os.write(master,b'n')
-    time.sleep(0.15)
+    time.sleep(0.06)
     (root/'away').unlink()
     data = b''
     os.write(master,b'n')
@@ -129,9 +129,9 @@ try:
     data = b''
     os.write(master,b'y')
     until(b'Pane closed: lead')
-    deadline = time.monotonic()+0.4
+    deadline = time.monotonic()+0.2
     while time.monotonic()<deadline:
-        if select.select([master],[],[],0.05)[0]: data += os.read(master,65536)
+        if select.select([master],[],[],0.02)[0]: data += os.read(master,65536)
     assert b'\\x1b[?1000l' not in data, 'stale modal failure disabled input after close'
     data = b''
     os.write(master,b'n')

@@ -13,7 +13,9 @@ assert(process.env.HOME === "/nonexistent" && process.env.PI_OFFLINE === "1" && 
 assert(Object.keys(process.env).every(key => ["PATH", "HOME", "PI_OFFLINE"].includes(key)));
 const { stageMatrixVoice } = await import("../voice-app/matrix.ts");
 const core = join(dirname(process.execPath), "../lib/node_modules/@earendil-works/pi-coding-agent");
+// nosemgrep: tspi-unsafe-eval-typescript — offline fixture loads the globally installed Pi SDK, not user input.
 const sdk = await import(join(core, "dist/index.js"));
+// nosemgrep: tspi-unsafe-eval-typescript — same preinstalled SDK path, fixed under the agent's node_modules.
 const ai = await import(join(core, "node_modules/@earendil-works/pi-ai/dist/index.js"));
 const provider = ai.fauxProvider({ provider: "voicefixture", api: "voicefixture", models: [{ id: "offline" }], tokensPerSecond: 10000 });
 const answer = ({ messages }) => {

@@ -6,11 +6,12 @@ import {
 } from "matrix-js-sdk";
 import { EventShieldColour, EventShieldReason, type CryptoApi } from "matrix-js-sdk/lib/crypto-api/index.js";
 import { MatrixRTCSession, MatrixRTCSessionEvent } from "matrix-js-sdk/lib/matrixrtc/index.js";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { bindPiVoice } from "../../pi-voice/lib/session.js";
 import type { VoiceCallInput } from "../../../lib/voice.js";
 import * as matrixConfig from "../config.js";
 import { installMatrixExtension } from "../index.js";
+import { silenceSdkGlobalLogger } from "../js-sdk-adapter.js";
 import { bindPiMatrixVoice } from "../voice-host.js";
 import { prepareOwnedLocalMatrixVoice } from "../voice-owned-sdk.js";
 import { registerMatrixVoice, type MatrixVoiceBootstrap } from "../voice-runtime.js";
@@ -29,6 +30,9 @@ let fixtureSession = 0;
 const POLICY = { enabled: true, roomId: ROOM, sharedRoomId: "!shared:example.invalid", operatorMxid: JIM, operatorDeviceId: PHONE, botMxid: BOT, trustedSenders: [JIM] };
 const cleanups: (() => void | Promise<void>)[] = [];
 
+beforeAll(async () => {
+	await silenceSdkGlobalLogger();
+});
 beforeEach(() => {
 	vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
 	vi.setSystemTime(new Date("2026-12-19T14:00:00Z"));
@@ -120,6 +124,8 @@ function fixture(options: Partial<RingPolicy> = {}, member?: MatrixEvent | null,
 		broker, proof, leave, accept, hangup, adapter, ring, deliver, completeSync };
 }
 
+const waitFor = <T>(fn: () => T | Promise<T>) => vi.waitFor(fn, { interval: 1 });
+
 async function flush() {
 	await vi.advanceTimersByTimeAsync(50);
 	await new Promise<void>((finish) => setImmediate(finish));
@@ -129,7 +135,7 @@ it("admits a live SDK 41.9 phone-style ring in the two-person invite room and re
 	const f = fixture();
 	const ring = f.ring();
 	f.deliver(ring);
-	await vi.waitFor(() => expect(f.accept).toHaveBeenCalledOnce());
+	await waitFor(() => expect(f.accept).toHaveBeenCalledOnce());
 	const [event, member, signal] = f.attestDevice.mock.calls[0] ?? [];
 	expect(event).toBe(ring);
 	expect(member).toMatchObject({ userId: JIM, deviceId: PHONE, eventId: "$member" });
@@ -156,7 +162,7 @@ it("leaves ordinary media events to the message listener even when the call list
 	expect(f.issueGrant).not.toHaveBeenCalled();
 	expect(f.accept).not.toHaveBeenCalled();
 	f.deliver(f.ring());
-	await vi.waitFor(() => expect(f.accept).toHaveBeenCalledOnce());
+	await waitFor(() => expect(f.accept).toHaveBeenCalledOnce());
 });
 
 it("ignores disabled, shared, historical, boot-backlog, and wrong-sender events before decryption", async () => {
@@ -172,7 +178,7 @@ it("ignores disabled, shared, historical, boot-backlog, and wrong-sender events 
 	f.deliver(f.ring({ sender: OTHER }));
 	expect(f.decrypt).not.toHaveBeenCalled();
 	f.deliver(f.ring());
-	await vi.waitFor(() => expect(f.accept).toHaveBeenCalledOnce());
+	await waitFor(() => expect(f.accept).toHaveBeenCalledOnce());
 });
 
 it.each(["not directed", "legacy", "clear room", "stale membership", "second caller device", "extra room member", "wrong device", "wrong parent", "expired ring"])("fails closed for %s", async (scenario) => {
@@ -197,13 +203,13 @@ it("requires both the SDK shield and independent device/media attestation", asyn
 	const a = fixture();
 	a.shield.mockResolvedValue({ shieldColour: EventShieldColour.GREY, shieldReason: EventShieldReason.UNSIGNED_DEVICE });
 	a.deliver(a.ring());
-	await vi.waitFor(() => expect(a.shield).toHaveBeenCalledOnce());
+	await waitFor(() => expect(a.shield).toHaveBeenCalledOnce());
 	await flush();
 	expect(a.attestDevice).not.toHaveBeenCalled();
 	const b = fixture();
 	b.attestDevice.mockResolvedValue(false);
 	b.deliver(b.ring());
-	await vi.waitFor(() => expect(b.attestDevice).toHaveBeenCalledOnce());
+	await waitFor(() => expect(b.attestDevice).toHaveBeenCalledOnce());
 	await flush();
 	expect(b.issueGrant).not.toHaveBeenCalled();
 	expect(b.accept).not.toHaveBeenCalled();
@@ -218,7 +224,7 @@ it("rejects a pending grant when the SDK store token advances beyond the complet
 		return new Promise((resolve) => { finish = resolve; });
 	});
 	f.deliver(f.ring());
-	await vi.waitFor(() => expect(f.issueGrant).toHaveBeenCalledOnce());
+	await waitFor(() => expect(f.issueGrant).toHaveBeenCalledOnce());
 	// A newer sync batch begins and advances the store token before its target-room events/Sync land.
 	f.client.store.setSyncToken("T2");
 	finish(grant);
@@ -252,7 +258,7 @@ it("is not ready while admission parses the current membership", async () => {
 	expect(pending).toHaveBeenCalled();
 	expect(f.adapter?.isReady()).toBe(false);
 	finish([]);
-	await vi.waitFor(() => expect(f.adapter?.isReady()).toBe(true));
+	await waitFor(() => expect(f.adapter?.isReady()).toBe(true));
 });
 
 it("a replacement runtime is not ready while the same SDK device has a retained reservation", async () => {
@@ -260,7 +266,8 @@ it("a replacement runtime is not ready while the same SDK device has a retained 
 	const on = vi.fn();
 	const rings = registerMatrixVoice({ on }, { enabled: true, owner: { open: vi.fn() },
 		getSession: () => ({ client: f.client, policy: f.policy, broker: f.broker, launch: { executable: "/fixture/child", args: [] } }) });
-	const reservations = globalThis.__pi_matrix_voice_reservations__!;
+	const reservations = globalThis.__pi_matrix_voice_reservations__;
+	if (!reservations) throw new Error("missing voice reservations");
 	const key = JSON.stringify([BOT, "VOICE"]);
 	const prior = reservations.get(key);
 	reservations.set(key, {});
@@ -286,14 +293,14 @@ it("rejects queued rings when the batch emitted SyncUnexpectedError even if Sync
 	expect(f.attestDevice).not.toHaveBeenCalled();
 	expect(f.accept).not.toHaveBeenCalled();
 	f.deliver(f.ring({ id: "$ring2" }));
-	await vi.waitFor(() => expect(f.accept).toHaveBeenCalledOnce());
+	await waitFor(() => expect(f.accept).toHaveBeenCalledOnce());
 });
 
 it("rejects mismatched grants and replay of the ring or its membership", async () => {
 	const f = fixture();
 	f.issueGrant.mockResolvedValue(f.makeGrant("wrong peer"));
 	f.deliver(f.ring());
-	await vi.waitFor(() => expect(f.issueGrant).toHaveBeenCalledOnce());
+	await waitFor(() => expect(f.issueGrant).toHaveBeenCalledOnce());
 	await flush();
 	f.deliver(f.ring());
 	await flush();
@@ -313,7 +320,7 @@ it.each(["sync loss", "summary count increases"])("revokes a pending grant indep
 		return new Promise((resolve) => { finish = resolve; });
 	});
 	f.deliver(f.ring());
-	await vi.waitFor(() => expect(f.issueGrant).toHaveBeenCalledOnce());
+	await waitFor(() => expect(f.issueGrant).toHaveBeenCalledOnce());
 	if (scenario === "sync loss") f.sync.mockReturnValue(SyncState.Reconnecting);
 	else f.room.setSummary({ "m.joined_member_count": 3, "m.heroes": [] });
 	f.client.emit(ClientEvent.Sync, f.client.getSyncState() ?? SyncState.Error, SyncState.Syncing);
@@ -350,7 +357,7 @@ it("ignores catch-up while Syncing and rejects rings from a prior sync window", 
 	expect(f.decrypt).not.toHaveBeenCalled();
 	vi.setSystemTime(Date.now() + 10);
 	f.deliver(f.ring());
-	await vi.waitFor(() => expect(f.accept).toHaveBeenCalledOnce());
+	await waitFor(() => expect(f.accept).toHaveBeenCalledOnce());
 });
 
 it("waits for the SDK to install a sticky membership from the ring's own sync batch", async () => {
@@ -360,7 +367,7 @@ it("waits for the SDK to install a sticky membership from the ring's own sync ba
 	expect(f.decrypt).not.toHaveBeenCalled();
 	f.room._unstable_addStickyEvents([membership("$member", PHONE, 50)]);
 	f.completeSync();
-	await vi.waitFor(() => expect(f.accept).toHaveBeenCalledOnce());
+	await waitFor(() => expect(f.accept).toHaveBeenCalledOnce());
 });
 
 it("uses a classic per-device member state event without needing sticky storage", async () => {
@@ -374,7 +381,7 @@ it("uses a classic per-device member state event without needing sticky storage"
 	f.room.currentState.setStateEvents([member]);
 	await f.room.addLiveEvents([f.ring({ parent: "$classic" })], { addToState: true });
 	f.completeSync();
-	await vi.waitFor(() => expect(f.accept).toHaveBeenCalledOnce());
+	await waitFor(() => expect(f.accept).toHaveBeenCalledOnce());
 	expect(f.attestDevice.mock.calls[0]?.[1].memberId).toBe("classic-fresh-call");
 });
 
@@ -397,7 +404,7 @@ it.each(["ordinary batch", "limited timeline"])("rejects a ring before the %s's 
 it.each(["public join rule", "bot left"])("revokes an active call on %s", async (scenario) => {
 	const f = fixture();
 	f.deliver(f.ring({ content: { "m.mentions": { user_ids: [BOT] } } }));
-	await vi.waitFor(() => expect(f.accept).toHaveBeenCalledOnce());
+	await waitFor(() => expect(f.accept).toHaveBeenCalledOnce());
 	if (scenario === "bot left") f.room.updateMyMembership(KnownMembership.Leave);
 	else {
 		const event = state(EventType.RoomJoinRules, "", { join_rule: "public" });
@@ -414,16 +421,16 @@ it("blocks new grants while the old owned membership is still leaving", async ()
 	let finish!: () => void;
 	f.leave.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
 	f.deliver(f.ring());
-	await vi.waitFor(() => expect(f.accept).toHaveBeenCalledOnce());
+	await waitFor(() => expect(f.accept).toHaveBeenCalledOnce());
 	f.room._unstable_addStickyEvents([membership("$replacement")]);
-	await vi.waitFor(() => expect(f.leave).toHaveBeenCalledOnce());
+	await waitFor(() => expect(f.leave).toHaveBeenCalledOnce());
 	f.deliver(f.ring({ id: "$blocked", parent: "$replacement" }));
 	await flush();
 	expect(f.issueGrant).toHaveBeenCalledOnce();
 	finish();
 	await flush();
 	f.deliver(f.ring({ id: "$after-leave", parent: "$replacement" }));
-	await vi.waitFor(() => expect(f.accept).toHaveBeenCalledTimes(2));
+	await waitFor(() => expect(f.accept).toHaveBeenCalledTimes(2));
 });
 
 async function installedVoice(trustedLocal = false) {
@@ -483,7 +490,7 @@ it.each(["child end", "SDK key change", "broker revocation", "Pi shutdown", "pla
 	await lifecycle("session_start");
 	vi.setSystemTime(Date.now() + 1);
 	f.deliver(f.ring());
-	await vi.waitFor(() => expect(spawn).toHaveBeenCalledOnce());
+	await waitFor(() => expect(spawn).toHaveBeenCalledOnce());
 	const started = media[0];
 	if (!started) throw new Error("fixture media did not start");
 	const { frames, child } = started;
@@ -495,7 +502,7 @@ it.each(["child end", "SDK key change", "broker revocation", "Pi shutdown", "pla
 	child.stdout.write(`${JSON.stringify({ type: "ready", encrypted: end !== "plaintext ready" })}\n{"type":"start","id":1}\n{"type":"turn","id":1,"text":"Hello"}\n`);
 	if (end === "plaintext ready") expect(modelAnswer).not.toHaveBeenCalled();
 	else {
-		await vi.waitFor(() => expect(frames.at(-1)).toEqual({ type: "reply", id: 1, text: "Spoken reply" }));
+		await waitFor(() => expect(frames.at(-1)).toEqual({ type: "reply", id: 1, text: "Spoken reply" }));
 		expect(modelAnswer.mock.calls[0]?.[1]).toMatchObject({ tools: [], messages: [{ content: '{"transcript":"Hello","previousExchanges":[]}' }] });
 	}
 	if (end === "child end") child.stdout.write('{"type":"end"}\n');
@@ -503,7 +510,7 @@ it.each(["child end", "SDK key change", "broker revocation", "Pi shutdown", "pla
 		new Uint8Array(16), 1, { userId: JIM, deviceId: PHONE, memberId: PHONE }, caller?.mediaPeer ?? "fixture-peer");
 	else if (end === "broker revocation") f.proof.abort();
 	else await lifecycle("session_shutdown");
-	await vi.waitFor(() => expect(f.leave).toHaveBeenCalledOnce());
+	await waitFor(() => expect(f.leave).toHaveBeenCalledOnce());
 	expect(child.kill).toHaveBeenCalledOnce();
 	child.emit("close");
 	await lifecycle("session_shutdown");
@@ -523,8 +530,8 @@ it.each([
 	await lifecycle("session_start");
 	vi.setSystemTime(Date.now() + 1);
 	f.deliver(f.ring());
-	await vi.waitFor(() => expect(f.issueGrant).toHaveBeenCalledOnce());
-	if (pending === "pending leave") await vi.waitFor(() => expect(spawn).toHaveBeenCalledOnce());
+	await waitFor(() => expect(f.issueGrant).toHaveBeenCalledOnce());
+	if (pending === "pending leave") await waitFor(() => expect(spawn).toHaveBeenCalledOnce());
 	if (reinstall) {
 		await lifecycle("session_shutdown");
 		install();
@@ -532,7 +539,7 @@ it.each([
 	await lifecycle("session_start");
 	expect(f.issueGrant.mock.calls[0]?.[1].aborted).toBe(true);
 	if (pending === "pending leave") {
-		await vi.waitFor(() => expect(f.leave).toHaveBeenCalledOnce());
+		await waitFor(() => expect(f.leave).toHaveBeenCalledOnce());
 		media[0]?.child.emit("close");
 	}
 	vi.setSystemTime(Date.now() + 1);
@@ -543,10 +550,10 @@ it.each([
 	const oldSpawns = pending === "pending leave" ? 1 : 0;
 	expect(spawn).toHaveBeenCalledTimes(oldSpawns);
 	finish();
-	await vi.waitFor(() => expect(f.leave).toHaveBeenCalledOnce());
+	await waitFor(() => expect(f.leave).toHaveBeenCalledOnce());
 	await flush();
 	f.deliver(f.ring({ id: "$next-ring", parent: "$next-member" }));
-	await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(oldSpawns + 1));
+	await waitFor(() => expect(spawn).toHaveBeenCalledTimes(oldSpawns + 1));
 	expect(f.issueGrant).toHaveBeenCalledTimes(2);
 	await lifecycle("session_shutdown");
 	media[oldSpawns]?.child.emit("close");
@@ -584,12 +591,12 @@ it("isolates two trusted lead rooms, personas and call histories", async () => {
 	expect(beta.f.decrypt).not.toHaveBeenCalled();
 	for (const [name, item] of [["alpha", alpha], ["beta", beta]] as const) {
 		item.f.deliver(item.f.ring());
-		await vi.waitFor(() => expect(item.input()).toBeDefined());
+		await waitFor(() => expect(item.input()).toBeDefined());
 		const call = item.input();
 		if (!call) throw new Error("fixture call missing");
 		expect(call.start(1)).toBe(true);
 		expect(call.final(1, `Question for ${name}`)).toBe(true);
-		await vi.waitFor(() => expect(item.reply).toHaveBeenCalledExactlyOnceWith(1, `${name} replies`));
+		await waitFor(() => expect(item.reply).toHaveBeenCalledExactlyOnceWith(1, `${name} replies`));
 		expect(item.streamSimple.mock.calls[0]?.[1]).toMatchObject({ systemPrompt: expect.stringContaining(`You are ${name}.`),
 			messages: [{ content: JSON.stringify({ transcript: `Question for ${name}`, previousExchanges: [] }) }] });
 	}
@@ -629,7 +636,7 @@ it.each(["PHONE", "WEB"])("admits Jim’s independently authenticated current de
 		return { ...grant, receipt: { ...grant.receipt, authenticatedDeviceId: device } };
 	});
 	f.deliver(f.ring());
-	await vi.waitFor(() => expect(f.accept).toHaveBeenCalledOnce());
+	await waitFor(() => expect(f.accept).toHaveBeenCalledOnce());
 	expect(f.issueTrustedLocalGrant.mock.calls[0]?.[0]).not.toHaveProperty("deviceId");
 });
 
@@ -645,7 +652,7 @@ it.each(["prior-call receipt", "wrong authenticated device", "expired receipt", 
 		return { ...grant, join: scenario === "wrong peer" ? { ...grant.join, peer: "other-peer" } : { ...grant.join, url: "wss://other.example.invalid/" } };
 	});
 	f.deliver(f.ring());
-	await vi.waitFor(() => expect(f.leave).toHaveBeenCalledOnce());
+	await waitFor(() => expect(f.leave).toHaveBeenCalledOnce());
 	expect(f.accept).not.toHaveBeenCalled();
 	expect(f.issueGrant).not.toHaveBeenCalled();
 });
@@ -696,10 +703,10 @@ it.each(["verified C-S", "wrong device", "legacy peer", "dual transport", "older
 		await flush();
 		expect(f.issueTrustedLocalGrant).not.toHaveBeenCalled();
 	} else {
-		await vi.waitFor(() => expect(f.issueTrustedLocalGrant).toHaveBeenCalledOnce());
+		await waitFor(() => expect(f.issueTrustedLocalGrant).toHaveBeenCalledOnce());
 		expect(f.issueTrustedLocalGrant.mock.calls[0]?.[0].mediaPeer).toBe(CS_PEER);
-		if (scenario === "verified C-S") await vi.waitFor(() => expect(f.accept).toHaveBeenCalledOnce());
-		else await vi.waitFor(() => expect(f.leave).toHaveBeenCalledOnce());
+		if (scenario === "verified C-S") await waitFor(() => expect(f.accept).toHaveBeenCalledOnce());
+		else await waitFor(() => expect(f.leave).toHaveBeenCalledOnce());
 	}
 	if (scenario !== "verified C-S") expect(f.accept).not.toHaveBeenCalled();
 });
@@ -737,7 +744,7 @@ it.each(["two calls", "wrong target", "wrong lead peer", "lead never committed",
 				receipt: { ...g.receipt, authenticatedDeviceId: device, sfuRoom: room }, join: { ...g.join, sfuRoom: room },
 				target: { sessionId: g.receipt.sessionId, sfuUrl: LOCAL_SFU.sfuUrl, sfuRoom: scenario === "wrong target" ? "other-room" : room,
 					mediaPeer: binding.mediaPeer, leadMemberId,
-					leadMediaPeer: scenario === "wrong lead peer" ? "wrong" : msc4195MediaPeer(BOT, leadMemberId)! },
+					leadMediaPeer: scenario === "wrong lead peer" ? "wrong" : (msc4195MediaPeer(BOT, leadMemberId) ?? "") },
 			};
 		});
 		writeMember(JIM, device, `$member-${n}`);
@@ -746,22 +753,22 @@ it.each(["two calls", "wrong target", "wrong lead peer", "lead never committed",
 	}
 	const first = ring(PHONE, 1);
 	if (scenario === "wrong target" || scenario === "wrong lead peer") {
-		await vi.waitFor(() => expect(f.leave).toHaveBeenCalledOnce());
+		await waitFor(() => expect(f.leave).toHaveBeenCalledOnce());
 		expect(publish).not.toHaveBeenCalled();
 		expect(f.accept).not.toHaveBeenCalled();
 		return;
 	}
-	await vi.waitFor(() => expect(publish).toHaveBeenCalledOnce());
+	await waitFor(() => expect(publish).toHaveBeenCalledOnce());
 	expect(publish).toHaveBeenCalledWith([], publisher, { manageMediaKeys: false, membershipEventExpiryMs: 350_000 });
 	expect(f.accept).not.toHaveBeenCalled();
 	if (scenario === "lead never committed") {
 		first.abort();
-		await vi.waitFor(() => expect(f.leave).toHaveBeenCalledOnce());
+		await waitFor(() => expect(f.leave).toHaveBeenCalledOnce());
 		expect(f.accept).not.toHaveBeenCalled();
 		return;
 	}
 	writeMember(BOT, "VOICE", "$lead-1");
-	await vi.waitFor(() => expect(f.accept).toHaveBeenCalledOnce());
+	await waitFor(() => expect(f.accept).toHaveBeenCalledOnce());
 	expect(f.accept.mock.calls[0]?.[4]).toBe("room-1");
 	await vi.advanceTimersByTimeAsync(6_000);
 	expect(f.hangup).not.toHaveBeenCalled(); // Short receipt expiry is not the media deadline.
@@ -771,8 +778,8 @@ it.each(["two calls", "wrong target", "wrong lead peer", "lead never committed",
 		expect(f.leave).not.toHaveBeenCalled();
 		await vi.advanceTimersByTimeAsync(11_000);
 	}
-	await vi.waitFor(() => expect(f.leave).toHaveBeenCalledOnce());
-	expect(leave.mock.invocationCallOrder[0]).toBeLessThan(f.leave.mock.invocationCallOrder[0]!);
+	await waitFor(() => expect(f.leave).toHaveBeenCalledOnce());
+	expect(leave.mock.invocationCallOrder[0]).toBeLessThan(f.leave.mock.invocationCallOrder[0] ?? -1);
 	writeMember(JIM, PHONE, "$caller-left", {});
 	const second = ring("WEB", 2);
 	if (scenario === "leave unconfirmed" || scenario === "partial leave sync" || scenario === "failed leave sync") {
@@ -781,26 +788,26 @@ it.each(["two calls", "wrong target", "wrong lead peer", "lead never committed",
 		expect(f.issueTrustedLocalGrant).toHaveBeenCalledOnce();
 		return;
 	}
-	await vi.waitFor(() => expect(publish).toHaveBeenCalledTimes(2));
+	await waitFor(() => expect(publish).toHaveBeenCalledTimes(2));
 	writeMember(BOT, "VOICE", "$lead-2");
-	await vi.waitFor(() => expect(f.accept).toHaveBeenCalledTimes(2));
+	await waitFor(() => expect(f.accept).toHaveBeenCalledTimes(2));
 	expect(f.accept.mock.calls[1]?.[4]).toBe("room-2");
 	second.abort();
-	await vi.waitFor(() => expect(f.leave).toHaveBeenCalledTimes(2));
+	await waitFor(() => expect(f.leave).toHaveBeenCalledTimes(2));
 });
 
 it("denies a recycled issuer session nonce on a new same-device local ring", async () => {
 	const f = fixture({ trustedLocalSfu: LOCAL_SFU });
 	f.deliver(f.ring());
-	await vi.waitFor(() => expect(f.accept).toHaveBeenCalledOnce());
+	await waitFor(() => expect(f.accept).toHaveBeenCalledOnce());
 	f.proof.abort();
-	await vi.waitFor(() => expect(f.leave).toHaveBeenCalledOnce());
+	await waitFor(() => expect(f.leave).toHaveBeenCalledOnce());
 	const previous = await f.issueTrustedLocalGrant.mock.results[0]?.value;
 	if (!previous) throw new Error("fixture grant missing");
 	f.issueTrustedLocalGrant.mockImplementationOnce(async (binding) => ({ ...f.makeLocalGrant(binding, previous.receipt.sessionId), revoked: new AbortController().signal }));
 	f.room._unstable_addStickyEvents([membership("$second-member")]);
 	f.deliver(f.ring({ id: "$second-ring", parent: "$second-member" }));
-	await vi.waitFor(() => expect(f.leave).toHaveBeenCalledTimes(2));
+	await waitFor(() => expect(f.leave).toHaveBeenCalledTimes(2));
 	expect(f.issueTrustedLocalGrant).toHaveBeenCalledTimes(2);
 	expect(f.accept).toHaveBeenCalledOnce();
 });
@@ -810,9 +817,9 @@ it("rejects a recycled issuer nonce after full Pi extension re-registration", as
 	await lifecycle("session_start");
 	vi.setSystemTime(Date.now() + 1);
 	f.deliver(f.ring());
-	await vi.waitFor(() => expect(spawn).toHaveBeenCalledOnce());
+	await waitFor(() => expect(spawn).toHaveBeenCalledOnce());
 	await lifecycle("session_shutdown");
-	await vi.waitFor(() => expect(f.leave).toHaveBeenCalledOnce());
+	await waitFor(() => expect(f.leave).toHaveBeenCalledOnce());
 	media[0]?.child.emit("close");
 	const previous = await f.issueTrustedLocalGrant.mock.results[0]?.value;
 	if (!previous) throw new Error("fixture grant missing");
@@ -822,7 +829,7 @@ it("rejects a recycled issuer nonce after full Pi extension re-registration", as
 	f.room._unstable_addStickyEvents([membership("$reinstalled-member")]);
 	f.issueTrustedLocalGrant.mockImplementationOnce(async (binding) => ({ ...f.makeLocalGrant(binding, previous.receipt.sessionId), revoked: new AbortController().signal }));
 	f.deliver(f.ring({ id: "$reinstalled-ring", parent: "$reinstalled-member" }));
-	await vi.waitFor(() => expect(f.leave).toHaveBeenCalledTimes(2));
+	await waitFor(() => expect(f.leave).toHaveBeenCalledTimes(2));
 	expect(spawn).toHaveBeenCalledOnce();
 });
 
@@ -833,7 +840,7 @@ it.each([true, false])("trust-local lifecycle requires child DTLS-SRTP evidence 
 	expect(f.issueTrustedLocalGrant).not.toHaveBeenCalled(); // Membership alone is not a call.
 	vi.setSystemTime(Date.now() + 1);
 	f.deliver(f.ring());
-	await vi.waitFor(() => expect(spawn).toHaveBeenCalledOnce());
+	await waitFor(() => expect(spawn).toHaveBeenCalledOnce());
 	const started = media[0];
 	if (!started) throw new Error("fixture media missing");
 	const { child, frames } = started;
@@ -845,10 +852,10 @@ it.each([true, false])("trust-local lifecycle requires child DTLS-SRTP evidence 
 	expect(frames).toEqual([{ type: "join", url: LOCAL_SFU.sfuUrl, token: "fixture-only", peer: binding?.mediaPeer, policy: "trusted-local-sfu", sfuRoom: LOCAL_SFU.sfuRoom }]);
 	child.stdout.write(`${JSON.stringify({ type: "ready", encrypted: false, policy: "trusted-local-sfu", dtlsSrtp: verified, sfuRoom: LOCAL_SFU.sfuRoom })}\n{"type":"start","id":1}\n{"type":"turn","id":1,"text":"Hello"}\n`);
 	if (verified) {
-		await vi.waitFor(() => expect(frames.at(-1)).toEqual({ type: "reply", id: 1, text: "Spoken reply" }));
+		await waitFor(() => expect(frames.at(-1)).toEqual({ type: "reply", id: 1, text: "Spoken reply" }));
 		f.proof.abort();
 	} else expect(modelAnswer).not.toHaveBeenCalled();
-	await vi.waitFor(() => expect(f.leave).toHaveBeenCalledOnce());
+	await waitFor(() => expect(f.leave).toHaveBeenCalledOnce());
 	expect(f.attestDevice).not.toHaveBeenCalled();
 	expect(child.kill).toHaveBeenCalledOnce();
 	child.emit("close");

@@ -3,6 +3,9 @@ import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { EventEmitter } from "node:events";
+import { createRequire, syncBuiltinESMExports } from "node:module";
+import { PassThrough, Writable } from "node:stream";
 import { ringFixture } from "./matrix-ring-fixture.mjs";
 import { createVoiceManager } from "../lib/voice.ts";
 mkdirSync(join(process.cwd(), ".pi/fusion"), { recursive: true, mode: 0o700 });
@@ -10,13 +13,13 @@ const { attachMatrixPipeline } = await import("../extensions/pi-matrix/voice-pip
 const { stageMatrixVoice } = await import("../voice-app/matrix.ts");
 const { openPipecatChild } = await import("../extensions/pi-matrix/voice-pipeline-child.ts");
 
-export async function until(ok, ms = 3000) {
+async function until(ok, ms = 3000) {
 	const deadline = Date.now() + ms;
-	while (!ok() && Date.now() < deadline) await delay(10);
+	while (!ok() && Date.now() < deadline) await delay(1);
 	assert(ok(), "offline condition timed out");
 }
 
-export function exclusiveOwner() {
+function exclusiveOwner() {
 	const manager = createVoiceManager();
 	return { isIdle: manager.isIdle, open: launch => manager.open(launch, {
 		current: () => true, reasoning: { close() {}, answer() { throw new Error("No fallback"); } },
@@ -78,6 +81,39 @@ for (const [kind, mutate] of Object.entries({ leave: h => h.f.leave(), proof: h 
 		mutate(h); h.change(); await h.check();
 	});
 }
+
+test("Pipecat input tolerates buffered writes, then refuses a bounded queue overflow", async t => {
+	const dir = mkdtempSync(join(process.cwd(), ".pi/fusion/pcm-buffer-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	for (const name of ["piper", "whisper-cli", "voice.onnx", "voice.onnx.json", "model.bin"]) writeFileSync(join(dir, name), "", { mode: 0o700 });
+	const child = new EventEmitter();
+	child.stdout = new PassThrough();
+	child.stdin = new Writable({ highWaterMark: 1, write(_bytes, _enc, _callback) {} });
+	const builtin = createRequire(import.meta.url)("node:child_process");
+	const original = builtin.spawn;
+	const controller = new AbortController();
+	let pipe;
+	try {
+		builtin.spawn = () => child;
+		syncBuiltinESMExports();
+		pipe = openPipecatChild({ python: "/nonexistent/python", script: "/nonexistent/script", bundle: dir },
+			{ id: "fixture", signal: controller.signal, authenticated: () => true, revoke: () => controller.abort() }, {},
+			{ origin: { callId: "fixture-call" }, signal: controller.signal, current: () => true, close() {} });
+	} finally { builtin.spawn = original; syncBuiltinESMExports(); }
+	try {
+		child.stdout.write('{"kind":"ready","generation":"fixture","turn":0}\n');
+		assert(await pipe.initialized && child.stdin.writableNeedDrain);
+		assert(pipe.input(Buffer.alloc(640)));
+		let accepted = 1;
+		while (accepted < 100 && pipe.input(Buffer.alloc(640))) accepted++;
+		assert(accepted > 1 && accepted < 100);
+		assert(child.stdin.writableLength <= 64 * 1024);
+	} finally {
+		child.emit("close", 0);
+		await pipe.close();
+		child.stdin.destroy(); child.stdout.destroy();
+	}
+});
 
 for (const first of ["clear", "start"]) {
 	test(`interruption during an issued drain: ${first} first, no stale writes or lost correction`, async t => {
@@ -142,7 +178,7 @@ init=json.loads(input())
 def send(**msg): print(json.dumps(dict(generation=init['generation'],**msg)),flush=True)
 ${text}
 assert not sys.stdin.readline()
-time.sleep(.15)
+time.sleep(.02)
 (root/'${name}-closed').touch()
 `);
 			return { python: "/usr/bin/python3", script };
@@ -151,7 +187,11 @@ time.sleep(.15)
 assert json.loads(input())['kind']=='listen'
 frame=json.loads(input())
 assert frame['kind']=='audio'
-send(kind='ack',turn=1,seq=1)`);
+send(kind='ack',turn=1,seq=1)
+${reason === "authenticated" ? `for i in range(2000):
+    if (root/'typed').exists(): break
+    time.sleep(.001)
+send(kind='mic', participantSid='P', publicationSid='T', sequence=1, pcm=base64.b64encode(bytes(640)).decode())` : ""}`);
 		const beforeReady = reason === "failed-join" || reason === "early-revoke";
 		if (beforeReady) writeFileSync(participant.script, `import sys,pathlib,json,time
 assert json.loads(input())['generation']
@@ -164,7 +204,9 @@ send(kind='review',turn=1,seq=1,transcript='fixture')
 assert json.loads(input())['approval']=='approved'
 send(kind='audio',turn=1,seq=2,pcm=base64.b64encode(bytes(1920)).decode())
 assert json.loads(input())['seq']==2
-(root/'playing').touch()`);
+(root/'playing').touch()
+${reason === "authenticated" ? `assert json.loads(input())['kind']=='mic'
+(root/'mic-survived').touch()` : ""}`);
 		if (reason === "failed-exit") writeFileSync(pipeline.script, "sys.exit(1)\n", { flag: "a" });
 		const f = await ringFixture(); t.after(f.close);
 		const branch = [], handlers = [];
@@ -178,7 +220,9 @@ assert json.loads(input())['seq']==2
 			assert(content.startsWith(authenticated ? "[Authenticated Jim Matrix voice " : "[Desktop voice "));
 			branch.push({ id: "q", type: "message", message: { role: "user", content } },
 				{ id: "a", type: "message", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "ok" }] } });
-			queueMicrotask(() => handlers.forEach(fn => fn({ aborted: false }, ctx)));
+			queueMicrotask(() => {
+				for (const fn of handlers) fn({ aborted: false }, ctx);
+			});
 		} }, { sessionId: "fixture", owner: exclusiveOwner(), participant, pipeline: { ...pipeline, bundle: dir } });
 		t.after(stage.disarm);
 		const pin = { policy: "matrix-jim-v1", operatorMxid: f.policy.operatorMxid, roomId: f.policy.roomId, sessionId: "fixture" };
@@ -189,7 +233,7 @@ assert json.loads(input())['seq']==2
 			if (reason === "early-revoke") f.proof.abort();
 			await until(() => f.count.leaves === 1);
 			stage.disarm();
-			await delay(150);
+			await delay(25);
 			assert(!existsSync(join(dir, "playing")));
 			assert(!stage.status().mediaIdle && !stage.status().safeToClose);
 			return;
@@ -197,12 +241,18 @@ assert json.loads(input())['seq']==2
 		await until(() => existsSync(join(dir, "playing")));
 		assert.equal(stage.status().lastRingStage, "media_ready");
 		assert.equal(confirmations, authenticated ? 0 : 1);
+		if (authenticated) {
+			branch.push({ id: "typed", type: "message", message: { role: "user", content: "ordinary text" } });
+			writeFileSync(join(dir, "typed"), "");
+			await until(() => existsSync(join(dir, "mic-survived")));
+			assert(stage.status().armed && !stage.status().mediaIdle && f.count.leaves === 0);
+		}
 		if (reason === "revoke") f.proof.abort();
 		stage.disarm();
 		assert(!stage.status().safeToClose && !stage.status().mediaIdle);
 		await until(() => f.count.leaves === 1 && existsSync(join(dir, "rtc-closed")) && existsSync(join(dir, "pipe-closed")));
 		if (reason === "failed-exit") {
-			await delay(80);
+			await delay(20);
 			assert(!stage.status().safeToClose && !stage.status().mediaIdle);
 		} else await until(() => stage.status().safeToClose && stage.status().mediaIdle);
 	});
@@ -230,9 +280,11 @@ for (const mode of ["control", "denied", "ambiguous", "aborted", "disarm", "revo
 				return result;
 			});
 		}
+		const origJoin = session.joinRoomSession;
 		session.joinRoomSession = () => {
 			joins++;
 			if (mode === "during lead join") ctx.sessionManager.getLeafId = () => "other";
+			return origJoin();
 		};
 		const stage = stageMatrixVoice({ on() {} }, { sessionId: "original", pipeline: {},
 			participant: { python: "/nonexistent/python", script: "/nonexistent/script" },
@@ -287,7 +339,7 @@ for (const mode of ["control", "denied", "ambiguous", "aborted", "disarm", "revo
 		stage.disarm(); free = true;
 		if (granted) assert(!stage.status().safeToClose);
 		release.resolve();
-		await delay(20);
+		await delay(5);
 		const unresolved = mode === "leave failure" || mode === "ambiguous";
 		assert.equal(stage.status().leasePending, unresolved);
 		assert.equal(stage.status().safeToClose, !unresolved);
@@ -325,7 +377,7 @@ test("coarse lastRingStage tracks ring drop points and media transitions without
 		f.client.store.setSyncToken(token);
 		f.client.emit(ClientEvent.Sync, SyncState.Syncing, SyncState.Syncing, { nextSyncToken: token, catchingUp: false });
 	};
-	await delay(15);
+	await delay(2);
 	// Ordinary text message must not overwrite "none".
 	send(EventType.RoomMessage, { msgtype: "m.text", body: "secret text" });
 	assert.equal(stage.status().lastRingStage, "none");
@@ -369,7 +421,7 @@ for (const failConnect of [false, true]) {
 		const f = await ringFixture(); t.after(f.close);
 		const owner = exclusiveOwner();
 		const track = {};
-		let receive, closed = 0;
+		let receive, closed = 0, cues = 0, initialized = false;
 		const seen = [];
 		const ring = attachMatrixPipeline(f.client, f.policy, f.broker, {
 			owner,
@@ -380,19 +432,21 @@ for (const failConnect of [false, true]) {
 					snapshot: () => ({ connected: true, dtlsSrtp: true, name: join.sfuRoom, localIdentity: f.expected.leadMediaPeer,
 						remote: [{ sid: "P", identity: f.expected.mediaPeer, tracks: [{ sid: "T", track, source: "microphone", kind: "audio" }] }] }),
 					listen(_c, onFrame) { receive = onFrame; },
+					readyCue() { assert(initialized && receive); cues++; },
 					async capture() {}, async clear() {}, async drain() {}, async close() { closed++; },
 				};
 			},
-			open() { return { initialized: Promise.resolve(true), input: () => true, async close() {} }; },
+			open() { return { initialized: delay(0).then(() => (initialized = true)), input: () => true, async close() {} }; },
 		});
 		t.after(() => ring.close());
 		await f.ring();
 		if (failConnect) {
 			await until(() => seen.includes("media_failed") && f.count.leaves === 1);
-			assert.equal(closed, 0);
+			assert.equal(closed + cues, 0);
 		} else {
 			await until(() => seen.includes("media_ready") && !!receive);
 			assert(!owner.isIdle() && f.count.leaves === 0);
+			assert.equal(cues, 1);
 			ring.close();
 			await until(() => owner.isIdle() && closed === 1 && f.count.leaves === 1);
 		}

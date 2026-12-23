@@ -1,6 +1,9 @@
 /** Matrix diagnostic and attachment-recovery regression tests. */
 
-import { describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { describe, expect, it, vi } from "vitest";
 
 import { extractMatrixAttachment } from "../attachments.js";
 import {
@@ -59,9 +62,50 @@ describe("Matrix status diagnostics", () => {
 			"accessToken=[redacted] Bearer [redacted]",
 		);
 	});
+
+	it("reports configured shared rooms accurately in diagnostics", () => {
+		const both = matrixDiagnosticSummary({
+			config: makeConfig({ roomId: "!private:example", sharedRoomId: "!shared:example" }),
+			state: "connected",
+			unreadCount: 0,
+		});
+		expect(both).toContain("- room: !private:example (shared: !shared:example)");
+
+		const sharedOnly = matrixDiagnosticSummary({
+			config: makeConfig({ roomId: undefined, sharedRoomId: "!shared:example" }),
+			state: "connected",
+			unreadCount: 0,
+		});
+		expect(sharedOnly).toContain("- room: !shared:example");
+	});
 });
 
 describe("Matrix attachment recovery feedback", () => {
+	it("sanitizes dot-only room/event segments so cached attachments stay inside attachmentCachePath", async () => {
+		const cacheDir = mkdtempSync(join(tmpdir(), "matrix-segment-"));
+		vi.stubGlobal("fetch", vi.fn(async () => new Response("png", { headers: { "content-type": "image/png" } })));
+		try {
+			const attachment = await extractMatrixAttachment(
+				makeConfig({ attachmentCachePath: cacheDir }),
+				{},
+				"..",
+				{
+					event_id: "..",
+					content: {
+						body: "photo.png",
+						msgtype: "m.image",
+						url: "mxc://example/media",
+						info: { mimetype: "image/png", size: 3 },
+					},
+				},
+			);
+			expect(attachment?.error).toBeUndefined();
+			expect(resolve(attachment?.localPath ?? "").startsWith(`${resolve(cacheDir)}/`)).toBe(true);
+		} finally {
+			vi.unstubAllGlobals();
+			rmSync(cacheDir, { recursive: true, force: true });
+		}
+	});
 	it("includes safe metadata and a recovery action when MIME policy rejects a file", async () => {
 		const attachment = await extractMatrixAttachment(
 			makeConfig(),

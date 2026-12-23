@@ -64,7 +64,7 @@ it("shares one Pi session across Matrix stdio and a fake transport with cross-tr
 	feed({ type: "start", id: 2 }, { type: "turn", id: 2, text: "second question" });
 	expect(streamSimple.mock.calls[0]?.[2].signal.aborted).toBe(true);
 	finishFirst(reply("do not speak"));
-	await vi.waitFor(() => expect(frames.slice(1)).toEqual([{ type: "reply", id: 2, text: "second answer" }]));
+	await vi.waitFor(() => expect(frames.slice(1)).toEqual([{ type: "reply", id: 2, text: "second answer" }]), { interval: 1 });
 	expect(unrelatedAbort).not.toHaveBeenCalled();
 	handle.hangup();
 	expect(child.kill).toHaveBeenCalledOnce();
@@ -88,7 +88,7 @@ it("shares one Pi session across Matrix stdio and a fake transport with cross-tr
 		const call = core.open(fakeAdapter);
 		if (!call) throw new Error("waiting for the Matrix model to settle");
 		return call;
-	});
+	}, { interval: 1 });
 	expect(voice.accept(peer, join)).toBeUndefined();
 	if (!fakeInput) throw new Error("fake adapter did not open");
 	streamSimple.mockReturnValueOnce({ result: async () => reply("non-Matrix answer") });
@@ -96,7 +96,7 @@ it("shares one Pi session across Matrix stdio and a fake transport with cross-tr
 	expect(fakeInput.start(1)).toBe(true); // Reuse the disconnected Matrix call's turn ID.
 	expect(fakeInput.final(1, "fake question")).toBe(true);
 	expect(fakeInput.final(1, "duplicate")).toBe(false);
-	await vi.waitFor(() => expect(fakeReply).toHaveBeenCalledExactlyOnceWith(1, "non-Matrix answer"));
+	await vi.waitFor(() => expect(fakeReply).toHaveBeenCalledExactlyOnceWith(1, "non-Matrix answer"), { interval: 1 });
 	expect(frames).not.toContainEqual({ type: "reply", id: 1, text: "do not speak" });
 	expect(fakeInput.start(3)).toBe(true);
 	expect(fakeInput.final(1, "stale")).toBe(true);

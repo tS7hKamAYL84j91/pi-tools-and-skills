@@ -17,6 +17,7 @@ import ollamaModelsExtension from "../../extensions/pi-ollama-models/index.js";
 import panopticonExtension from "../../extensions/pi-agent-hub/index.js";
 import boostExtension from "../../extensions/pi-boost/index.js";
 import subagentsExtension from "../../extensions/pi-subagents/index.js";
+import voiceExtension from "../../extensions/pi-voice/index.js";
 
 interface ToolParameters {
 	properties?: Record<string, unknown>;
@@ -318,6 +319,24 @@ describe("extension registration smoke tests", () => {
 		expectRegistered(registrations.tools, [
 			"agent_broadcast", "agent_peek", "agent_send", "agent_status", "get_name", "set_name",
 			"message_read", "message_send", "spawn_agent", "rpc_send", "list_spawned", "kill_agent",
+		]);
+	});
+
+	it("pi-voice registers its command, flags, and lifecycle hooks", () => {
+		const { api, registrations } = createFakeApi();
+
+		voiceExtension(api);
+
+		expectRegistered(registrations.commands, ["voice"]);
+		expectRegistered(registrations.tools, []);
+		expectRegistered(registrations.flags, ["voice-dir", "voice-talk-lab"]);
+		expectRegistered(registrations.events, [
+			"agent_settled",
+			"model_select",
+			"session_shutdown",
+			"session_start",
+			"session_tree",
+			"tool_call",
 		]);
 	});
 

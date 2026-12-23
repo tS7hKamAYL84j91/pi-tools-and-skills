@@ -132,21 +132,30 @@ describe("MatrixJsSdkAdapter sdk logger", () => {
 		expect(onLog).not.toHaveBeenCalled();
 	});
 
-	it("routes runtime loglevel child loggers through the same filter", async () => {
+	it("rebuilds cached runtime loglevel child loggers and filters new SDK children without changing the general factory", async () => {
 		// matrix-js-sdk derives console-bound child loggers from `logger.getChild`
 		// (loglevel registry names "matrix-[…]"); those bypass the client logger.
-		const { onLog } = await startWithLogger();
+		// New SDK children inherit the SDK logger; existing children must be rebuilt.
 		const rtc = loglevel.getLogger("matrix-[MatrixRTCSession !room:matrix.org m.call#ROOM]");
+		const factory = loglevel.methodFactory;
+		const { onLog } = await startWithLogger();
+		expect(loglevel.methodFactory).toBe(factory);
 		rtc.debug("No membership changes detected for room !room:matrix.org");
 		rtc.info("Leaving call session in room !room:matrix.org");
 		rtc.error("MembershipManager encountered an unrecoverable error:", new Error("boom"));
 		expect(onLog).toHaveBeenCalledTimes(1);
 		expect(onLog).toHaveBeenCalledWith("MembershipManager encountered an unrecoverable error: boom", "error");
-		// Non-SDK loglevel loggers keep their factory behaviour.
 		rtc.warn("rate limited", 42);
 		expect(onLog).toHaveBeenCalledWith("rate limited 42", "warning");
+		// Future children created through the SDK logger inherit the filtered factory too.
+		const { logger: sdkRootLogger } = await import("matrix-js-sdk/lib/logger.js");
+		const freshChild = sdkRootLogger.getChild("[MatrixRTCSession !fresh:matrix.org m.call#ROOM]");
+		freshChild.debug("fresh housekeeping");
+		freshChild.warn("fresh warning");
+		expect(onLog).toHaveBeenCalledWith("fresh warning", "warning");
+		// Non-SDK loglevel loggers keep their factory behaviour.
 		const other = loglevel.getLogger("other-namespace");
 		other.debug("not silenced");
-		expect(onLog).toHaveBeenCalledTimes(2);
+		expect(onLog).toHaveBeenCalledTimes(3);
 	});
 });

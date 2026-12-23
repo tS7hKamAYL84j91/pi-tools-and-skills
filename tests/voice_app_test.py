@@ -6,6 +6,7 @@ from pathlib import Path
 import pty
 import re
 import select
+import shutil
 import signal
 import subprocess
 import sys
@@ -84,6 +85,11 @@ class LocalReadback(Terminal):
         self.assertTrue(request['continuous'])
         return request['id']
 
+    @unittest.skipUnless(
+        shutil.which('node') and
+        (Path(shutil.which('node')).resolve().parent.parent /
+         'lib/node_modules/@earendil-works/pi-coding-agent/dist/index.js').is_file(),
+        'needs the installed Pi SDK')
     def test_isolated_pi_color_correction_without_per_turn_input(self):
         mic = self.recording('fixture')
         progress = b''

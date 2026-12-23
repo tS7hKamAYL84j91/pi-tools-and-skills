@@ -7,11 +7,11 @@ import { setTimeout as wait } from "node:timers/promises";
 import test from "node:test";
 import { ClientEvent, EventType, RoomEvent, SyncState } from "matrix-js-sdk";
 import { ringFixture } from "./matrix-ring-fixture.mjs";
-import { createUnixTrustedLocalBroker, getUnixTrustedLocalTarget, hasPrivateVoiceLeaseSocket } from "../extensions/pi-matrix/voice-lease-client.ts";
+const { createUnixTrustedLocalBroker, getUnixTrustedLocalTarget, hasPrivateVoiceLeaseSocket } = await import("../extensions/pi-matrix/voice-lease-client.ts");
 
 async function until(check) {
 	const deadline = performance.now() + 2500;
-	while (!check() && performance.now() < deadline) await wait(10);
+	while (!check() && performance.now() < deadline) await wait(1);
 	assert(check(), "fixture did not settle");
 }
 
@@ -64,7 +64,7 @@ for (const mode of ["13.3s target", "cancelled target", "expired proof"]) {
 		});
 		let adapter;
 		t.after(async () => {
-			clock?.mock.restore(); reply.resolve(); f.proof.abort(); adapter?.close(); f.close();
+			clock?.mock.restore(); t.mock.timers.reset(); reply.resolve(); f.proof.abort(); adapter?.close(); f.close();
 			await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
 			await rm(dir, { recursive: true, force: true });
 		});
@@ -84,7 +84,11 @@ for (const mode of ["13.3s target", "cancelled target", "expired proof"]) {
 			return { hangup() {} };
 		} }, stage => stages.push(stage));
 		assert(adapter);
-		await f.ring();
+		if (mode === "13.3s target") {
+			t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+			t.mock.timers.tick(2);
+		}
+		await f.ring({ skipDelay: mode === "13.3s target" });
 		await requested.promise;
 		function duplicate(token) {
 			f.client.emit(RoomEvent.Timeline, ring, room, false, false, { liveEvent: true, timeline: room.getLiveTimeline() });
@@ -95,7 +99,8 @@ for (const mode of ["13.3s target", "cancelled target", "expired proof"]) {
 			// The fixture installs classic membership directly in room state.
 			await f.client.matrixRTC.getRoomSession(room)._onRTCSessionMemberUpdate();
 			duplicate("during-target");
-			await wait(13300);
+			t.mock.timers.tick(13_300);
+			await wait(1);
 			assert(!gone && !settled, `target closed unexpectedly: ${stages.join(",")}`);
 			assert.equal(counts.consumes, 0);
 			reply.resolve();
@@ -103,7 +108,7 @@ for (const mode of ["13.3s target", "cancelled target", "expired proof"]) {
 			disconnectMedia(); // Keep the caller membership present to test replay after leave.
 			await until(() => counts.leaves === 1 && adapter.isReady());
 			duplicate("after-leave");
-			await wait(50);
+			await wait(5);
 			assert.deepEqual(counts, { targets: 1, consumes: 1, leaves: 1, open: 1 });
 		} else if (mode === "cancelled target") {
 			f.leave();

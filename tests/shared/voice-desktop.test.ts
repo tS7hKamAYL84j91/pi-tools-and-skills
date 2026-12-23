@@ -42,24 +42,24 @@ async function fixture(mode = "turn") {
 	const command = (args: string) => registerCommand.mock.calls[0]?.[1].handler(args, ctx);
 	try {
 		emit("session_start");
-		await vi.waitFor(() => expect(lines[0]).toContain("Spark voice app this desktop directory"), { timeout: 3000 });
+		await vi.waitFor(() => expect(lines[0]).toContain("Spark voice app this desktop directory"), { timeout: 3000, interval: 1 });
 		const dir = lines[0]?.split(" ").at(-1) ?? "";
 		await command(`connect ${dir}`);
-		await vi.waitFor(async () => { await command("status"); expect(ctx.ui.notify).toHaveBeenCalledWith("Desktop connected"); });
+		await vi.waitFor(async () => { await command("status"); expect(ctx.ui.notify).toHaveBeenCalledWith("Desktop connected"); }, { interval: 1 });
 		return { child, dir, exit, command, owner, lines, desktop, speech, sendUserMessage, sendMessage, getActiveTools, ctx };
 	} catch (error) { child.kill(); throw error; }
 }
 
-it("reviews two turns on one Pi branch and plays both back on the initiating endpoint only", async () => {
+it.concurrent("reviews two turns on one Pi branch and plays both back on the initiating endpoint only", async () => {
 	const f = await fixture();
 	try {
 		expect(() => connectDesktop(f.dir, vi.fn())).toThrow();
 		for (const turn of [1, 2]) {
 			await f.command("thread");
-			await vi.waitFor(() => expect(f.lines.filter(line => line === "capturing")).toHaveLength(turn));
+			await vi.waitFor(() => expect(f.lines.filter(line => line === "capturing")).toHaveLength(turn), { interval: 1 });
 			expect(f.sendUserMessage).toHaveBeenCalledTimes(turn - 1);
 			await f.command("finish");
-			await vi.waitFor(() => expect(f.owner.isIdle()).toBe(true), { timeout: 3000 });
+			await vi.waitFor(() => expect(f.owner.isIdle()).toBe(true), { timeout: 3000, interval: 1 });
 			expect(f.sendUserMessage).toHaveBeenCalledTimes(turn);
 		}
 		expect(f.ctx.ui.confirm).toHaveBeenCalledTimes(5);
@@ -73,14 +73,14 @@ it("reviews two turns on one Pi branch and plays both back on the initiating end
 	} finally { f.child.kill(); }
 });
 
-it("runs two hands-free lab turns in one tool-free branch, pausing, resuming and flushing old playback", async () => {
+it.concurrent("runs two hands-free lab turns in one tool-free branch, pausing, resuming and flushing old playback", async () => {
 	const f = await fixture("talk");
 	try {
 		f.getActiveTools.mockReturnValueOnce(["bash"]);
 		await f.command("talk");
 		expect(f.ctx.ui.confirm).toHaveBeenCalledOnce();
 		await f.command("talk");
-		await vi.waitFor(() => expect(f.lines.filter(line => line.startsWith("closed "))).toHaveLength(2), { timeout: 9000 });
+		await vi.waitFor(() => expect(f.lines.filter(line => line.startsWith("closed "))).toHaveLength(2), { timeout: 9000, interval: 1 });
 		expect(f.ctx.ui.confirm).toHaveBeenCalledTimes(2);
 		expect(f.sendUserMessage).not.toHaveBeenCalled();
 		expect(f.sendMessage).toHaveBeenCalledTimes(2);
@@ -100,7 +100,7 @@ it("runs two hands-free lab turns in one tool-free branch, pausing, resuming and
 	} finally { f.child.kill(); }
 }, 12000);
 
-it.each(["oversize", "short", "encoding", "index", "stall"])("closes the private audio channel on malformed frames or stalled flush: %s", async mode => {
+it.concurrent.each(["oversize", "short", "encoding", "index", "stall"])("closes the private audio channel on malformed frames or stalled flush: %s", async mode => {
 	const child = spawn("python3", ["-I", "-B", "scripts/voice-stdio.py"], { env: {}, stdio: ["pipe", "pipe", "ignore"] });
 	const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
 	const close = vi.fn();
@@ -109,7 +109,7 @@ it.each(["oversize", "short", "encoding", "index", "stall"])("closes the private
 		const device = connectDesktop(path, close);
 		await lines.next();
 		child.stdin.write('{"type":"ready","version":1}\n');
-		await vi.waitFor(() => expect(device.isReady()).toBe(true));
+		await vi.waitFor(() => expect(device.isReady()).toBe(true), { interval: 1 });
 		const controller = new AbortController();
 		const playing = mode === "index" || mode === "stall";
 		const pending = playing ? device.play(Buffer.alloc(1600), controller.signal) : device.record(controller.signal);
@@ -125,13 +125,13 @@ it.each(["oversize", "short", "encoding", "index", "stall"])("closes the private
 	} finally { child.stdin.end(); child.kill(); }
 });
 
-it.each(["fault", "stop"])("fails closed on desktop %s during capture, never using the Spark microphone", async mode => {
+it.concurrent.each(["fault", "stop"])("fails closed on desktop %s during capture, never using the Spark microphone", async mode => {
 	const f = await fixture(mode);
 	try {
 		await f.command("thread");
 		if (mode === "stop") await f.command("stop");
 		await f.exit;
-		await vi.waitFor(() => expect(f.owner.isIdle()).toBe(true));
+		await vi.waitFor(() => expect(f.owner.isIdle()).toBe(true), { interval: 1 });
 		await f.command("thread");
 		expect(f.speech.transcribe).not.toHaveBeenCalled();
 		expect(f.sendUserMessage).not.toHaveBeenCalled();
