@@ -16,8 +16,8 @@
 		"security:semgrep": "\"${SEMGREP_BIN-semgrep}\" scan --config rules/custom --error --disable-version-check --no-rewrite-rule-ids extensions lib tests scripts voice-app",
 		"check": "npm run check:namespace && npm run check:template-safety && npm run typecheck && npm run lint && npm run knip && npm run type-coverage",
 		"test": "vitest run",
-		"test:mjs": "node --experimental-transform-types --test tests/matrix-media-offline.test.mjs tests/matrix-owner-offline.test.mjs tests/matrix-pipeline.test.mjs tests/matrix-ring-offline.test.mjs tests/matrix-target-timeout.test.mjs tests/voice-turn-port.test.mjs tests/voice-app.test.mjs tests/voice-desktop-client.test.mjs tests/voice-pi-local.test.mjs",
-		"test:py": "python3 -B tests/voice_stdio_test.py synthetic && python3 -B tests/voice_vosk_test.py && python3 -IB tests/voice_app_test.py",
+		"test:mjs": "node --experimental-transform-types --test tests/matrix-lab-deadline.test.mjs tests/matrix-media-offline.test.mjs tests/matrix-outbound-outbox.test.mjs tests/matrix-outbound.test.mjs tests/matrix-owner-offline.test.mjs tests/matrix-pipeline.test.mjs tests/matrix-ring-offline.test.mjs tests/matrix-target-timeout.test.mjs tests/voice-turn-port.test.mjs tests/voice-app.test.mjs tests/voice-desktop-client.test.mjs tests/voice-pi-local.test.mjs",
+		"test:py": "python3 -B tests/voice_stdio_test.py synthetic && python3 -B tests/voice_vosk_test.py && python3 -IB tests/voice_app_test.py && python3 -B tests/matrix-lab-verify_test.py",
 		"test:coverage": "vitest run --coverage --testTimeout=15000",
 		"test:watch": "vitest",
 		"knip": "knip"

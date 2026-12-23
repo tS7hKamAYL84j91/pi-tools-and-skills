@@ -33,5 +33,7 @@ export interface MatrixConfig {
 	channelLabel: string;
 	trustedSenders: string[];
 	allowAnySender: boolean;
+	/** Derived for trusted sessions with one eligible private binding; not an operator setting. */
+	outbox?: { directory: string; recipient: string };
 	ingress: MatrixIngressConfig;
 }

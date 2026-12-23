@@ -1,7 +1,13 @@
 /** matrix-js-sdk adapter implementing MatrixClientAdapter. */
 
-import type {
-	MatrixAdapterCallbacks, MatrixClientAdapter, MatrixInboundEvent, MatrixMembershipEvent, SyncStateStore,
+import {
+	MAX_SYNC_CONSUMED_IDS,
+	MAX_SYNC_EVENT_ID_LENGTH,
+	type MatrixAdapterCallbacks,
+	type MatrixClientAdapter,
+	type MatrixInboundEvent,
+	type MatrixMembershipEvent,
+	type SyncStateStore,
 } from "./adapter.js";
 import { BoundedTaskSet } from "./resource-bounds.js";
 import type { MatrixConfig } from "./types.js";
@@ -72,6 +78,9 @@ export class MatrixJsSdkAdapter implements MatrixClientAdapter {
 	private connected = false;
 	private latestToken: string | null = null;
 	private persistedToken: string | null = null;
+	private consumedEventIds = new Set<string>();
+	private consumedVersion = 0;
+	private persistedConsumedVersion = 0;
 	private cursorWrites: Promise<void> = Promise.resolve();
 	private pendingTimeline = 0;
 	private stopping = false;
@@ -90,6 +99,11 @@ export class MatrixJsSdkAdapter implements MatrixClientAdapter {
 		this.pendingTimeline = 0;
 		this.callbackTasks.open();
 		this.callbacks = callbacks;
+		this.startWallClockMs = Date.now();
+		const checkpoint = await this.syncState.load();
+		const savedToken = checkpoint?.nextBatch ?? null;
+		this.consumedEventIds = new Set(checkpoint?.consumedEventIds);
+		this.consumedVersion = this.persistedConsumedVersion = 0;
 
 		const sdk: AnySdk = await import("matrix-js-sdk").catch((err) => {
 			throw new Error(`matrix-js-sdk is not installed. Run \`npm install matrix-js-sdk\`. Original error: ${(err as Error).message}`);
@@ -97,8 +111,6 @@ export class MatrixJsSdkAdapter implements MatrixClientAdapter {
 		await silenceSdkGlobalLogger(callbacks.onLog);
 
 		const store = new sdk.MemoryStore();
-		this.startWallClockMs = Date.now();
-		const savedToken = await this.syncState.load();
 		this.resumedFromSavedToken = Boolean(savedToken);
 		this.latestToken = this.persistedToken = savedToken;
 		if (savedToken) {
@@ -187,11 +199,13 @@ export class MatrixJsSdkAdapter implements MatrixClientAdapter {
 			const sender = event.getSender?.();
 			if (!raw || sender === config.userId) return;
 			const status = event.getStatus?.();
+			const eventId = event.getId?.() ?? `${Date.now()}`;
+			if (this.consumedEventIds.has(eventId)) return;
 			const timestampMs = event.getTs?.() ?? Date.now();
 			const normalised: MatrixInboundEvent = {
 				roomId: event.getRoomId?.() ?? `${config.userId}-unknown`,
 				sender: sender ?? "unknown",
-				eventId: event.getId?.() ?? `${Date.now()}`,
+				eventId,
 				timestampMs,
 				content: (raw.content as Record<string, unknown>) ?? {},
 				isHistorical: !this.resumedFromSavedToken && timestampMs < this.startWallClockMs,
@@ -208,14 +222,29 @@ export class MatrixJsSdkAdapter implements MatrixClientAdapter {
 		});
 	}
 
-	async flushCursor(): Promise<void> {
+	async flushCursor(consumedEventIds: readonly string[] = []): Promise<void> {
+		for (const id of consumedEventIds) {
+			if (!id || id.length > MAX_SYNC_EVENT_ID_LENGTH || this.consumedEventIds.has(id)) continue;
+			if (this.consumedEventIds.size === MAX_SYNC_CONSUMED_IDS) {
+				const oldest = this.consumedEventIds.values().next().value;
+				if (oldest !== undefined) this.consumedEventIds.delete(oldest);
+			}
+			this.consumedEventIds.add(id);
+			this.consumedVersion++;
+		}
 		const token = this.latestToken;
-		if (!token || token === this.persistedToken || this.stopping || this.pendingTimeline > 0) return;
+		if (!token || this.stopping || this.pendingTimeline > 0) return;
 		if (this.canPersistCursor && !this.canPersistCursor()) return;
 		this.cursorWrites = this.cursorWrites.then(async () => {
-			if (token === this.persistedToken) return;
-			try { await this.syncState.save(token); this.persistedToken = token; }
-			catch (err) { this.callbacks?.onLog?.(`failed to persist sync token: ${(err as Error).message}`, "error"); }
+			const version = this.consumedVersion;
+			if (token === this.persistedToken && version === this.persistedConsumedVersion) return;
+			try {
+				await this.syncState.save({ nextBatch: token, consumedEventIds: [...this.consumedEventIds] });
+				this.persistedToken = token;
+				this.persistedConsumedVersion = version;
+			} catch (err) {
+				this.callbacks?.onLog?.(`failed to persist sync token: ${(err as Error).message}`, "error");
+			}
 		});
 		await this.cursorWrites;
 	}

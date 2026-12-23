@@ -23,7 +23,8 @@ const mocks = vi.hoisted(() => {
 	};
 });
 
-vi.mock("../config.js", () => ({
+vi.mock(import("../config.js"), async (importOriginal) => ({
+	...(await importOriginal()),
 	loadMatrixConfig: mocks.loadMatrixConfig,
 }));
 
@@ -78,9 +79,10 @@ function createApi(): HandlerApi & ExtensionAPI {
 	} as unknown as HandlerApi & ExtensionAPI;
 }
 
-function createContext() {
+function createContext(trusted = true) {
 	return {
 		cwd: "/tmp/project",
+		isProjectTrusted: () => trusted,
 		hasUI: true,
 		mode: "tui",
 		ui: {
@@ -142,6 +144,22 @@ describe("Matrix lifecycle", () => {
 		expect(mocks.instances).toHaveLength(2);
 		expect(mocks.instances[0]?.stop).toHaveBeenCalledTimes(1);
 		expect(mocks.instances[1]?.start).toHaveBeenCalledTimes(1);
+		expect(mocks.registerChannel).toHaveBeenCalledTimes(2);
+	});
+
+	it("derives outbound staging only for trusted starts, while untrusted text stays enabled", async () => {
+		const api = createApi();
+		matrixExtension(api);
+		const configured = { ...MATRIX_CONFIG, trustedSenders: ["@human:example"], outbox: undefined as unknown };
+		mocks.loadMatrixConfig.mockReturnValue(configured);
+
+		await emit(api, "session_start", {}, createContext(true));
+		expect(configured.outbox).toEqual({
+			recipient: "@human:example",
+			directory: expect.stringContaining("/matrix-outbox/"),
+		});
+		await emit(api, "session_start", {}, createContext(false));
+		expect(configured.outbox).toBeUndefined();
 		expect(mocks.registerChannel).toHaveBeenCalledTimes(2);
 	});
 

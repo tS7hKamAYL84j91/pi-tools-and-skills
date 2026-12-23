@@ -40,13 +40,24 @@ function fixture() {
 	return { pi, ctx, event, command, streamSimple, speech, desktop };
 }
 
-it("does not open the microphone on load, with no engine dir, for workers, on refusal or after session replacement", async () => {
+it("rejects missing or invalid engine bundles before asking to open desktop voice", async () => {
 	const { pi, event, command, ctx } = fixture();
 	voice(pi as never);
 	event("session_start");
 	await command();
+	const empty = mkdtempSync(join(tmpdir(), "fixture-no-engine-"));
+	try {
+		pi.getFlag.mockReturnValue(empty);
+		await command();
+	} finally { rmSync(empty, { recursive: true, force: true }); }
 	expect(ctx.ui.confirm).not.toHaveBeenCalled();
-	pi.getFlag.mockReturnValue("/fixture");
+	expect(ctx.ui.notify).not.toHaveBeenCalledWith(expect.stringContaining("Recording"));
+});
+
+it("does not open the microphone on load, for workers, on refusal or after session replacement", async () => {
+	const { pi, event, command, ctx, speech, desktop } = fixture();
+	installVoiceExtension(pi as never, { speech, desktop });
+	event("session_start");
 	vi.stubEnv("PI_PANOPTICON_PARENT_ID", "child");
 	await command();
 	expect(ctx.ui.confirm).not.toHaveBeenCalled();
@@ -58,6 +69,7 @@ it("does not open the microphone on load, with no engine dir, for workers, on re
 	event("session_start");
 	await pending;
 	expect(ctx.ui.confirm).toHaveBeenCalledTimes(2);
+	expect(desktop.record).not.toHaveBeenCalled();
 	expect(ctx.ui.notify).not.toHaveBeenCalledWith(expect.stringContaining("Recording"));
 });
 

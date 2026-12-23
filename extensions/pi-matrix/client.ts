@@ -5,6 +5,7 @@ import type { MatrixClientAdapter, MatrixInboundEvent, MatrixMembershipEvent } f
 import { createAttachmentDownloadResources, extractMatrixAttachment, isMatrixMediaMsgtype } from "./attachments.js";
 import { markdownToMatrixContent } from "./markdown.js";
 import { addressesOwnUserIds, mentionedUserIds, mentionsAgent } from "./mention.js";
+import { sendMatrixAttachment } from "./outbound.js";
 import { type AttachmentDownloadResources, BoundedRecentSet } from "./resource-bounds.js";
 import type { MatrixConfig } from "./types.js";
 
@@ -47,6 +48,7 @@ export class MatrixBridgeClient {
 	private notifyFn?: NotifyFn;
 	private lastReadRoomId: string | null = null;
 	private lifecycleController = new AbortController();
+	private sendingAttachment = false;
 
 	constructor(config: MatrixConfig, adapter: MatrixClientAdapter) {
 		this.config = config;
@@ -162,9 +164,9 @@ export class MatrixBridgeClient {
 		return this.config.roomId ?? (this.config.sharedRoomId ? null : this.lastReadRoomId);
 	}
 
-	noteInboundConsumed(roomId: string): void {
+	noteInboundConsumed(roomId: string, eventIds?: readonly string[]): void {
 		this.lastReadRoomId = roomId;
-		void this.adapter.flushCursor?.();
+		void this.adapter.flushCursor?.(eventIds);
 	}
 
 	async send(text: string): Promise<{ eventId: string }> {
@@ -175,6 +177,18 @@ export class MatrixBridgeClient {
 				: "Matrix room is not configured yet; send the bot a DM first.");
 		}
 		return this.sendTo(roomId, text);
+	}
+
+	/** Direct private-room attachment; never operates on the incoming reply cursor. */
+	async sendAttachment(message: string, name: string, signal?: AbortSignal): Promise<{ eventId: string }> {
+		if (this.sendingAttachment || !this.connected) throw new Error("Matrix attachment unavailable");
+		const lifetime = this.lifecycleController.signal;
+		this.sendingAttachment = true;
+		try {
+			return await sendMatrixAttachment(this.config, message, name, signal ? AbortSignal.any([signal, lifetime]) : lifetime);
+		} finally {
+			this.sendingAttachment = false;
+		}
 	}
 
 	sendTo(roomId: string, text: string): Promise<{ eventId: string }> {

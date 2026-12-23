@@ -105,6 +105,15 @@ export class MatrixTransport implements MessageTransport {
 		}
 	}
 
+	async sendAttachment(message: string, name: string, signal?: AbortSignal): Promise<DeliveryResult> {
+		try {
+			const { eventId } = await this.client.sendAttachment(message, name, signal);
+			return { accepted: true, immediate: true, reference: eventId };
+		} catch {
+			return { accepted: false, immediate: false, error: "Matrix attachment not confirmed. Check the private outbox and Matrix room; do not retry blindly." };
+		}
+	}
+
 	receive(_agentId: string): InboundMessage[] {
 		if (this.pendingDiagnostic) {
 			const diag = this.pendingDiagnostic;
@@ -115,7 +124,7 @@ export class MatrixTransport implements MessageTransport {
 		const latest = buffered.at(-1);
 		if (latest) {
 			this.pendingReplyTo = { roomId: latest.roomId, eventId: latest.message.id };
-			this.client.noteInboundConsumed?.(latest.roomId);
+			this.client.noteInboundConsumed?.(latest.roomId, buffered.map(({ message }) => message.id));
 			this.onDrain?.();
 		}
 		return buffered.map(({ message }) => message);

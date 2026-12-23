@@ -331,10 +331,12 @@ describe("extension registration smoke tests", () => {
 		expectRegistered(registrations.tools, []);
 		expectRegistered(registrations.flags, ["voice-dir", "voice-talk-lab"]);
 		expectRegistered(registrations.events, [
+			"agent_settled",
 			"model_select",
 			"session_shutdown",
 			"session_start",
 			"session_tree",
+			"tool_call",
 		]);
 	});
 

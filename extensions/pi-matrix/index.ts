@@ -4,7 +4,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { join } from "node:path";
 import { notifyChannel, registerChannel, unregisterChannel } from "../../lib/message-transport.js";
 import { MatrixBridgeClient } from "./client.js";
-import { loadMatrixConfig } from "./config.js";
+import { loadMatrixConfig, matrixOutboxFor } from "./config.js";
 import { MatrixJsSdkAdapter } from "./js-sdk-adapter.js";
 import {
 	classifyMatrixConfigError,
@@ -61,6 +61,7 @@ export function installMatrixExtension(pi: ExtensionAPI, voice?: MatrixVoiceBoot
 		let loaded: MatrixConfig | null;
 		try {
 			loaded = loadMatrixConfig(join(c.cwd, ".pi", "settings.json"));
+			if (loaded) loaded.outbox = c.isProjectTrusted?.() ? matrixOutboxFor(loaded) : undefined;
 			config = loaded;
 			label = loaded?.channelLabel ?? "matrix";
 		} catch (err) {
@@ -81,9 +82,13 @@ export function installMatrixExtension(pi: ExtensionAPI, voice?: MatrixVoiceBoot
 		let activeTransport: MatrixTransport | null = null;
 		const activeClient = new MatrixBridgeClient(
 			loaded,
-			new MatrixJsSdkAdapter(new FileSyncStateStore({ storagePath: loaded.storagePath }), {
-				canPersistCursor: () => (activeTransport?.pendingCount("") ?? 0) === 0,
-			}),
+			new MatrixJsSdkAdapter(
+				new FileSyncStateStore({
+					storagePath: loaded.storagePath,
+					binding: [loaded.homeserver, loaded.userId, loaded.roomId ?? "", loaded.sharedRoomId ?? ""],
+				}),
+				{ canPersistCursor: () => (activeTransport?.pendingCount("") ?? 0) === 0 },
+			),
 		);
 		activeTransport = new MatrixTransport(
 			activeClient, activeLabel, loaded.ingress,
@@ -126,18 +131,27 @@ export function installMatrixExtension(pi: ExtensionAPI, voice?: MatrixVoiceBoot
 
 	pi.on("before_agent_start", async (event) => {
 		if (!config || !client) return;
-		event.systemPromptOptions.sections["message-channel"] =
+		const hint =
 			`You have a messaging channel to the human via "${label}". When new messages arrive, ` +
 			`you'll be notified with a count. Call message_read to fetch them. Matrix attachments may include ` +
 			`local file paths; use read on image/PDF/file paths when needed, never execute attachments. ` +
 			`Reply via message_send. Keep replies concise — the human reads on a phone.`;
+		event.systemPromptOptions.sections["message-channel"] = hint + (config.outbox
+			? ` To send a Matrix attachment, stage the intended file in ${config.outbox.directory} and pass its filename as attachment to message_send.`
+			: "");
 	});
 
 	pi.registerCommand("matrix", {
 		description: "Show Matrix diagnostic summary and recovery action",
 		handler: async (_args, c) => {
 			const input = diagnosticInput();
-			emitMessage(c, matrixDiagnosticSummary(input), input.state === "connected" ? "info" : "warning");
+			const summary = matrixDiagnosticSummary(input);
+			const outbox = config?.outbox;
+			emitMessage(
+				c,
+				outbox ? `${summary}\nOutbound attachment directory: ${outbox.directory}` : summary,
+				input.state === "connected" ? "info" : "warning",
+			);
 		},
 	});
 }

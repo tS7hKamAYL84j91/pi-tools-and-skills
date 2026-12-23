@@ -150,16 +150,22 @@ export function createMessaging(config: MessagingConfig) {
 			promptSnippet: "Send a message via a named channel",
 			parameters: Type.Object({
 				channel: Type.String({ description: 'Channel name (e.g. "matrix")' }),
-				message: Type.String({ description: "Message body" }),
+				message: Type.Optional(Type.String({ description: "Message body; optional caption when sending an attachment" })),
+				attachment: Type.Optional(Type.String({ minLength: 1, maxLength: 120, description: "Matrix only: one private outbox filename, not a path or URL" })),
 			}),
-			async execute(_id, params) {
+			async execute(_id, params, signal) {
 				if (!getChannels().has(params.channel)) {
 					const available = [...getChannels().keys()].filter((c) => c !== "agent").join(", ");
 					return fail(`Unknown channel "${params.channel}". Available: ${available || "(none)"}`);
 				}
 				const transport = getChannel(params.channel);
 				const stub = { id: "", name: "", pid: 0, cwd: "", model: "", startedAt: 0, heartbeat: 0, status: "running" as const };
-				const d = await transport.send(stub, getSelfName(registry), params.message);
+				if (params.message === undefined && params.attachment === undefined) return fail("Provide a message or an attachment.");
+				const message = params.message ?? "";
+				const d = params.attachment === undefined
+					? await transport.send(stub, getSelfName(registry), message)
+					: await transport.sendAttachment?.(message, params.attachment, signal);
+				if (!d) return fail("This channel does not support outbound attachments.");
 				if (!d.accepted) return fail(`Send failed: ${d.error}`);
 				return ok(d.immediate ? `Sent via ${params.channel}.` : `Accepted via ${params.channel}; delivery not verified.`, { channel: params.channel, reference: d.reference });
 			},

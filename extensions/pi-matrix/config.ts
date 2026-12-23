@@ -1,9 +1,10 @@
 /** Matrix extension — config loader (settings + environment/secret store). */
 
+import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { PI_SETTINGS_PATH, readPiSettingsKey } from "../../lib/pi-settings.js";
-import { isMxid, isPlainObject } from "./primitives.js";
+import { isMxid, isPlainObject, parseStrictHttpsOrigin } from "./primitives.js";
 import { resolveSecretToken } from "./secret-token.js";
 import { DEFAULT_INGRESS, type MatrixConfig, type MatrixIngressConfig } from "./types.js";
 
@@ -146,4 +147,23 @@ export function loadMatrixConfig(projectSettingsPath?: string): MatrixConfig | n
 		allowAnySender: requireBool(raw.allowAnySender, "matrix.allowAnySender", false),
 		ingress: resolveIngress(raw.ingress),
 	};
+}
+
+/** Deterministic private outbox path for a trusted single-recipient Linux binding; never read from settings. */
+export function matrixOutboxFor(config: MatrixConfig): MatrixConfig["outbox"] {
+	const { homeserver, userId, roomId, sharedRoomId, allowAnySender, trustedSenders } = config;
+	if (
+		process.platform !== "linux"
+		|| !roomId
+		|| !/^![^\s/]{1,255}$/.test(roomId)
+		|| roomId === sharedRoomId
+		|| allowAnySender
+		|| !isMxid(userId)
+	) return;
+	const [recipient, ...others] = new Set(trustedSenders.filter((sender) => sender !== userId));
+	if (!recipient || others.length || !isMxid(recipient)) return;
+	const origin = parseStrictHttpsOrigin(homeserver);
+	if (!origin || origin.pathname !== "/") return;
+	const binding = createHash("sha256").update(JSON.stringify([origin.origin, userId, roomId, recipient])).digest("hex");
+	return { directory: join(homedir(), ".pi", "agent", "matrix-outbox", binding), recipient };
 }
