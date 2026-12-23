@@ -1,15 +1,24 @@
 ---
 name: pi-kanban
-description: Authorized Kanban board interactions to view, create, claim, update, complete, and explicitly compact tasks.
+description: Use when authorized to inspect a Pi Kanban board, manage tasks, or explicitly compact board history.
+metadata:
+  author: pi-tools-and-skills contributors
+  tags: pi, kanban, tasks
 ---
 
 # Pi Kanban
+
+## Purpose
+
+Track requested work from backlog to verified completion.
+
+## Prerequisites
 
 Use only for requested, authorized board work. Follow project restrictions on
 board access; do not sweep, claim or update as startup work or duplicate agent
 execution records. Gravitas owns this repository's optional human overview.
 
-## Operations
+## Instructions
 
 - `/kanban`: live board and task-detail view.
 - `kanban_export_json`: read-only structured board data.
@@ -27,7 +36,17 @@ Viewing and completion never compact. Markdown snapshots/export are removed;
 do not delete existing artifacts or rewrite historical events. Compaction stays
 an explicit operation, not an inspection side effect.
 
-## Safeguards
+## Examples
+
+- “Which tasks are blocked?” Use `kanban_export_json` and report blocked IDs and reasons without changing the board.
+- “Add a note to T-042.” Verify the task ID and use `kanban_edit` with the requested note, not a status change.
+
+## Troubleshooting
+
+If a claim returns a WIP or ownership error, check the current board and report
+the blocker. Do not reassign work or raise limits to force the claim.
+
+## Limitations
 
 Task IDs use `T-NNN`. WIP defaults to three. Metadata edits require backlog/todo;
 notes can be added to existing tasks. In-progress tasks cannot be deleted; blocked

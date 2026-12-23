@@ -1,9 +1,14 @@
 ---
 name: create-agent
-description: Add or remove independent standing Pi agents through the Agent Hub Zellij sidebar. Use when asked to create_agent, create a standing agent, add an agent pane, or remove a standing agent; not for temporary RPC workers.
+description: Use when asked to add or remove a standing Pi agent (create_agent) in the Agent Hub Zellij sidebar. Not for temporary RPC workers.
+metadata:
+  author: pi-tools-and-skills contributors
+  tags: pi, agent-hub, zellij
 ---
 
 # Standing agents
+
+## Purpose
 
 Use the running Agent Hub sidebar's tab-scoped MCP controls. Standing agents are
 independent interactive Pi sessions, not `spawn_agent` RPC children. They survive
@@ -24,9 +29,11 @@ selected profile/prompt.
 - For setup and limits, read `../../agent-hub-pane/README.md`, section
   **Tab-scoped MCP (opt-in)**. Resolve that path relative to this skill directory.
 
-## Add a standing agent
+## Instructions
 
-1. Call `hub_list_agents` with `{}`. Require `status: "ok"`, no truncation, and
+### Add a standing agent
+
+1. Call `hub_list_agents` with `{}`. Require `status: "ok"`, a complete list, and
    `mutations_inhibited: false`. Note `instance_id`, existing names, and the lead.
    If the lead/project is unclear, ask before proceeding. `hub_set_lead` changes
    only this sidebar's local designation; it does not change registry ownership.
@@ -62,7 +69,7 @@ selected profile/prompt.
    task. Do not use
    `rpc_send` for a standing agent.
 
-## Remove a standing agent
+### Remove a standing agent
 
 1. List again and match the requested agent to its stable `id`; never infer a
    target from row order or a stale name. If ambiguous, ask. Warn about
@@ -84,7 +91,12 @@ selected profile/prompt.
    Report only what was observed: absence from the list alone does not prove
    process termination. Closing a pane must not delete saved session history.
 
-## Refusals and uncertain results
+## Examples
+
+- “Add a standing reviewer.” Create the pane, then verify registration. Do not assign a task.
+- “Remove reviewer.” Match the stable ID and request confirmation. The human closes the pane.
+
+## Troubleshooting
 
 - Keyboard and MCP share one operation slot. Human dialogs take priority; busy
   requests are refused, not queued. Do not loop or retry automatically.
@@ -96,6 +108,9 @@ selected profile/prompt.
   inspect panes and recover explicitly.
 - A changed `instance_id` invalidates old requests. Moving the sidebar does not
   retarget its capability. Stop and ask the operator if the tab binding fails.
-- Respect the configured quota (all terminal panes count), existing permission
-  gates, model defaults, and secret boundaries. The capability does not grant
-  cross-tab control or human-relay privileges.
+
+## Limitations
+
+Respect the configured quota (all terminal panes count), existing permission
+gates, model defaults, and secret boundaries. The capability does not grant
+cross-tab control or human-relay privileges.
