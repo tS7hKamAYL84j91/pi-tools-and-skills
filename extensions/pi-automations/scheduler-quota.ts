@@ -1,6 +1,6 @@
 /** Quota-aware should-run gate for the pi-automations pi-scheduler. */
 
-import { listApprovalArtifacts } from "./approval-inbox.js";
+import { readApprovalArtifacts } from "../../lib/automations-approval-inbox.js";
 import { appendRunHistory, countRecentOutcomes, loadRunHistory, type ScheduleRunHistoryEntry, type ScheduleRunOutcome } from "./scheduler-run-state.js";
 import { isoUtc } from "./store-paths.js";
 import type { AutomationsConfig, ScheduleEntry } from "./types.js";
@@ -35,7 +35,7 @@ export async function shouldRunForSchedule(ctx: ShouldRunContext): Promise<Shoul
 		}
 	}
 
-	const approvals = await listApprovalArtifacts(config);
+	const approvals = await readApprovalArtifacts(config);
 	const pending = approvals.find(
 		(artifact) => artifact.taskId === taskId && (artifact.status === "awaiting-approval" || artifact.status === "deferred"),
 	);

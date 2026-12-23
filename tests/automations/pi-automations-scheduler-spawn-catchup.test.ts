@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { appendFileSync, existsSync, readFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import * as slots from "../../lib/automations-slot-state.js";
 import { rejectAgentApproval } from "../../lib/automations-approval-inbox.js";
 import { listApprovalArtifacts, rejectApproval, writeApprovalArtifact } from "../../extensions/pi-automations/approval-inbox.js";
 import { PiScheduler } from "../../extensions/pi-automations/pi-scheduler.js";
@@ -192,7 +193,7 @@ describe("PiScheduler spawn-don't-await + catchup", () => {
 		await scheduler.stop();
 	});
 
-	it("retains expired rejection evidence behind a busy lock without blocking another due task", async () => {
+	it.each(["busy", "turnover"])("retains expired rejection evidence during lock %s without blocking another due task", async (mode) => {
 		process.env.AUTOMATIONS_WORKSPACE_ID = "room-a";
 		vi.setSystemTime(new Date("2026-01-05T09:00:00"));
 		const automationsHome = makeAutomationsHome();
@@ -205,7 +206,14 @@ describe("PiScheduler spawn-don't-await + catchup", () => {
 		});
 		const dir = join(automationsHome, "schedule-runs");
 		const lock = join(dir, ".latest-blocked.json.lock");
-		writeFileSync(lock, JSON.stringify({ pid: 999999999, ownerId: "dead", createdAt: old }));
+		const slot = join(dir, `blocked.slot-${Buffer.from("2025-01-05T09:00").toString("base64url")}.json`);
+		writeFileSync(slot, JSON.stringify({
+			taskId: "blocked", slotKey: "2025-01-05T09:00", token: "fixture-token-12345",
+			status: "approval_pending", createdAt: old, updatedAt: old,
+		}));
+		const repair = vi.spyOn(slots, "rejectSlot");
+		if (mode === "turnover") repair.mockRejectedValue(new Error("Unsafe advisory lock changed during inspection"));
+		else writeFileSync(lock, JSON.stringify({ pid: 999999999, ownerId: "dead", createdAt: old }));
 		const pi = makePi();
 		const scheduler = new PiScheduler(pi as never);
 		await scheduler.reconcile(config);
@@ -214,8 +222,12 @@ describe("PiScheduler spawn-don't-await + catchup", () => {
 		expect(pi.sent).toHaveLength(1);
 		const artifact = join(dir, "awaiting-approval", "blocked-old.json");
 		expect(existsSync(artifact)).toBe(true);
-		rmSync(lock);
+		expect(scheduler.snapshot().lastError).toContain("Deferred rejection cleanup for blocked");
+		expect(JSON.parse(readFileSync(slot, "utf8")).status).toBe("approval_pending");
+		repair.mockRestore();
+		if (mode === "busy") rmSync(lock);
 		await listApprovalArtifacts(config);
+		expect(JSON.parse(readFileSync(slot, "utf8")).status).toBe("rejected");
 		expect(existsSync(artifact)).toBe(false);
 		await scheduler.stop();
 	});

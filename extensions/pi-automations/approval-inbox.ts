@@ -144,8 +144,8 @@ export async function deferApproval(config: AutomationsConfig, requestId: string
 	return decide(config, requestId, "deferred", decision);
 }
 
-export async function countAwaitingApprovals(config: AutomationsConfig): Promise<number> {
-	const artifacts = await listApprovalArtifacts(config);
+export async function countAwaitingApprovals(config: AutomationsConfig, onRepairError?: (message: string) => void): Promise<number> {
+	const artifacts = await listApprovalArtifacts(config, onRepairError);
 	return artifacts.filter((artifact) => isPendingApproval(artifact.status)).length;
 }
 
@@ -162,7 +162,7 @@ export async function removeApprovalArtifactsForTask(config: AutomationsConfig, 
  * Inbox listing with Automations retention: terminal artifacts beyond the newest
  * 100 or older than 30 days are deleted while listing.
  */
-export async function listApprovalArtifacts(config: AutomationsConfig): Promise<ApprovalArtifact[]> {
+export async function listApprovalArtifacts(config: AutomationsConfig, onRepairError?: (message: string) => void): Promise<ApprovalArtifact[]> {
 	const sorted = await readApprovalArtifacts(config);
 	const cutoff = Date.now() - RETENTION_DAYS * 86_400_000;
 	const terminal = sorted.filter((item) => item.status === "completed" || item.status === "rejected");
@@ -176,8 +176,9 @@ export async function listApprovalArtifacts(config: AutomationsConfig): Promise<
 			try {
 				await rejectSlot(config, { taskId: item.taskId, slotKey: item.slotKey, token: item.claimToken }, 0);
 			} catch (error) {
-				if (error instanceof AdvisoryLockBusyError) continue;
-				throw error;
+				if (!onRepairError && !(error instanceof AdvisoryLockBusyError)) throw error;
+				onRepairError?.(`Deferred rejection cleanup for ${item.taskId}: ${(error as Error).message}`);
+				continue;
 			}
 		}
 		expired.push(item.requestId);

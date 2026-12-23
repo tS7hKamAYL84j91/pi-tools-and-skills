@@ -231,7 +231,7 @@ export class PiScheduler {
 		this.enabledCount = schedules.length;
 		this.continuationCount = countContinuationSchedules(schedules);
 		this.continuationReady = await countContinuationReady(config, schedules);
-		this.awaitingApprovalCount = await countAwaitingApprovals(config);
+		this.awaitingApprovalCount = await countAwaitingApprovals(config, this.onInvalid);
 	}
 
 	private resetCounts(): void {
