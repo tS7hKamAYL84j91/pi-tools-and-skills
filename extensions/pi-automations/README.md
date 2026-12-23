@@ -211,7 +211,12 @@ The tool returns purely advisory metadata; it never alters the active session mo
   from the cumulative count. Older histories initialize that count from retained
   queued entries; already discarded entries cannot be reconstructed. Removal clears both.
 - A crash can leave a task lock behind. As with Fleet, locks are never stolen
-  based on age or PID. Check the scheduler error for the exact lock path. Only
+  based on age or PID. On contention, `/automations-doctor` reports the lock
+  path and, when available, the Agent Hub name at acquisition, PID, age in
+  seconds and whether that PID was visible locally at the time of the error.
+  Older locks, standalone processes and ambiguous agents show `unknown`.
+  Names are diagnostic labels, not identity proof. PIDs can be reused or
+  hidden by process isolation. Only
   after an operator has verified all writers are stopped may they clear that
   abandoned lock. Preserve the index, receipts and approval records; do not
   replay a possibly delivered prompt. Other tasks use independent locks.
