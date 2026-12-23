@@ -22,7 +22,8 @@ import {
 	type ApprovalArtifact,
 	type ApprovalStatus,
 } from "../../lib/automations-approval-inbox.js";
-import { withAdvisoryLock } from "../../lib/file-lock.js";
+import { AdvisoryLockBusyError, withAdvisoryLock } from "../../lib/file-lock.js";
+import { rejectSlot } from "../../lib/automations-slot-state.js";
 import { assertSafeId, isoUtc } from "./store-paths.js";
 import type { AutomationsConfig } from "./types.js";
 
@@ -143,8 +144,8 @@ export async function deferApproval(config: AutomationsConfig, requestId: string
 	return decide(config, requestId, "deferred", decision);
 }
 
-export async function countAwaitingApprovals(config: AutomationsConfig): Promise<number> {
-	const artifacts = await listApprovalArtifacts(config);
+export async function countAwaitingApprovals(config: AutomationsConfig, onRepairError?: (message: string) => void): Promise<number> {
+	const artifacts = await listApprovalArtifacts(config, onRepairError);
 	return artifacts.filter((artifact) => isPendingApproval(artifact.status)).length;
 }
 
@@ -161,15 +162,27 @@ export async function removeApprovalArtifactsForTask(config: AutomationsConfig, 
  * Inbox listing with Automations retention: terminal artifacts beyond the newest
  * 100 or older than 30 days are deleted while listing.
  */
-export async function listApprovalArtifacts(config: AutomationsConfig): Promise<ApprovalArtifact[]> {
+export async function listApprovalArtifacts(config: AutomationsConfig, onRepairError?: (message: string) => void): Promise<ApprovalArtifact[]> {
 	const sorted = await readApprovalArtifacts(config);
 	const cutoff = Date.now() - RETENTION_DAYS * 86_400_000;
 	const terminal = sorted.filter((item) => item.status === "completed" || item.status === "rejected");
 	const retainedTerminal = terminal.slice(-MAX_TERMINAL_ARTIFACTS);
 	const retained = new Set(retainedTerminal.map((item) => item.requestId));
-	const expired = terminal
-		.filter((item) => !retained.has(item.requestId) || Date.parse(item.updatedAt) < cutoff)
-		.map((item) => item.requestId);
+	const expired: string[] = [];
+	for (const item of terminal) {
+		if (retained.has(item.requestId) && Date.parse(item.updatedAt) >= cutoff) continue;
+		if (item.status === "rejected" && item.slotKey) {
+			// Preserve evidence for another sweep if this task is busy; never stall other tasks.
+			try {
+				await rejectSlot(config, { taskId: item.taskId, slotKey: item.slotKey, token: item.claimToken }, 0);
+			} catch (error) {
+				if (!onRepairError && !(error instanceof AdvisoryLockBusyError)) throw error;
+				onRepairError?.(`Deferred rejection cleanup for ${item.taskId}: ${(error as Error).message}`);
+				continue;
+			}
+		}
+		expired.push(item.requestId);
+	}
 	await removeApprovalArtifacts(config, expired);
 	// Never return a row this call just deleted: a viewer would offer a decision
 	// on an artifact that no longer exists.

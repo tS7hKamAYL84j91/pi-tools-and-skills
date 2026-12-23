@@ -7,9 +7,11 @@ import type { ScheduleSlotState, SlotClaim } from "./scheduler-slot-state.js";
 export interface RunExecutionResult {
 	readonly outcome: "sent" | "no-send" | "failed";
 	readonly handoff: "not-started" | "started" | "unknown";
+	readonly parked?: boolean;
 }
 
 export interface RunExecutor {
+	eligible?(schedule: ScheduleEntry): Promise<boolean>;
 	/** Executes one scheduled run after invoking admission immediately before host work. */
 	execute(schedule: ScheduleEntry, now: Date, admit?: () => Promise<boolean>, markApprovalPending?: () => Promise<boolean>, claim?: SlotClaim): Promise<RunExecutionResult | undefined | boolean>;
 	/** Tracks a spawned promise so shutdown can drain in-flight work. */
@@ -35,10 +37,10 @@ export class SchedulerRunQueue {
 		while (this.pendingRuns.size > 0) await Promise.all(this.pendingRuns);
 	}
 
-	spawn(schedule: ScheduleEntry, key: string, now: Date, executor: RunExecutor): Promise<void> {
+	spawn(schedule: ScheduleEntry, key: string, now: Date, executor: RunExecutor, claimedAt = now): Promise<void> {
 		const runKey = `${schedule.taskId}:${key}`;
 		if (this.lastRun.get(schedule.taskId) === key || this.activeRuns.has(runKey)) return Promise.resolve();
-		const runPromise = this.claimAndExecute(schedule, key, now, runKey, executor);
+		const runPromise = this.claimAndExecute(schedule, key, now, runKey, executor, claimedAt);
 		executor.track(runPromise);
 		this.pendingRuns.add(runPromise);
 		const settled = () => this.pendingRuns.delete(runPromise);
@@ -46,8 +48,9 @@ export class SchedulerRunQueue {
 		return runPromise;
 	}
 
-	private async claimAndExecute(schedule: ScheduleEntry, key: string, now: Date, runKey: string, executor: RunExecutor): Promise<void> {
-		const claim = this.slotState ? await this.slotState.claim(schedule, key, now) : undefined;
+	private async claimAndExecute(schedule: ScheduleEntry, key: string, now: Date, runKey: string, executor: RunExecutor, claimedAt: Date): Promise<void> {
+		if (executor.eligible && !await executor.eligible(schedule)) return;
+		const claim = this.slotState ? await this.slotState.claim(schedule, key, claimedAt) : undefined;
 		if (this.slotState && !claim) return;
 		this.lastRun.set(schedule.taskId, key);
 		this.activeRuns.add(runKey);
@@ -63,7 +66,7 @@ export class SchedulerRunQueue {
 					: { outcome: "sent", handoff: "started" };
 			if (claim && slotState) {
 				if (result.handoff === "unknown") await slotState.markUncertain(claim, new Date());
-				else if (result.handoff === "not-started" && result.outcome === "failed") await slotState.markFailedPreHandoff(claim, new Date());
+				else if (result.handoff === "not-started" && !result.parked) await slotState.markFailedPreHandoff(claim, new Date());
 				else if (result.handoff === "started") {
 					await slotState.markHostCalled(claim, new Date());
 					await slotState.markHostCallReturned(claim, new Date());
@@ -83,18 +86,17 @@ export class SchedulerRunQueue {
 		const startMs = now.getTime() - 24 * 60 * 60 * 1000;
 		for (const schedule of schedules) {
 			if (cronError(schedule.cronExpr)) continue;
-			const missed = this.findMostRecentMissedMinute(schedule.cronExpr, now, startMs);
+			const created = Date.parse(schedule.createdAt ?? "");
+			const missed = this.findMostRecentMissedMinute(schedule.cronExpr, now, Number.isFinite(created) ? Math.max(created, startMs) : startMs);
 			if (!missed) continue;
-			void this.spawn(schedule, minuteKey(missed), missed, executor);
+			void this.spawn(schedule, minuteKey(missed), missed, executor, now);
 		}
 	}
 
 	findMostRecentMissedMinute(expr: string, now: Date, startMs: number): Date | undefined {
-		const nowKey = minuteKey(now);
 		const endMinute = Math.floor(now.getTime() / 60_000) * 60_000;
 		for (let t = endMinute; t >= startMs; t -= 60_000) {
 			const candidate = new Date(t);
-			if (minuteKey(candidate) === nowKey) continue;
 			if (scheduleMatchesDate(expr, candidate)) return candidate;
 		}
 		return undefined;

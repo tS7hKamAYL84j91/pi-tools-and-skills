@@ -34,6 +34,16 @@ export async function openApprovalGate(
 	},
 ): Promise<ApprovalGateResult> {
 	const approvalRequestId = `${args.schedule.taskId}-${args.runId}`;
+	// Publish the decision artifact last: an immediate rejection must not be overwritten.
+	const startedAt = isoUtc(args.now);
+	await saveRunState(args.config, args.schedule.taskId, {
+		taskId: args.schedule.taskId,
+		runId: args.runId,
+		requestId: approvalRequestId,
+		status: "awaiting-approval",
+		startedAt,
+		lastUpdatedAt: startedAt,
+	});
 	const gate = await claimApproval({
 		config: args.config,
 		required: true,
@@ -45,15 +55,6 @@ export async function openApprovalGate(
 		slotKey: args.slotKey,
 	});
 	if (gate.parked) {
-		const startedAt = isoUtc(args.now);
-		await saveRunState(args.config, args.schedule.taskId, {
-			taskId: args.schedule.taskId,
-			runId: args.runId,
-			requestId: approvalRequestId,
-			status: "awaiting-approval",
-			startedAt,
-			lastUpdatedAt: startedAt,
-		});
 		return { approvalRequestId, approved: false, parked: true };
 	}
 	if (!gate.approved) {

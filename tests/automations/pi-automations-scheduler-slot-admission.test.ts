@@ -1,11 +1,11 @@
 /** Deterministic ADR-060 slot admission regressions. */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createScheduleSlotState } from "../../extensions/pi-automations/scheduler-slot-state.js";
 import type { AutomationsConfig, ScheduleEntry } from "../../extensions/pi-automations/types.js";
-import { ConfinedStore } from "../../extensions/pi-automations/store.js";
+import { ConfinedStore } from "../../lib/confined-store.js";
 
 const homes: string[] = [];
 const schedule: ScheduleEntry = {
@@ -59,11 +59,36 @@ describe("ADR-060 scheduler slot admission", () => {
 		await state.markHostCalled(delivered, now);
 		await state.markHostCallReturned(delivered, now);
 		const read = vi.spyOn(ConfinedStore.prototype, "readOptionalFile");
+		const scan = vi.spyOn(ConfinedStore.prototype, "readDirectory");
 		try {
 			expect(await state.claim(schedule, "2026-09-05T12:02", now)).toBeDefined();
-			expect(read).toHaveBeenCalledTimes(1); // Only the exact slot.
+			expect(read).toHaveBeenCalledTimes(1); // Only the delivery index.
+			expect(scan).not.toHaveBeenCalled();
 			expect(await state.claim(schedule, "2026-09-05T12:00", now)).toBeUndefined();
-		} finally { read.mockRestore(); }
+		} finally { read.mockRestore(); scan.mockRestore(); }
+	});
+
+	it("imports legacy receipts, retires expired terminal files and retains pending and uncertain slots", async () => {
+		const { state, config } = await setup();
+		const dir = join(config.automationsHome, "schedule-runs");
+		const seed = async (slotKey: string, status: string) => {
+			const name = `task.slot-${Buffer.from(slotKey).toString("base64url")}.json`;
+			const createdAt = `${slotKey}:00Z`;
+			await writeFile(join(dir, name), JSON.stringify({ taskId: "task", slotKey, status, token: "fixture-token-12345", createdAt, updatedAt: createdAt }));
+			return name;
+		};
+		const pending = await seed("2026-09-01T09:00", "approval_pending");
+		const uncertain = await seed("2026-09-01T10:00", "uncertain");
+		const old = await seed("2026-09-01T11:00", "host_call_returned");
+		const recent = await seed("2026-09-04T13:00", "failed_pre_handoff");
+		const now = new Date("2026-09-05T12:00:00Z");
+		expect(await state.claim(schedule, "2026-09-01T09:30", now)).toBeUndefined();
+		const names = await readdir(dir);
+		expect(names).not.toContain(old);
+		expect(names).toEqual(expect.arrayContaining([pending, uncertain, recent]));
+		expect(await state.claim(schedule, "2026-09-01T11:00", now)).toBeUndefined();
+		expect(await state.claim(schedule, "2026-09-06T12:00", new Date("2026-09-06T12:00:00Z"))).toBeDefined();
+		expect(await readdir(dir)).not.toContain(recent);
 	});
 
 	it("fails closed on malformed records instead of reclaiming them", async () => {

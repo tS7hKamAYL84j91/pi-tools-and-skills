@@ -321,8 +321,7 @@ export class FleetGateway {
 		this.checkWorkspace(workspace);
 		const owner = await this.ownAgent();
 		return this.backend
-			.inbox(owner)
-			.slice(0, this.config.limits.pageSize)
+			.inbox(owner, this.config.limits.pageSize)
 			.map((message) => {
 				const bounded = truncateUtf8(message.text, this.config.limits.maxTextBytes);
 				return {
@@ -349,12 +348,13 @@ export class FleetGateway {
 		return this.state.update(async (state) => {
 			const ownerId = this.ownerId(state.registrations);
 			const owner = requireExternalOwner(await this.backendAgents(), ownerId, this.config);
-			const pending = new Set(this.backend.inbox(owner).map((message) => message.id));
 			const ownerKey = JSON.stringify([this.config.principal, ownerId]);
 			const acknowledged = state.acknowledged.get(ownerKey) ?? new Set<string>();
 			const results = messageIds.map((messageId) => {
 				if (acknowledged.has(messageId)) return { message_id: messageId, acknowledged: true };
-				if (!pending.has(messageId)) return { message_id: messageId, acknowledged: false };
+				// Targeted check: does this exact message exist in the pending inbox,
+				// without parsing the whole mailbox?
+				if (!this.backend.hasPending(owner, messageId)) return { message_id: messageId, acknowledged: false };
 				try { this.backend.ack(owner, messageId); }
 				catch { throw new FleetError("BACKEND_UNAVAILABLE", true); }
 				acknowledged.add(messageId);

@@ -15,6 +15,7 @@ Call `file_watch_list {}` to inspect the active paths. After an authorized confi
   children are reported as per-file entries in the same `firewatch_batch`;
   children are discovered from events only and never listed or scanned.
 - Debounces file-system events, then batches notifications to reduce autosave noise.
+  Retargeting a watched file symlink reconnects that watch without clearing other pending events.
 - Emits metadata-only hidden `firewatch_batch` messages; it does not open overlays or inject file contents.
 - Allows symlink or external workspace targets by config.
 - Provides `/file-watch` (settings overlay in interactive sessions), `file_watch_list`, and `file_watch_reload`.

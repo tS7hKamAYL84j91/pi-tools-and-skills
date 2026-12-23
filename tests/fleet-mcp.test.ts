@@ -1,10 +1,10 @@
 import type { AddressInfo } from "node:net";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseFleetConfig, type FleetConfig } from "../fleet-mcp/config.js";
 import { FleetError, FleetGateway } from "../fleet-mcp/gateway.js";
 import { createMcpServer, startHttp } from "../fleet-mcp/server.js";
@@ -61,6 +61,29 @@ describe("fleet MCP architecture", () => {
 				unexpected: true,
 			}),
 		).toThrow(/Unknown configuration property/);
+	});
+
+	it("reads only the first valid page and acknowledges only requested valid envelopes", async () => {
+		const shared = await workspace();
+		const config = shared.config("reader");
+		config.limits.pageSize = 1;
+		const reader = await gateway(config);
+		const owner = await reader.register("test", "reader");
+		const dir = join(shared.root, "mail", owner.agent_id, "inbox", "new");
+		await writeFile(join(dir, "0.json"), "not-json", { mode: 0o600 });
+		for (const id of [1, 2, 3]) {
+			await writeFile(join(dir, `${id}.json`), JSON.stringify({ text: `page-fixture-${id}`, from: "writer" }), { mode: 0o600 });
+		}
+		const parse = vi.spyOn(JSON, "parse");
+		try {
+			expect(await reader.inbox("test")).toMatchObject([{ message_id: "1.json", text: "page-fixture-1" }]);
+			expect(await reader.ack("test", ["0.json", "3.json"])).toEqual([
+				{ message_id: "0.json", acknowledged: false },
+				{ message_id: "3.json", acknowledged: true },
+			]);
+			expect(parse.mock.calls.filter(([raw]) => raw.includes("page-fixture-")).map(([raw]) => JSON.parse(raw).text))
+				.toEqual(["page-fixture-1", "page-fixture-3"]);
+		} finally { parse.mockRestore(); }
 	});
 
 	it("uses configured principals rather than caller-selected identities", async () => {

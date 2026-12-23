@@ -1,11 +1,13 @@
 /**
  * Regression tests for pi-automations resumable schedule continuation.
  */
-import { describe, expect, it, beforeEach, afterEach } from "vitest";
+import { describe, expect, it, beforeEach, afterEach, vi } from "vitest";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { removeSchedule } from "../../extensions/pi-automations/schedules.js";
+import { loadRunState } from "../../extensions/pi-automations/scheduler-run-state.js";
 import { PiScheduler } from "../../extensions/pi-automations/pi-scheduler.js";
 import { PANOPTICON_SPAWN_NAME_ENV } from "../../lib/agent-registry.js";
 
@@ -80,6 +82,51 @@ describe("PiScheduler continuation", () => {
 			} else {
 				process.env[key] = value;
 			}
+		}
+	});
+
+	it("ignores completion of a removed schedule after recreation", async () => {
+		process.env[AUTOMATIONS_WORKSPACE_ID_ENV] = "admin-assistant";
+		const automationsHome = join(tmpdir(), `pi-automations-recreate-${process.pid}-${Date.now()}`);
+		const pi = makePi();
+		const scheduler = new PiScheduler(pi as never);
+		try {
+			await writeSchedule(automationsHome, "daily", "admin-assistant", true);
+			await scheduler.reconcile({ automationsHome });
+			await scheduler.tick(new Date("2026-01-05T09:00:00"));
+			await scheduler.flush();
+			expect(pi.sent).toHaveLength(1);
+			await removeSchedule({ automationsHome }, "daily");
+			await writeSchedule(automationsHome, "daily", "admin-assistant", true);
+			await scheduler.handleAgentEnd([userMessage(pi.sent[0]?.message ?? ""), assistantMessage("DONE: old task")]);
+			expect(await loadRunState({ automationsHome }, "daily")).toBeUndefined();
+		} finally {
+			await scheduler.stop();
+			await rm(automationsHome, { recursive: true, force: true });
+		}
+	});
+
+	it("accepts an owning run's completion after a second scheduler has started", async () => {
+		process.env[AUTOMATIONS_WORKSPACE_ID_ENV] = "admin-assistant";
+		const automationsHome = join(tmpdir(), `pi-automations-peer-${process.pid}-${Date.now()}`);
+		const pi = makePi();
+		const owner = new PiScheduler(pi as never);
+		const peer = new PiScheduler(makePi() as never);
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date("2026-01-05T09:00:00"));
+		try {
+			await writeSchedule(automationsHome, "daily", "admin-assistant", true);
+			await owner.start({ automationsHome });
+			await owner.flush();
+			await peer.start({ automationsHome });
+			await peer.flush();
+			await owner.handleAgentEnd([userMessage(pi.sent[0]?.message ?? ""), assistantMessage("DONE: real result")]);
+			expect(await loadRunState({ automationsHome }, "daily")).toMatchObject({ status: "complete", summary: expect.stringContaining("real result") });
+		} finally {
+			await peer.stop();
+			await owner.stop();
+			vi.useRealTimers();
+			await rm(automationsHome, { recursive: true, force: true });
 		}
 	});
 
@@ -318,7 +365,6 @@ describe("PiScheduler continuation", () => {
 			const prompt = pi.sent[0]?.message ?? "";
 			await scheduler.handleAgentEnd([userMessage(prompt), assistantMessage("DONE: work.")]);
 
-			const { removeSchedule } = await import("../../extensions/pi-automations/schedules.js");
 			await removeSchedule({ automationsHome }, "daily");
 			expect(existsSync(join(automationsHome, "schedule-runs", "daily.json"))).toBe(false);
 		} finally {

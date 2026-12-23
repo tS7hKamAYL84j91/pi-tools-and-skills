@@ -82,6 +82,30 @@ describe("PiScheduler delivery guard", () => {
 		}
 	});
 
+	it("surfaces an abandoned task lock and recovers after offline lock clearance", async () => {
+		process.env.AUTOMATIONS_WORKSPACE_ID = "admin-assistant";
+		const automationsHome = join(tmpdir(), `pi-automations-locked-${process.pid}-${Date.now()}`);
+		const pi = makePi();
+		const scheduler = new PiScheduler(pi as never);
+		try {
+			await writeSchedule(automationsHome, "daily", "admin-assistant");
+			const lock = join(automationsHome, "schedules", "daily.env.lock");
+			await writeFile(lock, JSON.stringify({ pid: 999999999, ownerId: "dead", createdAt: new Date(0).toISOString() }));
+			await scheduler.reconcile({ automationsHome });
+			await scheduler.tick(new Date("2026-01-05T09:00:00"));
+			await expect(scheduler.flush()).rejects.toThrow(/lock is held/);
+			expect(scheduler.snapshot().lastError).toContain("daily.env.lock");
+			expect(pi.sent).toBe(0);
+			await rm(lock);
+			await scheduler.tick(new Date("2026-01-12T09:00:00"));
+			await scheduler.flush();
+			expect(pi.sent).toBe(1);
+		} finally {
+			await scheduler.stop();
+			await rm(automationsHome, { recursive: true, force: true });
+		}
+	}, 10000);
+
 	it("drops workspace schedule from task-scoped spawned session", async () => {
 		process.env.AUTOMATIONS_WORKSPACE_ID = "admin-assistant";
 		process.env[PANOPTICON_SCOPE_ENV] = "task";
@@ -97,6 +121,12 @@ describe("PiScheduler delivery guard", () => {
 			expect(pi.sent).toBe(0);
 			expect(scheduler.snapshot().droppedScheduleRuns).toBe(1);
 			expect(scheduler.snapshot().queued).toBe(0);
+			process.env[PANOPTICON_SCOPE_ENV] = "workspace";
+			const owner = new PiScheduler(pi as never);
+			await owner.reconcile({ automationsHome });
+			await owner.tick(new Date("2026-01-05T09:00:00"));
+			await owner.flush();
+			expect(pi.sent).toBe(1);
 		} finally {
 			await rm(automationsHome, { recursive: true, force: true });
 		}

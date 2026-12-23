@@ -2,6 +2,8 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import { describe, expect, it, afterEach, vi } from "vitest";
 import { join } from "node:path";
+import { appendRunHistory, loadRunHistory } from "../../extensions/pi-automations/scheduler-run-state.js";
+import { approveAgentApproval, resumeAgentApproval } from "../../lib/automations-approval-inbox.js";
 import { minuteKey } from "../../extensions/pi-automations/scheduler-util.js";
 import { tmpdir } from "node:os";
 import { PiScheduler } from "../../extensions/pi-automations/pi-scheduler.js";
@@ -54,7 +56,10 @@ afterEach(async () => {
 });
 
 describe("Automations approval inbox", () => {
-	it("parks a gated scheduled run durably and does not complete or deliver it", async () => {
+	it.each([
+		{ hub: true, spent: true }, { hub: true, spent: false },
+		{ hub: false, spent: true }, { hub: false, spent: false },
+	])("parks durably and enforces budget at approval (hub: $hub, already spent: $spent)", async ({ hub, spent }) => {
 		const home = join(tmpdir(), `pi-automations-approval-${process.pid}-${Date.now()}`);
 		homes.push(home);
 		const schedules = join(home, "schedules");
@@ -62,6 +67,7 @@ describe("Automations approval inbox", () => {
 		const promptPath = join(schedules, "gated.prompt");
 		await writeFile(promptPath, "Run gated work.\n", "utf8");
 		await writeFile(join(schedules, "gated.env"), [
+			"RUN_BUDGET=1",
 			"TASK_ID=gated",
 			"TASK_NAME=Gated",
 			"ROOM_ID=general",
@@ -76,10 +82,14 @@ describe("Automations approval inbox", () => {
 		delete process.env[PANOPTICON_SCOPE_ENV];
 		delete process.env[PANOPTICON_SPAWN_NAME_ENV];
 		const calls: string[] = [];
-		const scheduler = new PiScheduler({ sendUserMessage(message: string) { calls.push(message); }, getSessionName() { return undefined; } } as never);
+		const pi = { sendUserMessage(message: string) { calls.push(message); }, getSessionName() { return undefined; } };
+		const scheduler = new PiScheduler(pi as never);
 		await scheduler.reconcile({ automationsHome: home });
+		const reads = vi.spyOn(ConfinedStore.prototype, "readOptionalFile");
 		await scheduler.tick(new Date("2026-01-05T09:00:00"));
-			await scheduler.flush();
+		await scheduler.flush();
+		expect(reads.mock.calls.filter(([path]) => path.includes("gated.slot-"))).toHaveLength(1);
+		reads.mockRestore();
 		const artifacts = await listApprovalArtifacts({ automationsHome: home });
 		expect(artifacts).toHaveLength(1);
 		const requestId = artifacts[0]?.requestId;
@@ -92,11 +102,27 @@ describe("Automations approval inbox", () => {
 		expect(scheduler.snapshot().queued).toBe(0);
 		expect(await readFile(join(home, "schedule-runs", "awaiting-approval", `${requestId}.json`), "utf8")).toContain("awaiting-approval");
 		process.env.PI_PRINCIPAL = "1";
-		expect((await approveApproval({ automationsHome: home }, requestId)).status).toBe("approved");
-		expect(await scheduler.resumeApprovedRun({ automationsHome: home }, requestId)).toBe(true);
+		const approve = hub ? approveAgentApproval : approveApproval;
+		expect((await approve({ automationsHome: home }, requestId)).status).toBe("approved");
+		if (spent) await appendRunHistory({ automationsHome: home }, "gated", { runId: "other", outcome: "queued", startedAt: new Date().toISOString() });
+		const resume = () => hub ? resumeAgentApproval(pi as never, { automationsHome: home }, requestId) : scheduler.resumeApprovedRun({ automationsHome: home }, requestId);
+		expect(await resume()).toBe(!spent);
+		const history = await loadRunHistory({ automationsHome: home }, "gated");
+		expect(history?.queuedCount).toBe(1);
+		expect(history?.entries.at(-1)?.outcome).toBe(spent ? "skipped-budget" : "queued");
+		if (spent) {
+			expect(calls).toHaveLength(0);
+			await scheduler.stop();
+			return;
+		}
 		expect(calls).toHaveLength(1);
 		const slotPath = join(home, "schedule-runs", `gated.slot-${Buffer.from(minuteKey(new Date("2026-01-05T09:00:00Z"))).toString("base64url")}.json`);
 		expect(JSON.parse(await readFile(slotPath, "utf8")).status).toBe("host_call_returned");
+		expect(await resume()).toBe(false);
+		if (hub) {
+			await scheduler.stop();
+			return;
+		}
 		await scheduler.handleAgentEnd([{ role: "user", content: calls[0] }, { role: "assistant", content: "DONE: gated work." }]);
 		expect((await readApprovalArtifact({ automationsHome: home }, requestId))?.status).toBe("completed");
 		expect(scheduler.snapshot().awaitingApprovalCount).toBe(0);

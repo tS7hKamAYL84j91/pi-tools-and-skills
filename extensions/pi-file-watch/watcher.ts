@@ -10,7 +10,7 @@ export { buildFirewatchUpdate, describeWatchedFiles } from "./file-metadata.js";
 /** Aggregate cap across debounce timers and retained batch paths. */
 const MAX_PENDING_PATHS = 256;
 export function createRuntimeState(): WatcherRuntimeState {
-	return { watchers: [], timers: new Map(), batchTimer: undefined, batchWindowStart: undefined, batchChanges: new Map(), files: [], config: undefined, eventCount: 0, overflowEvents: 0 };
+	return { fileWatchers: new Map(), timers: new Map(), batchTimer: undefined, batchWindowStart: undefined, batchChanges: new Map(), files: [], config: undefined, eventCount: 0, overflowEvents: 0 };
 }
 
 export function renderStatus(config: FileWatchConfig, files: readonly WatchedFileDescription[], state: WatcherRuntimeState): string {
@@ -62,7 +62,7 @@ function formatBatchMessage(batch: FirewatchBatch): string {
 }
 
 export function stopFileWatch(state: WatcherRuntimeState): void {
-	for (const timer of state.timers.values()) clearTimeout(timer);
+	for (const timer of state.timers.values()) clearTimeout(timer.handle);
 	state.timers.clear();
 	if (state.batchTimer) {
 		clearTimeout(state.batchTimer);
@@ -71,12 +71,16 @@ export function stopFileWatch(state: WatcherRuntimeState): void {
 	state.batchWindowStart = undefined;
 	state.batchChanges.clear();
 	state.overflowEvents = 0;
-	for (const watcher of state.watchers) watcher.close();
-	state.watchers = [];
+	for (const handles of state.fileWatchers.values()) for (const handle of handles) handle.close();
+	state.fileWatchers.clear();
 }
 
 function sendBatchUpdate(pi: ExtensionAPI, state: WatcherRuntimeState): void {
-	if (!state.config || (state.batchChanges.size === 0 && state.overflowEvents === 0)) return;
+	state.batchTimer = undefined;
+	if (!state.config || (state.batchChanges.size === 0 && state.overflowEvents === 0)) {
+		state.batchWindowStart = undefined;
+		return;
+	}
 	const windowStart = state.batchWindowStart ?? Date.now();
 	const changes = [...state.batchChanges.values()].map((entry) => ({
 		...buildFirewatchUpdate(entry.file, entry.eventType, state.config?.maxBytes),
@@ -90,7 +94,6 @@ function sendBatchUpdate(pi: ExtensionAPI, state: WatcherRuntimeState): void {
 	};
 	state.overflowEvents = 0;
 	state.batchChanges.clear();
-	state.batchTimer = undefined;
 	state.batchWindowStart = undefined;
 	state.eventCount += changes.length;
 	pi.sendMessage({ customType: "firewatch_batch", content: formatBatchMessage(batch), display: false, details: batch }, { triggerTurn: state.config.triggerTurn });
@@ -126,11 +129,12 @@ function scheduleFileUpdate(pi: ExtensionAPI, state: WatcherRuntimeState, file: 
 	if (!state.config || file.status !== "watching" || !file.realPath) return;
 	if (!admitPath(pi, state, file.realPath)) return;
 	const existing = state.timers.get(file.realPath);
-	if (existing) clearTimeout(existing);
-	state.timers.set(file.realPath, setTimeout(() => {
+	if (existing) clearTimeout(existing.handle);
+	const handle = setTimeout(() => {
 		if (file.realPath) state.timers.delete(file.realPath);
 		queueBatchUpdate(pi, state, file, eventType);
-	}, state.config.debounceMs));
+	}, state.config.debounceMs);
+	state.timers.set(file.realPath, { handle, configuredPath: file.configuredPath });
 }
 
 function sameWatchedName(filename: string | Buffer | null, watchedName: string): boolean {
@@ -147,41 +151,71 @@ interface RestartFileWatchArgs {
 }
 
 function restartFileWatch(args: RestartFileWatchArgs): void {
-	startFileWatch(args.pi, args.ctx, args.config, args.state);
-	const file = args.state.files.find((entry) => entry.configuredPath === args.configuredPath);
-	if (file) scheduleFileUpdate(args.pi, args.state, file, args.event);
+	// Targeted restart: re-resolve only the retargeted file and rebuild its
+	// watchers, preserving unrelated queued timers and batch events.
+	const index = args.state.files.findIndex((entry) => entry.configuredPath === args.configuredPath);
+	if (index < 0) return;
+	const [file] = describeWatchedFiles(args.ctx.cwd, { ...args.config, watch: [args.configuredPath] });
+	if (!file) return;
+	const previous = args.state.files[index]?.realPath;
+	if (previous && previous !== file.realPath) {
+		const timer = args.state.timers.get(previous);
+		if (timer?.configuredPath === args.configuredPath) {
+			clearTimeout(timer.handle);
+			args.state.timers.delete(previous);
+		}
+		if (args.state.batchChanges.get(previous)?.file.configuredPath === args.configuredPath) {
+			args.state.batchChanges.delete(previous);
+		}
+	}
+	args.state.files[index] = file;
+	for (const handle of args.state.fileWatchers.get(args.configuredPath) ?? []) handle.close();
+	args.state.fileWatchers.delete(args.configuredPath);
+	watchFile(args.pi, args.ctx, args.config, args.state, file);
+	scheduleFileUpdate(args.pi, args.state, file, args.event);
+}
+
+function watchFile(pi: ExtensionAPI, ctx: ExtensionContext, config: FileWatchConfig, state: WatcherRuntimeState, file: WatchedFileDescription): void {
+	if (file.status !== "watching" || !file.realPath) return;
+	const addWatcher = (dir: string, listener: (event: string, filename: string | Buffer | null) => void) => {
+		const handle = (state.watchFactory ?? watch)(dir, listener);
+		let handles = state.fileWatchers.get(file.configuredPath);
+		if (!handles) {
+			handles = [];
+			state.fileWatchers.set(file.configuredPath, handles);
+		}
+		handles.push(handle);
+	};
+	if (file.isDirectory) {
+		// Non-recursive directory watch: child events are mapped to per-file
+		// entries through the same debounce/batch pipeline. No listing or scan.
+		addWatcher(file.realPath, (event, filename) => {
+			if (!filename) return;
+			const child = describeDirectoryChild(file, filename.toString());
+			if (child) scheduleFileUpdate(pi, state, child, event);
+		});
+		return;
+	}
+	const targetName = file.realPath.split(/[\\/]/).pop();
+	if (targetName) {
+		addWatcher(dirname(file.realPath), (event, filename) => {
+			if (sameWatchedName(filename, targetName)) scheduleFileUpdate(pi, state, file, event);
+		});
+	}
+	if (file.symlink && config.followSymlinks) {
+		const linkName = file.absolutePath.split(/[\\/]/).pop();
+		if (linkName) {
+			addWatcher(dirname(file.absolutePath), (event, filename) => {
+				if (sameWatchedName(filename, linkName)) restartFileWatch({ pi, ctx, config, state, configuredPath: file.configuredPath, event });
+			});
+		}
+	}
 }
 
 export function startFileWatch(pi: ExtensionAPI, ctx: ExtensionContext, config: FileWatchConfig, state: WatcherRuntimeState): WatchedFileDescription[] {
 	stopFileWatch(state);
 	state.config = config;
 	state.files = describeWatchedFiles(ctx.cwd, config);
-	for (const file of state.files) {
-		if (file.status !== "watching" || !file.realPath) continue;
-		if (file.isDirectory) {
-			// Non-recursive directory watch: child events are mapped to per-file
-			// entries through the same debounce/batch pipeline. No listing or scan.
-			state.watchers.push((state.watchFactory ?? watch)(file.realPath, (event, filename) => {
-				if (!filename) return;
-				const child = describeDirectoryChild(file, filename.toString());
-				if (child) scheduleFileUpdate(pi, state, child, event);
-			}));
-			continue;
-		}
-		const targetName = file.realPath.split(/[\\/]/).pop();
-		if (targetName) {
-			state.watchers.push((state.watchFactory ?? watch)(dirname(file.realPath), (event, filename) => {
-				if (sameWatchedName(filename, targetName)) scheduleFileUpdate(pi, state, file, event);
-			}));
-		}
-		if (file.symlink && config.followSymlinks) {
-			const linkName = file.absolutePath.split(/[\\/]/).pop();
-			if (linkName) {
-				state.watchers.push((state.watchFactory ?? watch)(dirname(file.absolutePath), (event, filename) => {
-					if (sameWatchedName(filename, linkName)) restartFileWatch({ pi, ctx, config, state, configuredPath: file.configuredPath, event });
-				}));
-			}
-		}
-	}
+	for (const file of state.files) watchFile(pi, ctx, config, state, file);
 	return state.files;
 }

@@ -1,11 +1,8 @@
-/** Approval-resume path for scheduled runs. */
-
+/** Scheduler-local tracking around the shared approval delivery transaction. */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { readApprovalArtifact } from "./approval-inbox.js";
-import { loadRunState, saveRunState } from "./scheduler-run-state.js";
-import { listSchedules } from "./schedules.js";
+import { resumeAgentApproval } from "../../lib/automations-approval-inbox.js";
+import { readSchedule } from "./schedules.js";
 import { isoUtc } from "./store-paths.js";
-import type { ScheduleSlotState } from "./scheduler-slot-state.js";
 import type { AutomationsConfig } from "./types.js";
 
 interface ActiveScheduledRun {
@@ -28,49 +25,27 @@ export interface ResumeContext {
 	};
 	activeScheduledRuns: Map<string, ActiveScheduledRun>;
 	decrementAwaitingApproval: () => void;
-	slotState?: ScheduleSlotState;
 }
 
 export async function resumeApprovedRunTracked(ctx: ResumeContext, config: AutomationsConfig, requestId: string): Promise<boolean> {
-	const approval = await readApprovalArtifact(config, requestId);
-	if (!approval || approval.status !== "approved") return false;
-	const state = await loadRunState(config, approval.taskId);
-	if (!state || state.status !== "awaiting-approval" || state.runId !== approval.runId || (state.requestId ?? requestId) !== requestId) return false;
-	ctx.decrementAwaitingApproval();
-	const schedules = await listSchedules(config);
-	const schedule = schedules.find((candidate) => candidate.taskId === approval.taskId);
-	if (!schedule) return false;
-	const claim = approval.slotKey
-		? { taskId: approval.taskId, slotKey: approval.slotKey, token: approval.claimToken }
-		: undefined;
-	if (ctx.slotState && claim) {
-		const admitted = await ctx.slotState.approve(claim, new Date());
-		if (!admitted) return false;
-		// Persist the host-call boundary before invoking the host. A crash after
-		// this point must remain blocked rather than replaying the prompt.
-		if (!await ctx.slotState.markHostCalled(claim, new Date())) return false;
-	}
-	const startedAt = state.startedAt;
-	await saveRunState(config, schedule.taskId, { ...state, requestId, status: "running", lastUpdatedAt: isoUtc() });
-	ctx.activeScheduledRuns.set(state.runId, { taskId: schedule.taskId, runId: state.runId, startedAt, approvalRequestId: requestId });
-	try {
-		if (!ctx.workAccepting()) return false;
-		ctx.pi.sendUserMessage(approval.prompt, { deliverAs: "followUp" });
-		if (ctx.slotState && claim && !await ctx.slotState.markHostCallReturned(claim, new Date())) {
-			await ctx.slotState.markUncertain(claim, new Date());
-			throw new Error("host-call return transition failed");
-		}
+	const queued = await resumeAgentApproval(ctx.pi, config, requestId, {
+		canDispatch: ctx.workAccepting,
+		readSchedule: taskId => readSchedule(config, taskId),
+		started: ({ taskId, runId, startedAt }) => {
+			ctx.decrementAwaitingApproval();
+			ctx.activeScheduledRuns.set(runId, { taskId, runId, startedAt, approvalRequestId: requestId });
+			ctx.metrics.lastTaskId = taskId;
+		},
+		failed: ({ runId }, error) => {
+			ctx.activeScheduledRuns.delete(runId);
+			ctx.metrics.failedCount++;
+			ctx.metrics.lastFailedAt = isoUtc();
+			ctx.metrics.lastError = (error as Error).message;
+		},
+	});
+	if (queued) {
 		ctx.metrics.queuedCount++;
 		ctx.metrics.lastQueuedAt = isoUtc();
-		ctx.metrics.lastTaskId = schedule.taskId;
-		return true;
-	} catch (error) {
-		if (ctx.slotState && claim) await ctx.slotState.markUncertain(claim, new Date());
-		await saveRunState(config, schedule.taskId, { ...state, requestId, status: "interrupted", reason: `resume_failed: ${(error as Error).message}`, lastUpdatedAt: isoUtc() });
-		ctx.activeScheduledRuns.delete(state.runId);
-		ctx.metrics.failedCount++;
-		ctx.metrics.lastFailedAt = isoUtc();
-		ctx.metrics.lastError = (error as Error).message;
-		return false;
 	}
+	return queued;
 }

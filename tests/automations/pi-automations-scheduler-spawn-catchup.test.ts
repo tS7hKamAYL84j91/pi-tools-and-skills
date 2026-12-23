@@ -1,8 +1,11 @@
 /** Deterministic tests for ADR-044 spawn-don't-await scheduled runs with startup catchup. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import * as slots from "../../lib/automations-slot-state.js";
+import { rejectAgentApproval } from "../../lib/automations-approval-inbox.js";
+import { listApprovalArtifacts, rejectApproval, writeApprovalArtifact } from "../../extensions/pi-automations/approval-inbox.js";
 import { PiScheduler } from "../../extensions/pi-automations/pi-scheduler.js";
 import { SchedulerRunQueue } from "../../extensions/pi-automations/scheduler-run-queue.js";
 import { PANOPTICON_SPAWN_NAME_ENV } from "../../lib/agent-registry.js";
@@ -134,6 +137,99 @@ describe("PiScheduler spawn-don't-await + catchup", () => {
 		expect(snapshot.activeRuns).toBe(0);
 		expect(snapshot.spawnedRuns).toBe(0);
 		expect(snapshot.queued).toBe(1);
+	});
+
+	it("includes the current minute once, not minutes before creation, and isolates bad cron", async () => {
+		process.env.AUTOMATIONS_WORKSPACE_ID = "room-a";
+		const now = new Date("2026-01-05T09:00:30");
+		vi.setSystemTime(now);
+		const automationsHome = makeAutomationsHome();
+		writeSchedule(automationsHome, "bad", "room-a", "99 8 * * *");
+		writeSchedule(automationsHome, "new", "room-a", "0 8 * * *");
+		appendFileSync(join(automationsHome, "schedules", "new.env"), `CREATED_AT=${new Date("2026-01-05T08:45:00").toISOString()}\n`);
+		writeSchedule(automationsHome, "due", "room-a", "0 9 * * *");
+		const pi = makePi();
+		const scheduler = new PiScheduler(pi as never);
+		await scheduler.start({ automationsHome });
+		await scheduler.flush();
+		expect(pi.sent).toHaveLength(1);
+		expect(pi.sent[0]?.message).toContain("due");
+		await scheduler.tick(now);
+		await scheduler.flush();
+		expect(pi.sent).toHaveLength(1);
+		expect(scheduler.snapshot().lastError).toContain("schedule bad");
+		await scheduler.stop();
+	});
+
+	it.each(["hub", "scheduler"])("timestamps catchup at startup, retires %s rejections and resumes after three pending skips", async (surface) => {
+		process.env.AUTOMATIONS_WORKSPACE_ID = "room-a";
+		process.env.PI_PRINCIPAL = "1";
+		const now = new Date("2026-01-05T23:55:00");
+		vi.setSystemTime(now);
+		const automationsHome = makeAutomationsHome();
+		const config = { automationsHome };
+		writeSchedule(automationsHome, "daily", "room-a", "0 9 * * *", true);
+		const scheduler = new PiScheduler(makePi() as never);
+		await scheduler.start(config);
+		await scheduler.flush();
+		const [pending] = await listApprovalArtifacts(config);
+		if (!pending?.slotKey) throw new Error("expected parked run");
+		const slot = join(automationsHome, "schedule-runs", `daily.slot-${Buffer.from(pending.slotKey).toString("base64url")}.json`);
+		expect(JSON.parse(readFileSync(slot, "utf8")).createdAt).toBe(now.toISOString());
+		for (const day of [6, 7, 8]) {
+			const tick = new Date(2026, 0, day, 9);
+			vi.setSystemTime(tick);
+			await scheduler.tick(tick);
+			await scheduler.flush();
+		}
+		if (surface === "hub") await rejectAgentApproval(config, pending.requestId);
+		else await rejectApproval(config, pending.requestId);
+		expect(JSON.parse(readFileSync(slot, "utf8")).status).toBe("rejected");
+		vi.setSystemTime(new Date(2026, 0, 9, 9));
+		await scheduler.tick(new Date());
+		await scheduler.flush();
+		expect(existsSync(slot)).toBe(false);
+		expect((await listApprovalArtifacts(config)).filter(a => a.status === "awaiting-approval")).toHaveLength(1);
+		await scheduler.stop();
+	});
+
+	it.each(["busy", "turnover"])("retains expired rejection evidence during lock %s without blocking another due task", async (mode) => {
+		process.env.AUTOMATIONS_WORKSPACE_ID = "room-a";
+		vi.setSystemTime(new Date("2026-01-05T09:00:00"));
+		const automationsHome = makeAutomationsHome();
+		const config = { automationsHome };
+		writeSchedule(automationsHome, "due", "room-a", "0 9 * * *");
+		const old = new Date(0).toISOString();
+		await writeApprovalArtifact(config, {
+			version: 1, requestId: "blocked-old", runId: "old", taskId: "blocked", status: "rejected",
+			createdAt: old, updatedAt: old, prompt: "fixture", slotKey: "2025-01-05T09:00", claimToken: "fixture-token-12345",
+		});
+		const dir = join(automationsHome, "schedule-runs");
+		const lock = join(dir, ".latest-blocked.json.lock");
+		const slot = join(dir, `blocked.slot-${Buffer.from("2025-01-05T09:00").toString("base64url")}.json`);
+		writeFileSync(slot, JSON.stringify({
+			taskId: "blocked", slotKey: "2025-01-05T09:00", token: "fixture-token-12345",
+			status: "approval_pending", createdAt: old, updatedAt: old,
+		}));
+		const repair = vi.spyOn(slots, "rejectSlot");
+		if (mode === "turnover") repair.mockRejectedValue(new Error("Unsafe advisory lock changed during inspection"));
+		else writeFileSync(lock, JSON.stringify({ pid: 999999999, ownerId: "dead", createdAt: old }));
+		const pi = makePi();
+		const scheduler = new PiScheduler(pi as never);
+		await scheduler.reconcile(config);
+		await scheduler.tick(new Date());
+		await scheduler.flush();
+		expect(pi.sent).toHaveLength(1);
+		const artifact = join(dir, "awaiting-approval", "blocked-old.json");
+		expect(existsSync(artifact)).toBe(true);
+		expect(scheduler.snapshot().lastError).toContain("Deferred rejection cleanup for blocked");
+		expect(JSON.parse(readFileSync(slot, "utf8")).status).toBe("approval_pending");
+		repair.mockRestore();
+		if (mode === "busy") rmSync(lock);
+		await listApprovalArtifacts(config);
+		expect(JSON.parse(readFileSync(slot, "utf8")).status).toBe("rejected");
+		expect(existsSync(artifact)).toBe(false);
+		await scheduler.stop();
 	});
 
 	it("start() catchup fires a missed run immediately", async () => {

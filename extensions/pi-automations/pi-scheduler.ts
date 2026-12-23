@@ -11,12 +11,12 @@ import { finalizeApproval } from "./scheduler-approval.js";
 import { resumeApprovedRunTracked, type ResumeContext } from "./scheduler-resume.js";
 import { countAwaitingApprovals } from "./approval-inbox.js";
 import { markActiveRunsInterrupted, recoverInterruptedRuns } from "./scheduler-recovery.js";
-import { countContinuationReady, saveRunState } from "./scheduler-run-state.js";
+import { countContinuationReady, loadRunState, saveRunState } from "./scheduler-run-state.js";
 import { countContinuationSchedules, cronExpressionError } from "./scheduler-evaluation.js";
 import type { RunOnceMetrics } from "./scheduler-run-once.js";
 import { createRunExecutor } from "./scheduler-dispatch.js";
 import { isoUtc } from "./store-paths.js";
-import { listSchedules } from "./schedules.js";
+import { listSchedules, withScheduleLock } from "./schedules.js";
 import { minuteKey, scheduleMatchesDate } from "./scheduler-util.js";
 import { SchedulerRunQueue, type RunExecutor } from "./scheduler-run-queue.js";
 import { createScheduleSlotState } from "./scheduler-slot-state.js";
@@ -64,7 +64,7 @@ export class PiScheduler {
 		if (!this.work.start()) return;
 		this.config = config;
 		this.startedAt = this.startedAt ?? isoUtc();
-		this.work.track(recoverInterruptedRuns(config)).catch((error: unknown) => {
+		await this.work.track(recoverInterruptedRuns(config, this.onInvalid)).catch((error: unknown) => {
 			this.metrics.lastError = (error as Error).message;
 		});
 		try {
@@ -77,6 +77,7 @@ export class PiScheduler {
 		} catch (error) {
 			this.metrics.lastError = (error as Error).message;
 		}
+		if (!this.work.accepting || !this.config) return;
 		this.interval ??= setInterval(() => {
 			this.tick(new Date()).catch((error: unknown) => {
 				this.metrics.lastError = (error as Error).message;
@@ -140,7 +141,6 @@ export class PiScheduler {
 			decrementAwaitingApproval: () => {
 				this.awaitingApprovalCount = Math.max(0, this.awaitingApprovalCount - 1);
 			},
-			slotState: createScheduleSlotState(() => this.config),
 		};
 	}
 
@@ -153,8 +153,14 @@ export class PiScheduler {
 
 		const state = runStateFromAgentEnd(active.taskId, active.runId, active.startedAt, messages);
 		try {
-			await saveRunState(this.config, active.taskId, state);
-			await finalizeApproval(this.config, active.approvalRequestId, state.status);
+			const config = this.config;
+			await withScheduleLock(config, active.taskId, async () => {
+				const current = await loadRunState(config, active.taskId);
+				// A peer starting on the same home can mark this still-owned run interrupted.
+				if (current?.runId !== active.runId) return;
+				await saveRunState(config, active.taskId, state);
+				await finalizeApproval(config, active.approvalRequestId, state.status);
+			});
 		} catch (error) {
 			this.metrics.lastError = (error as Error).message;
 		}
@@ -180,11 +186,13 @@ export class PiScheduler {
 		if (interruptionError !== undefined) throw interruptionError;
 	}
 
+	private readonly onInvalid = (message: string) => { this.metrics.lastError = message; };
+
 	private async reconcileTracked(config: AutomationsConfig): Promise<void> {
 		try {
-			const schedules = await listSchedules(config);
-			await this.updateCounts(schedules, config);
 			this.metrics.lastError = undefined;
+			const schedules = await listSchedules(config, this.onInvalid);
+			await this.updateCounts(schedules, config);
 		} catch (error) {
 			this.resetCounts();
 			this.metrics.lastError = (error as Error).message;
@@ -211,7 +219,7 @@ export class PiScheduler {
 	private async loadEnabledSchedules(): Promise<ScheduleEntry[] | undefined> {
 		if (!this.config) return undefined;
 		try {
-			return (await listSchedules(this.config)).filter((schedule) => schedule.enabled);
+			return (await listSchedules(this.config, this.onInvalid)).filter((schedule) => schedule.enabled);
 		} catch (error) {
 			this.resetCounts();
 			this.metrics.lastError = (error as Error).message;
@@ -223,7 +231,7 @@ export class PiScheduler {
 		this.enabledCount = schedules.length;
 		this.continuationCount = countContinuationSchedules(schedules);
 		this.continuationReady = await countContinuationReady(config, schedules);
-		this.awaitingApprovalCount = await countAwaitingApprovals(config);
+		this.awaitingApprovalCount = await countAwaitingApprovals(config, this.onInvalid);
 	}
 
 	private resetCounts(): void {

@@ -43,26 +43,33 @@ export function ensurePiInbox(agentId: string): string {
 	}
 	return paths.base;
 }
+export function readPendingMessage(agentId: string, filename: string, mailboxPath?: string): InboundMessage | undefined {
+	if (!filename.endsWith(".json") || filename.includes("/") || filename.includes("\\")) return undefined;
+	try {
+		const path = join(inboxPaths(agentId, mailboxPath).new, filename);
+		ensurePrivateFileForRead(path);
+		return normalizeStoredMessage(JSON.parse(readFileSync(path, "utf-8")));
+	} catch {
+		return undefined;
+	}
+}
+
 export function inboxReadNew(
 	agentId: string,
 	mailboxPath?: string,
+	limit?: number,
 ): { filename: string; message: InboundMessage }[] {
 	try {
 		const { new: newDir } = inboxPaths(agentId, mailboxPath);
-		return readdirSync(newDir)
-			.filter((f) => f.endsWith(".json"))
-			.sort()
-			.flatMap((f) => {
-				try {
-					const path = join(newDir, f);
-					ensurePrivateFileForRead(path);
-					const message = normalizeStoredMessage(JSON.parse(readFileSync(path, "utf-8")));
-					return [{ filename: f, message }];
-				} catch {
-					/* skip unreadable/corrupt message */
-					return [];
-				}
-			});
+		const messages: { filename: string; message: InboundMessage }[] = [];
+		for (const f of readdirSync(newDir).filter((f) => f.endsWith(".json")).sort()) {
+			// Bounded page: stop once `limit` valid messages are collected; corrupt
+			// entries are skipped without counting toward the page.
+			if (limit !== undefined && messages.length >= limit) break;
+			const message = readPendingMessage(agentId, f, mailboxPath);
+			if (message) messages.push({ filename: f, message });
+		}
+		return messages;
 	} catch {
 		/* inbox dir may not exist */
 		return [];
@@ -215,8 +222,8 @@ class MaildirTransport implements MessageTransport {
 		const mailboxPath = peer.kind === "external" ? peer.mailboxPath : undefined;
 		return durableWrite(peer.id, from, message, { mailboxPath, senderId, ...meta, reference });
 	}
-	receive(agentId: string, mailboxPath?: string): InboundMessage[] {
-		return inboxReadNew(agentId, mailboxPath).map(({ filename, message }) => ({
+	receive(agentId: string, mailboxPath?: string, limit?: number): InboundMessage[] {
+		return inboxReadNew(agentId, mailboxPath, limit).map(({ filename, message }) => ({
 			...message,
 			id: filename,
 		}));

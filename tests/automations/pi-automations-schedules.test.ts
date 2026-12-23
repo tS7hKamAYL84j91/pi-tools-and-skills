@@ -19,6 +19,10 @@ import type { ScheduleEntry } from "../../extensions/pi-automations/types.js";
 
 describe("schedules", () => {
 	describe("validateCronExpr", () => {
+		it.each(["0junk", "*/", "1-", "*/2x", "1.1", "1-3x"])("rejects partial cron token %s", token => {
+			expect(() => validateCronExpr(`${token} 9 * * *`)).toThrow(/minute field is invalid/);
+		});
+
 		it("accepts valid five-field cron", () => {
 			expect(() => validateCronExpr("0 9 * * 1")).not.toThrow();
 		});

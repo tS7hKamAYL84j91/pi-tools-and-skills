@@ -33,9 +33,10 @@ export interface WatchedFileDescription {
 }
 
 export interface WatcherRuntimeState {
-	watchers: WatchHandle[];
+	/** Watcher handles grouped by configured path, for targeted symlink restarts. */
+	fileWatchers: Map<string, WatchHandle[]>;
 	watchFactory?: WatchFactory;
-	timers: Map<string, ReturnType<typeof setTimeout>>;
+	timers: Map<string, { handle: ReturnType<typeof setTimeout>; configuredPath: string }>;
 	batchTimer: ReturnType<typeof setTimeout> | undefined;
 	batchWindowStart: number | undefined;
 	batchChanges: Map<string, { file: WatchedFileDescription; eventType: string; changeCount: number }>;

@@ -1,6 +1,6 @@
 /** Quota-aware should-run gate for the pi-automations pi-scheduler. */
 
-import { listApprovalArtifacts } from "./approval-inbox.js";
+import { readApprovalArtifacts } from "../../lib/automations-approval-inbox.js";
 import { appendRunHistory, countRecentOutcomes, loadRunHistory, type ScheduleRunHistoryEntry, type ScheduleRunOutcome } from "./scheduler-run-state.js";
 import { isoUtc } from "./store-paths.js";
 import type { AutomationsConfig, ScheduleEntry } from "./types.js";
@@ -9,15 +9,11 @@ const DEFAULT_LOOKBACK = 3;
 const DIMINISHING_OUTCOMES: readonly ScheduleRunOutcome[] = [
 	"awaiting-approval",
 	"interrupted",
-	"skipped-diminishing",
-	"skipped-budget",
-	"skipped-pending-approval",
 ];
 
-interface ShouldRunResult {
-	readonly shouldRun: boolean;
-	readonly reason: string;
-}
+type ShouldRunResult =
+	| { shouldRun: true; reason: "ok" }
+	| { shouldRun: false; reason: string; outcome: ScheduleRunOutcome };
 
 interface ShouldRunContext {
 	readonly config: AutomationsConfig;
@@ -33,23 +29,23 @@ export async function shouldRunForSchedule(ctx: ShouldRunContext): Promise<Shoul
 	const history = await loadRunHistory(config, taskId);
 
 	if (schedule.runBudget !== undefined && schedule.runBudget > 0) {
-		const queued = (history?.entries ?? []).filter((entry) => entry.outcome === "queued").length;
+		const queued = history?.queuedCount ?? 0;
 		if (queued >= schedule.runBudget) {
-			return { shouldRun: false, reason: "budget_exhausted" };
+			return { shouldRun: false, reason: "budget_exhausted", outcome: "skipped-budget" };
 		}
 	}
 
-	const approvals = await listApprovalArtifacts(config);
+	const approvals = await readApprovalArtifacts(config);
 	const pending = approvals.find(
 		(artifact) => artifact.taskId === taskId && (artifact.status === "awaiting-approval" || artifact.status === "deferred"),
 	);
 	if (pending) {
-		return { shouldRun: false, reason: "pending_approval" };
+		return { shouldRun: false, reason: "pending_approval", outcome: "skipped-pending-approval" };
 	}
 
 	for (const outcome of DIMINISHING_OUTCOMES) {
-		if (countRecentOutcomes(history ?? { taskId, entries: [] }, outcome, lookback) >= lookback) {
-			return { shouldRun: false, reason: `diminishing_returns:${outcome}` };
+		if (history && countRecentOutcomes(history, outcome, lookback) >= lookback) {
+			return { shouldRun: false, reason: `diminishing_returns:${outcome}`, outcome: "skipped-diminishing" };
 		}
 	}
 
