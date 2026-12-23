@@ -9,7 +9,6 @@ Pi discovers these through the root package manifest (`"skills"` in
 | Skill | Purpose |
 | --- | --- |
 | `create-agent` | Add or remove independent standing Pi agents through the Agent Hub Zellij sidebar; not for temporary RPC workers |
-| `tui-design` | Terminal UI design |
 
 [Kanban](../extensions/pi-kanban/skills/pi-kanban/SKILL.md) bundles its own skill.
 The [Pi Fleet skill](../fleet-mcp/agy/skills/pi-fleet/SKILL.md) belongs to the
