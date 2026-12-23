@@ -123,7 +123,7 @@ A container with only external mailbox/workspace mounts is **not native-integrat
   scheduling, or workflow transitions. They are stored in the Maildir envelope and returned
   by `fleet_inbox` as `type` / `in_reply_to` / `correlation_id`.
 - `fleet_broadcast(workspace, text, idempotency_key, filter?)`
-- `fleet_inbox(workspace)`
+- `fleet_inbox(workspace)` — sorts pending filenames, then reads only enough valid messages to fill the page. Acknowledgements validate only the requested files.
 - `fleet_ack(workspace, message_ids)`
 - `fleet_status(workspace)`
 - `fleet_unregister_external(workspace, agent_id)`

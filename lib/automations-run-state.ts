@@ -70,3 +70,105 @@ export async function saveRunState(config: AutomationsConfig, taskId: string, st
 	const store = await ConfinedStore.createRoot(config.automationsHome);
 	await store.writePrivateFileAtomic(scheduleRunsPath(config, taskId), `${JSON.stringify(state, null, 2)}\n`);
 }
+
+export function runHistoryPath(config: AutomationsConfig, taskId: string): string {
+	return `${scheduleRunsPath(config, taskId)}.history.json`;
+}
+
+export async function withScheduleLock<T>(config: AutomationsConfig, taskId: string, operation: () => Promise<T>): Promise<T> {
+	assertSafeId("task id", taskId);
+	const store = await ConfinedStore.forRoot(config.automationsHome);
+	return store.withAdvisoryLock(join(config.automationsHome, "schedules", `${taskId}.env`), operation);
+}
+
+const MAX_HISTORY_ENTRIES = 100;
+
+/** Outcome recorded in the per-task decision history. */
+export type ScheduleRunOutcome =
+	| "queued"
+	| "dropped"
+	| "awaiting-approval"
+	| "interrupted"
+	| "skipped-diminishing"
+	| "skipped-budget"
+	| "skipped-pending-approval"
+	| "skipped-drift";
+
+export interface ScheduleRunHistoryEntry {
+	readonly runId: string;
+	readonly startedAt: string;
+	readonly outcome: ScheduleRunOutcome;
+	readonly summary?: string;
+}
+
+export interface ScheduleRunHistory {
+	readonly taskId: string;
+	readonly entries: ScheduleRunHistoryEntry[];
+	readonly queuedCount: number;
+}
+
+function isScheduleRunOutcome(value: unknown): value is ScheduleRunOutcome {
+	return (
+		value === "queued" ||
+		value === "dropped" ||
+		value === "awaiting-approval" ||
+		value === "interrupted" ||
+		value === "skipped-diminishing" ||
+		value === "skipped-budget" ||
+		value === "skipped-pending-approval" ||
+		value === "skipped-drift"
+	);
+}
+
+export async function loadRunHistory(config: AutomationsConfig, taskId: string): Promise<ScheduleRunHistory | undefined> {
+	const store = await ConfinedStore.openRoot(config.automationsHome);
+	if (!store) return undefined;
+	const raw = await store.readOptionalFile(runHistoryPath(config, taskId));
+	if (raw === undefined) return undefined;
+	try {
+		const parsed = JSON.parse(raw) as unknown;
+		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+		const record = parsed as Record<string, unknown>;
+		if (typeof record.taskId !== "string" || !Array.isArray(record.entries)) return undefined;
+		const entries: ScheduleRunHistoryEntry[] = [];
+		for (const item of record.entries) {
+			if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+			const entry = item as Record<string, unknown>;
+			if (
+				typeof entry.runId !== "string" ||
+				typeof entry.startedAt !== "string" ||
+				!isScheduleRunOutcome(entry.outcome)
+			) {
+				continue;
+			}
+			entries.push({
+				runId: entry.runId,
+				startedAt: entry.startedAt,
+				outcome: entry.outcome,
+				summary: typeof entry.summary === "string" ? entry.summary : undefined,
+			});
+		}
+		const retained = entries.filter(entry => entry.outcome === "queued").length;
+		const queuedCount = typeof record.queuedCount === "number" && Number.isSafeInteger(record.queuedCount)
+			? Math.max(retained, record.queuedCount) : retained;
+		return { taskId: record.taskId, entries, queuedCount };
+	} catch {
+		return undefined;
+	}
+}
+
+export async function appendRunHistory(
+	config: AutomationsConfig,
+	taskId: string,
+	entry: ScheduleRunHistoryEntry,
+): Promise<void> {
+	const store = await ConfinedStore.createRoot(config.automationsHome);
+	const path = runHistoryPath(config, taskId);
+	await store.withAdvisoryLock(path, async () => {
+		const existing = await loadRunHistory(config, taskId);
+		const entries = existing?.entries.slice(-MAX_HISTORY_ENTRIES + 1) ?? [];
+		const queuedCount = (existing?.queuedCount ?? 0) + (entry.outcome === "queued" ? 1 : 0);
+		const next: ScheduleRunHistory = { taskId, entries: [...entries, entry], queuedCount };
+		await store.writePrivateFileAtomic(path, `${JSON.stringify(next, null, 2)}\n`);
+	});
+}

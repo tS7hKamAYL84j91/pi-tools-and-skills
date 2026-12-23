@@ -7,7 +7,6 @@ import { appendScheduleLog } from "./scheduler-log.js";
 import { renderPromptWithMarker } from "./scheduler-prompt.js";
 import { saveRunState } from "./scheduler-run-state.js";
 import { recordRunOutcome, shouldRunForSchedule } from "./scheduler-quota.js";
-import type { ScheduleRunOutcome } from "./scheduler-run-state.js";
 import { isoUtc } from "./store-paths.js";
 import { openApprovalGate, requiresPrincipalApproval } from "./scheduler-approval.js";
 import { newRunId } from "./scheduler-util.js";
@@ -46,8 +45,7 @@ interface RunOnceResult {
 	reason?: string;
 }
 
-export async function runOncePerMinute(ctx: RunOnceContext, metrics: RunOnceMetrics): Promise<RunOnceResult> {
-	const { pi, config, schedule, now, registerActiveRun } = ctx;
+export async function eligibleSession(pi: ExtensionAPI, config: AutomationsConfig, schedule: ScheduleEntry, metrics: RunOnceMetrics): Promise<string | undefined> {
 	const identity = await activeIdentity(pi, config);
 	const { deliver, reason } = shouldDeliver(schedule, identity);
 	const identityLog = `session=${identity.agentName || "unknown"} workspace=${identity.workspaceId || "unknown"} scope=${identity.scope}`;
@@ -55,16 +53,22 @@ export async function runOncePerMinute(ctx: RunOnceContext, metrics: RunOnceMetr
 		metrics.droppedScheduleRuns++;
 		metrics.lastTaskId = schedule.taskId;
 		metrics.lastFailedAt = isoUtc();
-		await recordRunOutcome({ config, taskId: schedule.taskId, runId: "none", outcome: "dropped" });
 		await appendScheduleLogBestEffort(config, schedule.taskId, `DROPPED ${identityLog} reason=${reason}`, metrics);
-		return { queued: false, outcome: "no-send", handoff: "not-started", reason };
+		return undefined;
 	}
+	return identityLog;
+}
+
+export async function runOncePerMinute(ctx: RunOnceContext, metrics: RunOnceMetrics): Promise<RunOnceResult> {
+	const { pi, config, schedule, now, registerActiveRun } = ctx;
+	const identityLog = await eligibleSession(pi, config, schedule, metrics);
+	if (!identityLog) return { queued: false, outcome: "no-send", handoff: "not-started" };
 
 	const quota = await shouldRunForSchedule({ config, schedule, now });
 	if (!quota.shouldRun) {
 		metrics.skippedRuns++;
 		metrics.lastTaskId = schedule.taskId;
-		await recordRunOutcome({ config, taskId: schedule.taskId, runId: "none", outcome: quota.reason as ScheduleRunOutcome });
+		await recordRunOutcome({ config, taskId: schedule.taskId, runId: "none", outcome: quota.outcome });
 		await appendScheduleLogBestEffort(config, schedule.taskId, `SKIPPED ${identityLog} reason=${quota.reason}`, metrics);
 		return { queued: false, outcome: "no-send", handoff: "not-started", reason: quota.reason };
 	}
@@ -74,10 +78,11 @@ export async function runOncePerMinute(ctx: RunOnceContext, metrics: RunOnceMetr
 	const prompt = renderPromptWithMarker(schedule, runId, priorSummary);
 	let approvalRequestId: string | undefined;
 	if (requiresPrincipalApproval(schedule, prompt)) {
+		// A principal may decide as soon as the artifact becomes visible.
+		if (!await ctx.markApprovalPending()) throw new Error("Could not persist approval slot");
 		const gate = await openApprovalGate({ pi, config, schedule, runId, prompt, now, claimToken: ctx.claimToken, slotKey: ctx.slotKey });
 		if (gate.parked) {
 			await recordRunOutcome({ config, taskId: schedule.taskId, runId, outcome: "awaiting-approval" });
-			await ctx.markApprovalPending();
 			return { queued: false, outcome: "no-send", handoff: "not-started", runId, approvalRequestId: gate.approvalRequestId, reason: "awaiting_approval" };
 		}
 		if (!gate.approved) return { queued: false, outcome: "no-send", handoff: "not-started", reason: "approval_denied" };

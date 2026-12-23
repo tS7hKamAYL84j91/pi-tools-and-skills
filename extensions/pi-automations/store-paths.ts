@@ -44,25 +44,7 @@ function shellQuote(value: string): string {
 	return `'${value.replace(/'/g, `'"'"'`)}'`;
 }
 
-function unquoteShellValue(value: string): string {
-	const trimmed = value.trim();
-	if (trimmed.startsWith("'") && trimmed.endsWith("'")) return trimmed.slice(1, -1).replace(/'"'"'/g, "'");
-	if (trimmed.startsWith('"') && trimmed.endsWith('"')) return trimmed.slice(1, -1).replace(/\\"/g, '"');
-	return trimmed;
-}
-
-export function parseEnv(content: string): Record<string, string> {
-	const values: Record<string, string> = {};
-	for (const line of content.split("\n")) {
-		const trimmed = line.trim();
-		if (!trimmed || trimmed.startsWith("#")) continue;
-		const index = trimmed.indexOf("=");
-		if (index <= 0) continue;
-		const key = trimmed.slice(0, index);
-		if (/^[A-Z0-9_]+$/.test(key)) values[key] = unquoteShellValue(trimmed.slice(index + 1));
-	}
-	return values;
-}
+export { parseEnv } from "../../lib/automations-schedule-target.js";
 
 export function formatEnv(values: Record<string, string>): string {
 	return `${Object.entries(values).map(([key, value]) => `${key}=${shellQuote(value)}`).join("\n")}\n`;

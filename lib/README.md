@@ -23,7 +23,9 @@ module has multiple independent owners.
 | `secret-redaction.ts` | Goal diagnostics and trusted-gate output |
 | `tool-result.ts`, `tui-confirmation.ts`, `toggle-command.ts` | Multiple extension tool/UI surfaces |
 | `automations-config.ts`, `automations-types.ts` | Automations and Agent Hub public configuration boundary |
-| `automations-run-state.ts`, `automations-paths.ts` | Automations scheduler run-state persistence plus the shared identifier/timestamp helpers it and the approval-inbox reader both use |
+| `automations-slot-state.ts` | Per-task delivery receipts, replay protection and retention shared by Automations and Agent Hub approval decisions |
+| `automations-run-state.ts`, `automations-paths.ts` | Run state, decision history, budget counter and task lock shared by the scheduler and approval inbox |
+| `automations-schedule-target.ts` | Schedule field parsing for the scheduler and Agent Hub target and budget checks |
 | `automations-approval-inbox.ts` | The approval-inbox on-disk contract (path, v1 schema, parsing, read/write, principal rule) shared by the Automations scheduler that parks/decides/prunes artifacts and the Agent Hub view that lists and decides them for one agent |
 | `automations-governance.ts` | Automations governance and its public type facade; policy/config primitive, not scheduler orchestration |
 | `session-log.ts` | Agent Hub registry and UI consumers; generic Pi-session reader/redactor |
@@ -43,9 +45,6 @@ their tests create a second caller:
 - `voice.ts` — one turn manager for admitted bearers: lease, ordering, interruption,
   delivery and speech/reasoning ports. `pi-voice` binds Pi lifecycle and reasoning;
   Matrix retains device proof and credentials.
-- `automations-schedule-target.ts` — one production consumer (the shared approval-inbox
-  reader) needs the schedule `TARGET_AGENT` lookup; it stays beside the approval-inbox
-  contract rather than being copied into Agent Hub.
 
 ## Checks
 

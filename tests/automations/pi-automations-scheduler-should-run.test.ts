@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PiScheduler } from "../../extensions/pi-automations/pi-scheduler.js";
 import { parkApproval } from "../../extensions/pi-automations/approval-inbox.js";
-import { appendRunHistory, type ScheduleRunHistoryEntry } from "../../extensions/pi-automations/scheduler-run-state.js";
+import { appendRunHistory, loadRunHistory, type ScheduleRunHistoryEntry } from "../../extensions/pi-automations/scheduler-run-state.js";
 import { isoUtc } from "../../extensions/pi-automations/store-paths.js";
 import { PANOPTICON_SPAWN_NAME_ENV } from "../../lib/agent-registry.js";
 
@@ -136,19 +136,23 @@ describe("PiScheduler should-run quota gate", () => {
 		}
 	});
 
-	it("skips when the last N runs produced the same skipped outcome", async () => {
+	it("skips once after N interruptions and then recovers", async () => {
 		process.env[AUTOMATIONS_WORKSPACE_ID_ENV] = "admin-assistant";
 		const automationsHome = join(tmpdir(), `pi-automations-sr-dim-${process.pid}-${Date.now()}`);
 		const pi = makePi();
 		const scheduler = new PiScheduler(pi as never);
 		try {
 			await writeSchedule(automationsHome, "daily", "admin-assistant", { lookback: 3 });
-			await seedHistory(automationsHome, "daily", "skipped-diminishing", 3);
+			await seedHistory(automationsHome, "daily", "interrupted", 3);
 			await scheduler.reconcile({ automationsHome });
 			await scheduler.tick(new Date("2026-01-05T09:00:00"));
 			await scheduler.flush();
+			expect((await loadRunHistory({ automationsHome }, "daily"))?.entries.at(-1)?.outcome).toBe("skipped-diminishing");
 			expect(pi.sent.length).toBe(0);
 			expect(scheduler.snapshot().skippedRuns).toBe(1);
+			await scheduler.tick(new Date("2026-01-12T09:00:00"));
+			await scheduler.flush();
+			expect(pi.sent).toHaveLength(1);
 		} finally {
 			await scheduler.stop();
 			await rm(automationsHome, { recursive: true, force: true });
@@ -173,6 +177,7 @@ describe("PiScheduler should-run quota gate", () => {
 			await scheduler.reconcile({ automationsHome });
 			await scheduler.tick(new Date("2026-01-05T09:00:00"));
 			await scheduler.flush();
+			expect((await loadRunHistory({ automationsHome }, "daily"))?.entries.at(-1)?.outcome).toBe("skipped-pending-approval");
 			expect(pi.sent.length).toBe(0);
 			expect(scheduler.snapshot().skippedRuns).toBe(1);
 		} finally {
@@ -192,6 +197,7 @@ describe("PiScheduler should-run quota gate", () => {
 			await scheduler.reconcile({ automationsHome });
 			await scheduler.tick(new Date("2026-01-05T09:00:00"));
 			await scheduler.flush();
+			expect((await loadRunHistory({ automationsHome }, "daily"))?.entries.at(-1)?.outcome).toBe("skipped-budget");
 			expect(pi.sent.length).toBe(0);
 			expect(scheduler.snapshot().skippedRuns).toBe(1);
 		} finally {
@@ -207,7 +213,7 @@ describe("PiScheduler should-run quota gate", () => {
 		const scheduler = new PiScheduler(pi as never);
 		try {
 			await writeSchedule(automationsHome, "daily", "admin-assistant", { lookback: 3 });
-			await seedHistory(automationsHome, "daily", "skipped-diminishing", 2);
+			await seedHistory(automationsHome, "daily", "interrupted", 2);
 			await scheduler.reconcile({ automationsHome });
 			await scheduler.tick(new Date("2026-01-05T09:00:00"));
 			await scheduler.flush();

@@ -22,7 +22,8 @@ import {
 	type ApprovalArtifact,
 	type ApprovalStatus,
 } from "../../lib/automations-approval-inbox.js";
-import { withAdvisoryLock } from "../../lib/file-lock.js";
+import { AdvisoryLockBusyError, withAdvisoryLock } from "../../lib/file-lock.js";
+import { rejectSlot } from "../../lib/automations-slot-state.js";
 import { assertSafeId, isoUtc } from "./store-paths.js";
 import type { AutomationsConfig } from "./types.js";
 
@@ -167,9 +168,20 @@ export async function listApprovalArtifacts(config: AutomationsConfig): Promise<
 	const terminal = sorted.filter((item) => item.status === "completed" || item.status === "rejected");
 	const retainedTerminal = terminal.slice(-MAX_TERMINAL_ARTIFACTS);
 	const retained = new Set(retainedTerminal.map((item) => item.requestId));
-	const expired = terminal
-		.filter((item) => !retained.has(item.requestId) || Date.parse(item.updatedAt) < cutoff)
-		.map((item) => item.requestId);
+	const expired: string[] = [];
+	for (const item of terminal) {
+		if (retained.has(item.requestId) && Date.parse(item.updatedAt) >= cutoff) continue;
+		if (item.status === "rejected" && item.slotKey) {
+			// Preserve evidence for another sweep if this task is busy; never stall other tasks.
+			try {
+				await rejectSlot(config, { taskId: item.taskId, slotKey: item.slotKey, token: item.claimToken }, 0);
+			} catch (error) {
+				if (error instanceof AdvisoryLockBusyError) continue;
+				throw error;
+			}
+		}
+		expired.push(item.requestId);
+	}
 	await removeApprovalArtifacts(config, expired);
 	// Never return a row this call just deleted: a viewer would offer a decision
 	// on an artifact that no longer exists.

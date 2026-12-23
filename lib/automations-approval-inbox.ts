@@ -13,11 +13,12 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { join } from "node:path";
 import { ConfinedStore } from "./confined-store.js";
 import { assertRootNotSymlink } from "./confined-store-security.js";
+import { createScheduleSlotState, rejectSlot } from "./automations-slot-state.js";
 import { withAdvisoryLock } from "./file-lock.js";
 import { assertSafeId, isoUtc } from "./automations-paths.js";
-import { loadRunState, saveRunState, type ScheduleRunState } from "./automations-run-state.js";
+import { appendRunHistory, loadRunHistory, loadRunState, saveRunState, withScheduleLock, type ScheduleRunState } from "./automations-run-state.js";
 import type { AutomationsConfig } from "./automations-types.js";
-import { readScheduleTargetAgent } from "./automations-schedule-target.js";
+import { readScheduleFields } from "./automations-schedule-target.js";
 
 const INBOX_DIR = "schedule-runs/awaiting-approval";
 export const APPROVAL_ARTIFACT_VERSION = 1;
@@ -196,6 +197,9 @@ export async function writeApprovalArtifact(config: AutomationsConfig, artifact:
 		approvalArtifactPath(config, artifact.requestId),
 		`${JSON.stringify(artifact, null, 2)}\n`,
 	);
+	if (artifact.status === "rejected" && artifact.slotKey) {
+		await rejectSlot(config, { taskId: artifact.taskId, slotKey: artifact.slotKey, token: artifact.claimToken });
+	}
 }
 
 /** Remove the given artifacts; missing files are ignored. */
@@ -240,7 +244,7 @@ export async function listAgentApprovals(
 	const pending: PendingApproval[] = [];
 	for (const artifact of await readApprovalArtifacts(config)) {
 		if (!isPendingApproval(artifact.status)) continue;
-		const targetAgent = await readScheduleTargetAgent(config, artifact.taskId);
+		const targetAgent = (await readScheduleFields(config, artifact.taskId))?.TARGET_AGENT;
 		const matches = targetAgent
 			? record.name === targetAgent || record.spawn_name === targetAgent
 			: record.id === selfId;
@@ -317,34 +321,63 @@ export async function deferAgentApproval(
 	return decideAgentApproval(config, requestId, "deferred");
 }
 
+interface ResumeHooks {
+	canDispatch(): boolean;
+	readSchedule(taskId: string): Promise<{ taskId: string; enabled: boolean; runBudget?: number }>;
+	started(state: ScheduleRunState): void;
+	failed(state: ScheduleRunState, error: unknown): void;
+}
+
 export async function resumeAgentApproval(
 	pi: ExtensionAPI,
 	config: AutomationsConfig,
 	requestId: string,
+	hooks?: ResumeHooks,
 ): Promise<boolean> {
 	const approval = await readApprovalArtifact(config, requestId);
 	if (!approval || approval.status !== "approved") return false;
-	const state = await loadRunState(config, approval.taskId);
-	if (
-		!state ||
-		state.status !== "awaiting-approval" ||
-		state.runId !== approval.runId ||
-		(state.requestId ?? requestId) !== requestId
-	) {
+	return withScheduleLock(config, approval.taskId, async () => {
+		const current = await readApprovalArtifact(config, requestId);
+		if (!current || current.status !== "approved" || current.taskId !== approval.taskId || current.runId !== approval.runId) return false;
+		return resumeLocked(pi, config, current, hooks);
+	});
+}
+
+async function resumeLocked(pi: ExtensionAPI, config: AutomationsConfig, approval: ApprovalArtifact, hooks?: ResumeHooks): Promise<boolean> {
+	const { taskId, requestId, runId } = approval;
+	const state = await loadRunState(config, taskId);
+	if (!state || state.status !== "awaiting-approval" || state.runId !== runId || (state.requestId ?? requestId) !== requestId) return false;
+	let budget: number | undefined;
+	if (hooks) {
+		const schedule = await hooks.readSchedule(taskId);
+		if (!schedule.enabled || schedule.taskId !== taskId || !hooks.canDispatch()) return false;
+		budget = schedule.runBudget;
+	} else {
+		const fields = await readScheduleFields(config, taskId);
+		if (!fields && approval.slotKey) return false;
+		if ((fields?.ENABLED ?? "1") !== "1" || (fields?.TASK_ID ?? taskId) !== taskId) return false;
+		budget = Number.parseInt(fields?.RUN_BUDGET ?? "", 10);
+	}
+	if (budget && budget > 0 && ((await loadRunHistory(config, taskId))?.queuedCount ?? 0) >= budget) {
+		await appendRunHistory(config, taskId, { runId, startedAt: isoUtc(), outcome: "skipped-budget" });
 		return false;
 	}
-	const runningState: ScheduleRunState = { ...state, status: "running", lastUpdatedAt: isoUtc() };
-	await saveRunState(config, approval.taskId, runningState);
+	const slots = createScheduleSlotState(() => config);
+	const claim = approval.slotKey ? { taskId, slotKey: approval.slotKey, token: approval.claimToken } : undefined;
+	if (claim && (!await slots.approve(claim, new Date()) || !await slots.markHostCalled(claim, new Date()))) return false;
+	const running: ScheduleRunState = { ...state, requestId, status: "running", lastUpdatedAt: isoUtc() };
+	await saveRunState(config, taskId, running);
+	hooks?.started(running);
 	try {
+		if (hooks && !hooks.canDispatch()) return false;
 		pi.sendUserMessage(approval.prompt, { deliverAs: "followUp" });
+		if (claim && !await slots.markHostCallReturned(claim, new Date())) throw new Error("host-call return transition failed");
+		await appendRunHistory(config, taskId, { runId, startedAt: isoUtc(), outcome: "queued" });
 		return true;
 	} catch (error) {
-		await saveRunState(config, approval.taskId, {
-			...state,
-			status: "interrupted",
-			reason: `resume_failed: ${(error as Error).message}`,
-			lastUpdatedAt: isoUtc(),
-		});
+		if (claim) await slots.markUncertain(claim, new Date());
+		await saveRunState(config, taskId, { ...running, status: "interrupted", reason: `resume_failed: ${(error as Error).message}`, lastUpdatedAt: isoUtc() });
+		hooks?.failed(running, error);
 		return false;
 	}
 }

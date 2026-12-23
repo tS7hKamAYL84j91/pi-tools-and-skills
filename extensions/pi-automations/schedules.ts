@@ -1,7 +1,8 @@
 /** Automations schedule registry; runtime execution is owned by the pi-hosted scheduler. */
 
-import { withFileMutationQueue } from "@earendil-works/pi-coding-agent";
 import { hostname } from "node:os";
+import { runHistoryPath, withScheduleLock } from "../../lib/automations-run-state.js";
+export { withScheduleLock };
 import { basename, join } from "node:path";
 import { removeApprovalArtifactsForTask } from "./approval-inbox.js";
 import { ConfinedStore, ensureRuntimeDirs } from "./store.js";
@@ -58,10 +59,12 @@ function scheduleRunsRoot(config: AutomationsConfig): string {
 	return join(config.automationsHome, "schedule-runs");
 }
 
-export function scheduleRunsPath(config: AutomationsConfig, taskId: string): string {
+function scheduleRunsPath(config: AutomationsConfig, taskId: string): string {
 	assertSafeId("task id", taskId);
 	return join(scheduleRunsRoot(config), `${taskId}.json`);
 }
+
+class InvalidSchedule extends Error {}
 
 async function parseSchedule(config: AutomationsConfig, store: ConfinedStore, envPath: string): Promise<ScheduleEntry> {
 	const values = parseEnv(await store.readRequiredFile(envPath));
@@ -71,7 +74,7 @@ async function parseSchedule(config: AutomationsConfig, store: ConfinedStore, en
 	try {
 		validateCronExpr(cronExpr);
 	} catch (error) {
-		throw new Error(`schedule ${taskId} (${basename(envPath)}): ${(error as Error).message}`);
+		throw new InvalidSchedule(`schedule ${taskId} (${basename(envPath)}): ${(error as Error).message}`);
 	}
 	const promptFile = values.PROMPT_FILE ?? schedulePromptPath(config, taskId);
 	assertInside(scheduleRoot(config), promptFile);
@@ -103,7 +106,7 @@ function parseOptionalPositiveInt(value: string | undefined): number | undefined
 	return parsed;
 }
 
-export async function listSchedules(config: AutomationsConfig): Promise<ScheduleEntry[]> {
+export async function listSchedules(config: AutomationsConfig, onInvalid?: (message: string) => void): Promise<ScheduleEntry[]> {
 	const homeStore = await ConfinedStore.openAutomationsHome(config);
 	const root = scheduleRoot(config);
 	if (!homeStore || !await homeStore.fileExists(root)) return [];
@@ -111,7 +114,12 @@ export async function listSchedules(config: AutomationsConfig): Promise<Schedule
 	const schedules: ScheduleEntry[] = [];
 	for (const entry of await store.readDirectory(root)) {
 		if (!entry.isFile() || !entry.name.endsWith(".env")) continue;
-		schedules.push(await parseSchedule(config, store, join(root, entry.name)));
+		try {
+			schedules.push(await parseSchedule(config, store, join(root, entry.name)));
+		} catch (error) {
+			if (!(error instanceof InvalidSchedule) || !onInvalid) throw error;
+			onInvalid(error.message);
+		}
 	}
 	return schedules.sort((first, second) => first.taskId.localeCompare(second.taskId));
 }
@@ -140,11 +148,13 @@ export async function addSchedule(config: AutomationsConfig, input: ScheduleAddI
 	const store = await ConfinedStore.forScheduleRoot(config);
 	const envPath = scheduleEnvPath(config, taskId);
 	const promptPath = schedulePromptPath(config, taskId);
-	if (await store.fileExists(envPath) || await store.fileExists(promptPath)) throw new Error(`Schedule already exists: ${taskId}`);
-	const now = isoUtc();
-	await withFileMutationQueue(envPath, async () => {
+	return withScheduleLock(config, taskId, async () => {
+		if (await store.fileExists(envPath) || await store.fileExists(promptPath)) {
+			throw new Error(`Schedule already exists: ${taskId}`);
+		}
+		const now = isoUtc();
+		await store.writePrivateFileAtomic(promptPath, `${input.prompt}\n`);
 		try {
-			await store.writePrivateFileAtomic(promptPath, `${input.prompt}\n`);
 			await store.writePrivateFileAtomic(envPath, formatEnv({
 				TASK_ID: taskId,
 				TASK_NAME: input.name,
@@ -165,23 +175,26 @@ export async function addSchedule(config: AutomationsConfig, input: ScheduleAddI
 			await store.removePrivateFiles([promptPath]);
 			throw error;
 		}
+		return parseSchedule(config, store, envPath);
 	});
-	return parseSchedule(config, store, envPath);
 }
 
 export async function removeSchedule(config: AutomationsConfig, taskId: string): Promise<string> {
 	assertSafeId("task id", taskId);
 	const store = await ConfinedStore.createAutomationsHome(config);
-	await store.removePrivateFiles([
-		scheduleEnvPath(config, taskId),
-		schedulePromptPath(config, taskId),
-		scheduleRunsPath(config, taskId),
-	]);
-	await removeApprovalArtifactsForTask(config, taskId);
+	await withScheduleLock(config, taskId, async () => {
+		await store.removePrivateFiles([
+			scheduleEnvPath(config, taskId),
+			schedulePromptPath(config, taskId),
+			scheduleRunsPath(config, taskId),
+			runHistoryPath(config, taskId),
+		]);
+		await removeApprovalArtifactsForTask(config, taskId);
+	});
 	return `automations-schedule: removed ${taskId}`;
 }
 
-async function readSchedule(config: AutomationsConfig, taskId: string): Promise<ScheduleEntry> {
+export async function readSchedule(config: AutomationsConfig, taskId: string): Promise<ScheduleEntry> {
 	const store = await ConfinedStore.forScheduleRoot(config);
 	const envPath = scheduleEnvPath(config, taskId);
 	if (!await store.fileExists(envPath)) throw new Error(`Unknown schedule task: ${taskId}`);

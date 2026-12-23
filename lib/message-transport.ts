@@ -132,8 +132,11 @@ export interface MessageTransport {
 	/** Optional: send one file from the private outbox to the channel's fixed route. */
 	sendAttachment?(message: string, name: string, signal?: AbortSignal): Promise<DeliveryResult>;
 
-	/** Return all pending inbound messages for `agentId`, oldest first. */
-	receive(agentId: string, mailboxPath?: string): InboundMessage[];
+	/**
+	 * Return pending inbound messages for `agentId`, oldest first, up to an
+	 * optional `limit` of valid messages (default: unbounded).
+	 */
+	receive(agentId: string, mailboxPath?: string, limit?: number): InboundMessage[];
 
 	/** Mark a received message as processed. Remote transports may await a receipt. */
 	ack(agentId: string, messageId: string, mailboxPath?: string): void | Promise<void>;

@@ -168,6 +168,74 @@ describe("hash bounds and changing targets", () => {
 		expect(vi.getTimerCount()).toBe(0);
 	});
 
+	it.each([0, 50])("preserves unrelated queued events when a sibling symlink retargets after %i ms", (delay) => {
+		vi.useFakeTimers();
+		mkdirSync(join(cwd, "inn"));
+		writeFileSync(join(cwd, "inn", "file.txt"), "one");
+		mkdirSync(join(cwd, "target"));
+		writeFileSync(join(cwd, "target", "t.txt"), "target-one");
+		mkdirSync(join(cwd, "target2"));
+		writeFileSync(join(cwd, "target2", "t.txt"), "target-two");
+		symlinkSync(join(cwd, "target", "t.txt"), join(cwd, "link"));
+
+		const state = createRuntimeState();
+		const listeners = new Map<string, Array<(event: string, filename: string | Buffer | null) => void>>();
+		state.watchFactory = (dir, callback) => {
+			const list = listeners.get(dir) ?? [];
+			list.push(callback);
+			listeners.set(dir, list);
+			return { close() {} };
+		};
+		const sendMessage = vi.fn();
+		const pi = { sendMessage } as unknown as ExtensionAPI;
+		const ctx = { cwd } as ExtensionContext;
+		const config = parseFileWatchConfig({
+			watch: ["inn/file.txt", "link"],
+			debounceMs: 50,
+			batchWindowMs: 100,
+		});
+		const fileRealPath = join(cwd, "inn", "file.txt");
+		const fire = (dir: string, event: string, filename: string) => {
+			for (const cb of listeners.get(dir)?.slice() ?? []) cb(event, filename);
+		};
+		try {
+			startFileWatch(pi, ctx, config, state);
+			fire(join(cwd, "inn"), "change", "file.txt");
+			fire(join(cwd, "target"), "change", "t.txt");
+			vi.advanceTimersByTime(delay);
+			unlinkSync(join(cwd, "link"));
+			symlinkSync(join(cwd, "target2", "t.txt"), join(cwd, "link"));
+			fire(cwd, "rename", "link");
+
+			// The unrelated queued timer survives the retarget; nothing flushed early.
+			expect(state.timers.has(fileRealPath) || state.batchChanges.has(fileRealPath)).toBe(true);
+			expect(sendMessage).not.toHaveBeenCalled();
+			vi.advanceTimersByTime(50);
+			vi.advanceTimersByTime(100);
+			expect(sendMessage).toHaveBeenCalledTimes(1);
+			const first = sendMessage.mock.calls[0]?.[0]?.details.changes.map(
+				(change: { path: string }) => change.path,
+			);
+			expect(first).toContain("inn/file.txt");
+			expect(first.filter((path: string) => path === "link")).toHaveLength(1);
+
+			// Retargeted symlink now watches its new target and reports under the link path.
+			expect(state.files[1]?.realPath).toBe(join(cwd, "target2", "t.txt"));
+			fire(join(cwd, "target2"), "change", "t.txt");
+			vi.advanceTimersByTime(50);
+			vi.advanceTimersByTime(100);
+			expect(sendMessage).toHaveBeenCalledTimes(2);
+			const second = sendMessage.mock.calls[1]?.[0]?.details.changes.map(
+				(change: { path: string }) => change.path,
+			);
+			expect(second).toContain("link");
+		} finally {
+			stopFileWatch(state);
+			expect(vi.getTimerCount()).toBe(0);
+			vi.useRealTimers();
+		}
+	});
+
 	it("uses configured hash bounds in batches and cancels queued work on reload", () => {
 		vi.useFakeTimers();
 		writeFileSync(join(cwd, "file"), "x".repeat(2048));

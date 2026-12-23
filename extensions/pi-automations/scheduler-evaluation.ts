@@ -12,10 +12,11 @@ function parseCronField(field: string, min: number, max: number): CronFieldSpec 
 	const values = new Set<number>();
 	for (const part of field.split(",")) {
 		const [range, stepText, extraStep] = part.split("/");
-		const step = stepText ? Number.parseInt(stepText, 10) : 1;
+		if (stepText !== undefined && !/^\d+$/.test(stepText)) return { any: false };
+		const step = stepText === undefined ? 1 : Number(stepText);
 		if (!range || extraStep != null || !Number.isInteger(step) || step < 1) return { any: false };
 		const rangeParts = range === "*" ? [String(min), String(max)] : range.split("-");
-		if (rangeParts.length > 2) return { any: false };
+		if (rangeParts.length > 2 || !rangeParts.every(part => /^\d+$/.test(part))) return { any: false };
 		const [startText, endText] = rangeParts;
 		const start = Number.parseInt(startText ?? "", 10);
 		const end = Number.parseInt(endText ?? startText ?? "", 10);

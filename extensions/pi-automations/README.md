@@ -203,13 +203,30 @@ The tool returns purely advisory metadata; it never alters the active session mo
 - Workspace context updates use pi's file mutation queue, reject symlinked `CONTEXT.md` files, and archive before compacting oversized active context.
 - Schedule files preserve the existing `.env` + `.prompt` storage format but are written from TypeScript with private permissions.
 - Tool output is truncated before entering model context.
-- The [ADR-0008 delivery guard](scheduler-delivery.ts) drops and logs a workspace
-  schedule in a task-scoped session or when the known workspace differs. With
+- Startup selects the most recent matching minute in the past 24 hours, including
+  the current minute, but never before a recorded creation time. Invalid cron
+  expressions are reported without blocking valid tasks. Storage errors still stop the scan.
+- Creation, removal and dispatch share a per-task lock. Direct and approved sends
+  count toward the same run budget, including approvals from Agent Hub. The last 100 decisions are retained separately
+  from the cumulative count. Older histories initialize that count from retained
+  queued entries; already discarded entries cannot be reconstructed. Removal clears both.
+- A crash can leave a task lock behind. As with Fleet, locks are never stolen
+  based on age or PID. Check the scheduler error for the exact lock path. Only
+  after an operator has verified all writers are stopped may they clear that
+  abandoned lock. Preserve the index, receipts and approval records; do not
+  replay a possibly delivered prompt. Other tasks use independent locks.
+- The first claim imports existing delivery receipts. At most once per UTC day
+  per active task, delivered, rejected and failed-before-send slots older than
+  24 hours are retired after saving the latest delivered minute. Pending approvals
+  and uncertain sends are retained. Stop older schedulers before upgrading shared storage.
+- The [ADR-0008 delivery guard](scheduler-delivery.ts) checks eligibility before
+  reserving a minute and again at dispatch. It skips a workspace schedule in
+  a task-scoped session or when the known workspace differs. With
   `TARGET_AGENT`, delivery instead requires an exact active agent-name match.
 
 ## Developer entry points
 
-- [Delivery](scheduler-delivery.ts) and [slot admission](scheduler-slot-state.ts):
+- [Delivery](scheduler-delivery.ts) and [slot admission](../../lib/automations-slot-state.ts):
   see the [scope tests](../../tests/automations/pi-automations-scheduler-delivery-guard.test.ts)
   and [slot admission tests](../../tests/automations/pi-automations-scheduler-slot-admission.test.ts).
 - [Approval gate](scheduler-approval.ts) and [resume](scheduler-resume.ts):

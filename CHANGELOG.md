@@ -18,6 +18,8 @@ structure and [Semantic Versioning](https://semver.org/spec/v2.0.0.html) apply.
 
 ### Fixed
 
+- Automations checks delivery scope before reserving a minute, includes the startup minute, ignores pre-creation matches and isolates invalid cron expressions. Schedule writes are serialized. Approved sends count toward the cumulative budget; removing a task clears its decision history. Old terminal receipts are compacted behind a per-task delivery marker.
+- Fleet reads only enough valid envelopes for a page and validates acknowledgements by message ID. File-watch preserves unrelated pending events when a symlink changes target.
 - Project Web now passes the search query to Foam before CLI flags, so results match note titles or aliases instead of listing unrelated notes.
 
 ### Changed
