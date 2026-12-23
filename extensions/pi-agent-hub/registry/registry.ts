@@ -10,6 +10,8 @@
 
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { rmSync, unlinkSync } from "node:fs";
+import { agentBaseName } from "../../../lib/agent-names.js";
+import { setLockAgent } from "../../../lib/file-lock.js";
 import { join } from "node:path";
 import type {
 	AgentNameSource,
@@ -56,6 +58,7 @@ const OWNERSHIP_REFRESH_MS = 60_000;
 export default class Registry implements RegistryInterface {
 	readonly selfId: string;
 	private record: AgentRecord | undefined;
+	private readonly lockAgent = Symbol();
 	private sessionManager: ExtensionContext["sessionManager"] | undefined;
 	private externalPeers: AgentRecord[] = [];
 	private externalRoutes = new Map<string, string>();
@@ -172,6 +175,7 @@ export default class Registry implements RegistryInterface {
 	}
 
 	unregister(): void {
+		setLockAgent(this.lockAgent);
 		this.sessionManager = undefined;
 		// Stop timers
 		if (this.heartbeatTimer) {
@@ -299,6 +303,7 @@ export default class Registry implements RegistryInterface {
 			else delete this.record.zellij;
 		}
 		flushRecord(this.record);
+		if (this.record) setLockAgent(this.lockAgent, agentBaseName(this.record));
 	}
 
 	/**

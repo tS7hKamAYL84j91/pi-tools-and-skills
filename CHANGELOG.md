@@ -10,6 +10,7 @@ structure and [Semantic Versioning](https://semver.org/spec/v2.0.0.html) apply.
 
 ### Added
 
+- Advisory lock errors now show the acquiring Agent Hub name when available, time held and local PID visibility. Lock release and manual recovery rules are unchanged.
 - Opt-in `pi-voice` desktop speech, reviewed `/voice thread` input to the current Pi conversation, and an optional isolated Matrix audio bearer. Trusted launchers can select STT and TTS independently, defaulting to local engines. Matrix text and attachments remain independent.
 - Optional owner-installed `/speak-next` for one settled interactive reply over a pinned RDP output. No microphone or dictation changes.
 - User-initiated desktop SSH stdio audio, `/voice finish`, optional local Vosk compatibility and a separate tool-free duplex lab with pause, resume, flush and timing checks.

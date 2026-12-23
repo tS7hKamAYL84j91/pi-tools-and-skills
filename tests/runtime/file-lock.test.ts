@@ -1,7 +1,7 @@
 import { access, mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withAdvisoryLock } from "../../lib/file-lock.js";
 
 let tempDir = "";
@@ -25,6 +25,25 @@ function ownerMetadata(ownerId: string, pid = 999_999_999): string {
 }
 
 describe("withAdvisoryLock fail-closed ownership", () => {
+	it("reports the original agent, held time and local PID visibility without removing the lock", async () => {
+		const now = Date.now();
+		const date = vi.spyOn(Date, "now").mockReturnValue(now);
+		try {
+			const metadata = JSON.stringify({ pid: process.pid, ownerId: "fixture", agentName: "team/runner", createdAt: new Date(now - 720000).toISOString() });
+			await writeFile(`${targetPath}.lock`, metadata);
+			await expect(withAdvisoryLock(targetPath, async () => {}, { maxRetries: 0 }))
+				.rejects.toThrow(`pid ${process.pid} (agent team/runner; held 720s; PID visible; owner fixture)`);
+			expect(await readFile(`${targetPath}.lock`, "utf8")).toBe(metadata);
+		} finally { date.mockRestore(); }
+	});
+
+	it("does not echo unsafe labels, owner IDs or future ages", async () => {
+		const metadata = JSON.stringify({ pid: process.pid, ownerId: "bad\nowner", agentName: "bad\u001b[31m", createdAt: "2999-01-01" });
+		await writeFile(`${targetPath}.lock`, metadata);
+		await expect(withAdvisoryLock(targetPath, async () => {}, { maxRetries: 0 }))
+			.rejects.toThrow("agent unknown; held unknown; PID visible; owner unknown");
+	});
+
 	it("never steals an existing lock", async () => {
 		const lockPath = `${targetPath}.lock`;
 		await writeFile(lockPath, ownerMetadata("stale-owner"), "utf8");
@@ -33,7 +52,7 @@ describe("withAdvisoryLock fail-closed ownership", () => {
 
 		await expect(
 			withAdvisoryLock(targetPath, async () => {}, { maxRetries: 0 }),
-		).rejects.toThrow("lock is held by pid 999999999");
+		).rejects.toThrow(/lock is held by pid 999999999 \(agent unknown; held \d+s; PID (not visible|unknown); owner stale-owner\)/);
 		expect(await readFile(lockPath, "utf8")).toBe(ownerMetadata("stale-owner"));
 	});
 

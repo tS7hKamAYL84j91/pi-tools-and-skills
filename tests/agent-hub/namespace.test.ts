@@ -12,6 +12,7 @@ import { join } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentRecord } from "../../lib/agent-registry.js";
+import { withAdvisoryLock } from "../../lib/file-lock.js";
 import { normalizeNamespace } from "../../lib/agent-registry.js";
 import { assertSafeAgentId, ensurePiInbox } from "../../lib/transports/maildir.js";
 import { readDeclaredName } from "../../extensions/pi-agent-hub/registry/declared-name.js";
@@ -268,6 +269,34 @@ describe("pickActiveName with declared and reserved names", () => {
 // ── Registry: namespace capture and name claiming ─────────────────
 
 describe("Registry namespace + declared-name capture", () => {
+	it("labels new locks with the current qualified name, never a stale or ambiguous agent", async () => {
+		process.env[ENV_KEYS.namespace] = "lead";
+		process.env[ENV_KEYS.spawn] = "worker";
+		const registry = new Registry("1001-worker");
+		const peer = new Registry("1002-peer");
+		const target = join(makeProject(), "task");
+		const blocked = () => withAdvisoryLock(target, async () => {}, { maxRetries: 0 });
+		const check = (name: string) => withAdvisoryLock(target, async () => {
+			await expect(blocked()).rejects.toThrow(`agent ${name};`);
+		});
+		try {
+			registry.register(makeContext());
+			await withAdvisoryLock(target, async () => {
+				expect(registry.setName("renamed", "user")).toBe(true);
+				await expect(blocked()).rejects.toThrow("agent lead/worker;");
+			});
+			await check("lead/renamed");
+			peer.register(makeContext());
+			await check("unknown");
+			peer.unregister();
+			await check("lead/renamed");
+		} finally {
+			peer.unregister();
+			registry.unregister();
+		}
+		await check("unknown");
+	});
+
 	it("captures a valid inherited namespace with source env", () => {
 		process.env[ENV_KEYS.namespace] = "eo-agent-comms-gm";
 		process.env[ENV_KEYS.parent] = "999-parent";
