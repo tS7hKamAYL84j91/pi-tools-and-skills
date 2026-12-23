@@ -19,31 +19,18 @@ import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { paneChildEnv } from "./helpers.js";
 
-const navigationUrl = pathToFileURL(
-	resolve("agent-hub-pane/pi-agents-pane-navigation.mjs"),
-).href;
-const paneUrl = pathToFileURL(resolve("agent-hub-pane/pi-agents-pane.mjs")).href;
-
-function probe(code: string): unknown {
-	return JSON.parse(
-		spawnSync(process.execPath, ["--input-type=module", "-e", code], {
-			encoding: "utf8",
-			timeout: 10_000,
-			env: paneChildEnv(),
-		}).stdout.trim(),
-	);
-}
-
-const prelude = `const pane = await import(${JSON.stringify(paneUrl)});
-const nav = await import(${JSON.stringify(navigationUrl)});`;
+const navMod = (await import(pathToFileURL(resolve("agent-hub-pane/pi-agents-pane-navigation.mjs")).href)) as {
+	inputParser(): (chunk: string) => { type: string }[];
+};
+const paneMod = (await import(pathToFileURL(resolve("agent-hub-pane/pi-agents-pane.mjs")).href)) as {
+	render(view: unknown, cols: number, rows: number, color: boolean, interaction: Record<string, unknown>): string;
+};
 
 describe("bracketed paste", () => {
-	const parse = (chunks: string[]) =>
-		probe(`${prelude}
-const parser = nav.inputParser();
-const events = [];
-${chunks.map((chunk) => `events.push(...parser(${JSON.stringify(chunk)}));`).join("\n")}
-process.stdout.write(JSON.stringify(events));`) as { type: string }[];
+	const parse = (chunks: string[]) => {
+		const parser = navMod.inputParser();
+		return chunks.flatMap((chunk) => parser(chunk));
+	};
 
 	it("never quits on a paste that contains a q", () => {
 		expect(parse(["\x1b[200~quit the build please\x1b[201~"])).toEqual([]);
@@ -70,8 +57,7 @@ describe("selection rendering", () => {
 		truncated: false,
 	};
 	const render = (v: unknown, interaction: Record<string, unknown>) =>
-		probe(`${prelude}
-process.stdout.write(JSON.stringify(pane.render(${JSON.stringify(v)}, 60, 20, false, ${JSON.stringify(interaction)})));`) as string;
+		paneMod.render(v, 60, 20, false, interaction);
 
 	it("marks exactly the selected row, by id, and shows the key hint", () => {
 		const out = render(view, { enabled: true, selectedId: "lead", offset: 0 });

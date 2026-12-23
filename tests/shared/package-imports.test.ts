@@ -1,24 +1,45 @@
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { cpSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { promisify } from "node:util";
 import type { RpcResponse } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
 
+const execFileAsync = promisify(execFile);
 const script = resolve("scripts/check-package-imports.mjs");
+
+function runNode(args: string[], options: { cwd?: string; env?: NodeJS.ProcessEnv; input?: string; timeout?: number } = {}): Promise<string> {
+	return new Promise((resolveOut, reject) => {
+		const child = execFile(process.execPath, args, {
+			cwd: options.cwd,
+			env: options.env,
+			encoding: "utf8",
+			timeout: options.timeout ?? 10_000,
+			killSignal: "SIGKILL",
+		}, (err, stdout) => (err ? reject(err) : resolveOut(stdout)));
+		if (options.input !== undefined) {
+			child.stdin?.end(options.input);
+		}
+	});
+}
+
 describe("checkout package import smoke", () => {
-	it("resolves root and standalone Goal in an isolated checkout without running hooks", () => {
+	it.concurrent("resolves root and standalone Goal in an isolated checkout without running hooks", async () => {
 		const root = mkdtempSync(join(tmpdir(), "pi-package-imports-"));
 		try {
 			for (const path of ["extensions", "lib", "package.json"]) cpSync(resolve(path), join(root, path), { recursive: true });
 			symlinkSync(resolve("node_modules"), join(root, "node_modules"), "dir");
-			for (const dir of [root, join(root, "extensions/pi-goal")]) {
-				expect(execFileSync(process.execPath, [script, dir], { encoding: "utf8" })).toContain("Package imports resolved:");
-			}
+			const [rootOut, goalOut] = await Promise.all([
+				execFileAsync(process.execPath, [script, root], { encoding: "utf8" }),
+				execFileAsync(process.execPath, [script, join(root, "extensions/pi-goal")], { encoding: "utf8" }),
+			]);
+			expect(rootOut.stdout).toContain("Package imports resolved:");
+			expect(goalOut.stdout).toContain("Package imports resolved:");
 			writeFileSync(join(root, "package.json"), JSON.stringify({ pi: { extensions: ["missing/*/index.ts"] } }));
-			expect(() => execFileSync(process.execPath, [script, root], { stdio: "pipe" })).toThrow();
+			await expect(execFileAsync(process.execPath, [script, root])).rejects.toThrow();
 			writeFileSync(join(root, "extensions/pi-goal/index.ts"), 'import "../../lib/missing-smoke-module.js";');
-			expect(() => execFileSync(process.execPath, [script, join(root, "extensions/pi-goal")], { stdio: "pipe" })).toThrow();
+			await expect(execFileAsync(process.execPath, [script, join(root, "extensions/pi-goal")])).rejects.toThrow();
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}
@@ -26,17 +47,15 @@ describe("checkout package import smoke", () => {
 });
 
 const piCli = resolve("node_modules/@earendil-works/pi-coding-agent/dist/cli.js");
-it.each([
+it.concurrent.each([
 	{ packagePath: ".", expected: ["agents", "goal", "commit-and-push", "skill:create-agent"] },
 	{ packagePath: "extensions/pi-goal", expected: ["goal", "goal-clear"] },
-])("installs and loads the local checkout package $packagePath through Pi", ({ packagePath, expected }) => {
+])("installs and loads the local checkout package $packagePath through Pi", async ({ packagePath, expected }) => {
 	const root = mkdtempSync(join(tmpdir(), "pi-package-install-"));
 	try {
 		const options = {
 			cwd: root,
-			encoding: "utf8" as const,
 			timeout: 10_000,
-			killSignal: "SIGKILL" as const,
 			env: {
 				HOME: root,
 				TMPDIR: root,
@@ -48,8 +67,8 @@ it.each([
 			},
 		};
 		const source = resolve(packagePath);
-		execFileSync(process.execPath, [piCli, "install", source], options);
-		const output = execFileSync(process.execPath, [piCli, "--mode", "rpc", "--offline", "--no-session", "--no-context-files", "--no-approve"], {
+		await runNode([piCli, "install", source], options);
+		const output = await runNode([piCli, "--mode", "rpc", "--offline", "--no-session", "--no-context-files", "--no-approve"], {
 			...options,
 			input: '{"id":"package-smoke","type":"get_commands"}\n',
 		});

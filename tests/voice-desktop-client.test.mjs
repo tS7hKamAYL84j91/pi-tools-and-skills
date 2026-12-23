@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { setImmediate as tick, setTimeout as wait } from "node:timers/promises";
+import { setImmediate as tick } from "node:timers/promises";
 import test from "node:test";
 import { createDesktopVoiceClient } from "../voice-app/desktop-client.mjs";
 
@@ -93,13 +93,15 @@ test("withheld turns need no track; two normal replies require fresh authorized 
 	assert(await client.stop());
 });
 
-test("hung sink cannot block microphone and room teardown or claim success", async () => {
+test("hung sink cannot block microphone and room teardown or claim success", async t => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
 	const { client, sink, room, mic } = fixture();
 	await client.connect(args);
 	await client.play(1, "voice");
 	sink.clear = () => new Promise(() => {});
 	const stopped = client.stop();
 	assert(mic.stopped && room.closed);
+	t.mock.timers.tick(1500);
 	assert.equal(await stopped, false);
 });
 
@@ -123,7 +125,8 @@ for (const fault of ["origin", "consent", "url", "expiry", "scope", "room", "par
 }
 
 for (const cancellation of ["stop", "expiry", "reconnecting"]) {
-	test(`${cancellation} during device selection releases late mic`, async () => {
+	test(`${cancellation} during device selection releases late mic`, async t => {
+		if (cancellation === "expiry") t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
 		const { client, room, mic, sdk, access, sink } = fixture();
 		const gate = Promise.withResolvers();
 		sdk.createLocalAudioTrack = () => gate.promise;
@@ -131,7 +134,7 @@ for (const cancellation of ["stop", "expiry", "reconnecting"]) {
 		const pending = client.connect(args);
 		await tick();
 		if (cancellation === "stop") await client.stop();
-		if (cancellation === "expiry") await wait(50);
+		if (cancellation === "expiry") t.mock.timers.tick(50);
 		if (cancellation === "reconnecting") room.emit(events.Reconnecting);
 		gate.resolve(mic);
 		await assert.rejects(pending);

@@ -25,7 +25,7 @@ class Device:
         pass
 
     def read(self, size):
-        time.sleep(0.02)
+        time.sleep(0.002)
         if 'fault' in sys.argv:
             raise RuntimeError('private device error')
         if self.count == 0:
@@ -54,7 +54,7 @@ class Device:
         global playback
         if TALK:
             playback = True
-            time.sleep(0.04)
+            time.sleep(0.004)
         self.count += len(data)
 
     def stop(self):
