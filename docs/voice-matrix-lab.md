@@ -80,6 +80,47 @@ After reviewed mode passes, a separate fresh lab run may append
 and expects one tagged input with **no per-transcript prompt**. The reviewed
 run does not count as evidence for this path.
 
+## Scripted Gemini handoff (offline only)
+
+The software-only test is separate from the two networked checks above. It
+needs the installed Pi SDK beside Node (or the read-only `/lab/pi-sdk` mount),
+not the lab descriptor, microphone, accounts, provider or an active Pi session.
+
+```sh
+env -i PATH="$PATH" HOME=/nonexistent PI_OFFLINE=1 timeout 20 node tests/gemini-call.test.mjs
+```
+
+`tests/matrix-lab-gemini.mjs` is a trusted JSONL test peer, **not** a server or
+an authentication boundary. Run it with the same clean environment in a
+networkless container. The external lab driver owns membership and isolated
+track verification, text, attachments, playback, private delivery and leases.
+Only synthetic labels and scripted turns cross stdin. Never pipe untrusted
+caller or model JSON into this control channel. See the JSONL regression in
+`tests/gemini-call.test.mjs` for the command sequence.
+
+- `join` binds a verified single track to `alice`, `private`, `pi` and a fresh
+  call ID. `resume` keeps the binding and frame watermark. The adapter must
+  reject old streams and supply current source metadata before forwarding turns.
+- `hello` bypasses Pi. `count?` and `increment once` use a tool-free in-memory
+  Pi SDK session with a faux provider. The fixture, not a live Pi permission
+  system, checks the exact request and interpretation, waits for a separate
+  task-bound `approve`/`deny`, and owns the counter. `interrupt` stops playback;
+  `cancel` requests task cancellation. Correct by cancelling and submitting a
+  fresh request ID. Deduplication is by call and request ID **in this process
+  only**. Use a new ID for distinct actions; the sample defaults to `a`.
+- `pause` emits ordered updates. A queued final is not heard: acknowledge its
+  `id`, `sequence` and `attempt` with `heard` only after receiver completion.
+  An unacknowledged final blocks later spoken updates to preserve order. If
+  the ACK is lost, `interrupt` then `pause` retries with a new attempt (audio
+  may repeat); leaving instead routes it to private chat. There is no automatic
+  timeout. `retry-chat` repeats the same
+  transaction; the receiver must deduplicate and return `chat-ack` with `id`
+  and `sequence`. `exit` refuses active calls and outstanding work. Close stdin
+  after the successful response and verify normal process exit.
+
+No speech recognition, Gemini session, durable task ledger or production
+Matrix connection is implemented by this fixture.
+
 ## Latest observed checkpoint
 
 The disposable messaging/media test passed with two text deliveries,
