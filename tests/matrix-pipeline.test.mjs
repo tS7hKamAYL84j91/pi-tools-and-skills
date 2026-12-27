@@ -82,6 +82,118 @@ for (const [kind, mutate] of Object.entries({ leave: h => h.f.leave(), proof: h 
 	});
 }
 
+for (const mode of ["two turns", "interrupt", "track changed"]) {
+	test(`live media: ${mode} on one authenticated call, text stays independent`, async t => {
+		const dir = mkdtempSync(join(process.cwd(), ".pi/fusion/live-media-"));
+		const f = await ringFixture();
+		t.after(() => { f.close(); rmSync(dir, { recursive: true, force: true }); });
+		const marker = name => existsSync(join(dir, name));
+		function program(name, body) {
+			const script = join(dir, `${name}.py`);
+			writeFileSync(script, `import base64,json,pathlib,sys,time
+root=pathlib.Path(__file__).parent
+def mark(name): (root/name).touch()
+def wait(name):
+    for _ in range(3000):
+        if (root/name).exists(): return
+        time.sleep(.001)
+    raise RuntimeError()
+def send(**msg): print(json.dumps(msg),flush=True)
+${body}`);
+			return { python: "/usr/bin/python3", script };
+		}
+		const participant = program("participant", `init=json.loads(input())
+gen=init['generation']
+send(generation=gen,kind='ready',room=init['sfuRoom'],peer=init['peer'],lead=init['lead'],participantSid='P',publicationSid='T',dtlsSrtp=True,cue=True)
+assert json.loads(input())['kind']=='listen'
+assert json.loads(input())['kind']=='cue'
+seq=0
+def speak(track='T'):
+    global seq
+    for level in [10]*18+[0]*43:
+        seq+=1
+        send(generation=gen,kind='mic',participantSid='P',publicationSid=track,sequence=seq,pcm=base64.b64encode(bytes([level])*640).decode())
+        if track!='T': return
+        time.sleep(.001)
+speak()
+seen=[]
+for line in sys.stdin:
+    msg=json.loads(line)
+    kind,n=msg['kind'],msg['turn']
+    if kind=='audio':
+        pcm=base64.b64decode(msg['pcm'])
+        assert len(pcm)==1920 and pcm[0]==n
+    if (root/'changed').exists(): raise RuntimeError('stale output')
+    seen.append((kind,n))
+    if len(seen)==1:
+        mark('playing')
+        wait('typed')
+        ${mode === "track changed" ? "speak('replacement');mark('changed')" : mode === "interrupt" ? "speak()" : "pass"}
+    send(generation=gen,kind='ack',turn=n,seq=msg['seq'])
+    if kind=='drain' and n==1: speak()
+    if kind=='drain' and n==2:
+        assert seen==[('audio',1),('${mode === "interrupt" ? "clear" : "drain"}',1),('audio',2),('drain',2)]
+        mark('done')
+mark('participant-closed')
+`);
+		const liveProvider = program("provider", `send(type='ready')
+turn=0
+def audio(n,value):
+    for length in (14,946):
+        send(type='audio',turn=n,pcm=base64.b64encode(bytes([value])*length).decode())
+for line in sys.stdin:
+    msg=json.loads(line)
+    kind=msg['type']
+    if kind=='shutdown':
+        mark('shutdown')
+        break
+    if kind=='start':
+        turn+=1
+        count=0
+    assert msg['turn']==turn
+    if kind=='mic':
+        assert len(base64.b64decode(msg['pcm']))==640
+        count+=1
+    elif kind=='end':
+        assert count>=18
+        audio(turn,turn)
+        if turn==1 and ${mode === "interrupt" ? "True" : "False"}: audio(1,99) # queued behind unacknowledged capture
+        if turn==2 or ${mode === "two turns" ? "True" : "False"}: send(type='complete',turn=turn)
+        if ${mode === "track changed" ? "True" : "False"}:
+            wait('changed')
+            try: audio(turn,99)
+            except BrokenPipeError: pass
+    elif kind=='interrupt':
+        assert turn==1
+        audio(1,99)
+        send(type='complete',turn=1)
+    else: assert kind=='start'
+`);
+		let leaf = null;
+		const ctx = { mode: "tui", hasUI: true, isIdle: () => !leaf, hasPendingMessages: () => false, isProjectTrusted: () => true,
+			model: { provider: "fixture", id: "offline" }, sessionManager: { getSessionId: () => "fixture", getLeafId: () => leaf } };
+		const stage = stageMatrixVoice({ on() {}, sendUserMessage() { assert.fail("unexpected text injection"); } },
+			{ sessionId: "fixture", owner: exclusiveOwner(), participant, pipeline: {}, liveProvider });
+		t.after(stage.disarm);
+		const args = [ctx, f.client, f.policy, f.broker, { current: () => true, signal: new AbortController().signal }];
+		assert(!stage.arm(...args));
+		assert(stage.arm(...args, { policy: "matrix-jim-v1", operatorMxid: f.policy.operatorMxid, roomId: f.policy.roomId, sessionId: "fixture" }));
+		await f.ring();
+		await until(() => marker("playing"));
+		leaf = "ordinary typed message";
+		writeFileSync(join(dir, "typed"), "");
+		if (mode === "track changed") {
+			await until(() => marker("changed") && f.count.leaves === 1);
+			assert(!marker("done"));
+		} else {
+			await until(() => marker("done"));
+			assert.equal(f.count.leaves, 0);
+		}
+		stage.disarm();
+		await until(() => stage.status().safeToClose && marker("shutdown") && marker("participant-closed") && f.count.leaves === 1);
+	});
+}
+
 test("Pipecat input tolerates buffered writes, then refuses a bounded queue overflow", async t => {
 	const dir = mkdtempSync(join(process.cwd(), ".pi/fusion/pcm-buffer-"));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));

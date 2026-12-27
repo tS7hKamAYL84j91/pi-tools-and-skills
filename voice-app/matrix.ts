@@ -3,6 +3,7 @@ import type { MatrixClient } from "matrix-js-sdk";
 import type { VoiceOwner } from "../lib/voice.ts";
 import type { RingPolicy, RingStage, TrustedLocalRingBroker } from "../extensions/pi-matrix/voice-ring.ts";
 import { attachMatrixPipeline } from "../extensions/pi-matrix/voice-pipeline.ts";
+import { openLiveMedia } from "./matrix-live.ts";
 import { openPipecatChild } from "../extensions/pi-matrix/voice-pipeline-child.ts";
 import { matrixParticipant } from "../extensions/pi-matrix/voice-participant.ts";
 import { reviewedTurnPort } from "../extensions/pi-voice/turn-port.ts";
@@ -21,11 +22,13 @@ export function stageMatrixVoice(pi: ExtensionAPI, options: {
 	owner: Pick<VoiceOwner, "open" | "isIdle">;
 	pipeline: { python: string; script: string; bundle: string };
 	participant: { python: string; script: string };
+	liveProvider?: { python: string; script: string };
 	pinModel?: boolean;
 }) {
 	const { sessionId, owner } = options;
 	const pinModel = options.pinModel !== false;
 	const pipeline = Object.freeze({ ...options.pipeline });
+	const live = options.liveProvider && Object.freeze({ ...options.liveProvider });
 	const connect = matrixParticipant(options.participant.python, options.participant.script);
 	const open = reviewedTurnPort(pi, { pinModel, followAppends: true });
 	let ring: ReturnType<typeof attachMatrixPipeline>;
@@ -67,6 +70,7 @@ export function stageMatrixVoice(pi: ExtensionAPI, options: {
 			admission: { current(): boolean; signal: AbortSignal }, authenticatedSpeech?: AuthenticatedSpeechPin) {
 			if (ring || retired || unsettled || !sessionId || !owner.isIdle() || !ctx.model || ctx.model.api === "pi-virtual") return false;
 			const pin = authenticatedSpeech && Object.freeze({ ...authenticatedSpeech });
+			if (live && !pin) return false;
 			if (pin && (pin.policy !== "matrix-jim-v1" || pin.operatorMxid !== policy.operatorMxid ||
 				pin.roomId !== policy.roomId || pin.sessionId !== sessionId)) return false;
 			const { provider, id, baseUrl, api } = ctx.model;
@@ -112,6 +116,7 @@ export function stageMatrixVoice(pi: ExtensionAPI, options: {
 					const authority = pin ? { current: () => authenticated() && !!route.caller.deviceId &&
 						route.caller.operatorMxid === pin.operatorMxid && route.caller.roomId === pin.roomId &&
 						ctx.sessionManager.getSessionId() === pin.sessionId } : undefined;
+					if (live && authority) return openLiveMedia(live, { ...route, authenticated: authority.current }, output);
 					const port = open(ctx, { sessionId, routeId: route.id, signal: route.signal, authenticated }, authority);
 					try { return openPipecatChild(pipeline, route, output, port); }
 					catch (error) { port.close(); throw error; }

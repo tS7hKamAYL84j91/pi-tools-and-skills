@@ -9,10 +9,10 @@ export function echoReference() {
 	const samples = new Float32Array(80);
 	let age = Infinity;
 	return {
-		push(pcm: Buffer) {
-			const n = Math.floor(pcm.length * 16000 / (2 * 22050));
+		push(pcm: Buffer, rate: 22050 | 48000 = 22050) {
+			const n = Math.floor(pcm.length * 16000 / (2 * rate));
 			history.copyWithin(0, n);
-			for (let i = 0; i < n; i++) history[history.length - n + i] = pcm.readInt16LE(2 * Math.floor(i * 22050 / 16000));
+			for (let i = 0; i < n; i++) history[history.length - n + i] = pcm.readInt16LE(2 * Math.floor(i * rate / 16000));
 			age = 0;
 		},
 		matches(pcm: Buffer, loud: boolean) {
@@ -51,6 +51,7 @@ export function voiceActivity(events: {
 	resume(): void;
 	interrupt(): void;
 	ended(pcm: Buffer, at: number): void;
+	stream?(pcm: Buffer): void;
 }) {
 	const echo = echoReference();
 	let noise = 80;
@@ -78,7 +79,8 @@ export function voiceActivity(events: {
 			const loud = rms > Math.max(350, noise * 3);
 			const reflected = echo.matches(pcm, loud);
 			if (!loud && !voiced) noise = 0.96 * noise + 0.04 * rms;
-			frames.push(reflected ? Buffer.alloc(MIC_BYTES) : pcm);
+			const frame = reflected ? Buffer.alloc(MIC_BYTES) : pcm;
+			frames.push(frame);
 			if (loud && !reflected) {
 				if (quiet >= 10 && confirmed) pausing = true;
 				quiet = 0;
@@ -89,6 +91,8 @@ export function voiceActivity(events: {
 				if (!confirmed && voiced >= (overlapping ? 14 : 4)) {
 					confirmed = true;
 					events.interrupt();
+					// Replay pre-roll once; the current frame is emitted below.
+					if (events.stream) for (const frame of frames.slice(0, -1)) events.stream(frame);
 				}
 			} else if (!voiced) {
 				if (frames.length > 6) frames.shift();
@@ -96,6 +100,7 @@ export function voiceActivity(events: {
 				if (overlapping) events.resume();
 				reset();
 			}
+			if (confirmed) events.stream?.(frame);
 			if (frames.length >= 750 || (confirmed && quiet >= (pausing || voiced < 28 ? 42 : 27))) {
 				if (confirmed) events.ended(Buffer.concat(frames), last);
 				else if (overlapping) events.resume();

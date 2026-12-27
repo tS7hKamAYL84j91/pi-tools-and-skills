@@ -18,6 +18,7 @@ interface OwnerOptions {
 	operatorDeviceId?: string;
 	authenticatedSpeech?: AuthenticatedSpeechPin;
 	botMxid: string; voiceDeviceId: string; sfuUrl: string; leaseSocket: string;
+	liveProvider?: { python: string; script: string };
 	participant: { python: string; script: string };
 	pipeline: { python: string; script: string; bundle: string };
 	/** Private owner capabilities, never populated from settings, messages or model input. */
@@ -34,6 +35,8 @@ export function installMatrixVoiceOwner(pi: ExtensionAPI, options: OwnerOptions)
 	if (speech && (speech.policy !== "matrix-jim-v1" || speech.sessionId !== sessionId ||
 		speech.roomId !== roomId || speech.operatorMxid !== operatorMxid)) throw new Error("Mismatched speech authority");
 	const participant = { ...options.participant }, pipeline = { ...options.pipeline };
+	const liveProvider = options.liveProvider && Object.freeze({ ...options.liveProvider });
+	if (liveProvider && !speech) throw new Error("Live media requires authenticated speech");
 	const model = options.model === undefined ? undefined : normalizeVoiceModelPin(options.model);
 	const leadMemberId = `${botMxid}:${voiceDeviceId}`;
 	const leadMediaPeer = msc4195MediaPeer(botMxid, leadMemberId);
@@ -43,13 +46,14 @@ export function installMatrixVoiceOwner(pi: ExtensionAPI, options: OwnerOptions)
 		!leadMediaPeer || !matchesTrustedLocalSfu(sfuUrl, trustedLocalSfu) || !/^![^\s]+$/.test(roomId) ||
 		![botMxid, operatorMxid].every(m => /^@[^:\s]+:[^\s]+$/.test(m)) || botMxid === operatorMxid ||
 		![sessionId, voiceDeviceId].every(s => s?.trim()) || (operatorDeviceId !== undefined && !operatorDeviceId.trim()) ||
-		![workspace, leaseSocket, participant.python, participant.script, pipeline.python, pipeline.script, pipeline.bundle]
+		![workspace, leaseSocket, participant.python, participant.script, pipeline.python, pipeline.script, pipeline.bundle,
+			...(liveProvider ? [liveProvider.python, liveProvider.script] : [])]
 			.every(p => isAbsolute(p) && normalize(p) === p && !p.includes("\0"))) throw new Error("Invalid owner pins");
 	const manager = createVoiceManager();
 	const owner = { isIdle: manager.isIdle, open: (launch: Parameters<typeof manager.open>[0]) => manager.open(launch, {
 		current: () => true, reasoning: { close() {}, answer() { throw new Error("Lease only"); } },
 	}) };
-	const stage = stageMatrixVoice(pi, { sessionId, owner, pipeline, participant, pinModel: model !== undefined });
+	const stage = stageMatrixVoice(pi, { sessionId, owner, pipeline, participant, liveProvider, pinModel: model !== undefined });
 	let lifetime: AbortController | undefined;
 	let retired = false;
 	let starting = false;
@@ -82,7 +86,9 @@ export function installMatrixVoiceOwner(pi: ExtensionAPI, options: OwnerOptions)
 		const signal = AbortSignal.any([attempt.signal, admission.signal, AbortSignal.timeout(25000)]);
 		const valid = () => !signal.aborted && eligible() && ctx.isIdle() && !ctx.hasPendingMessages();
 		try {
-			const confirmed = speech
+			const confirmed = liveProvider
+				? await ctx.ui.confirm("Arm live Matrix voice?", "Verified caller speech, including possible bystanders, goes to the external voice provider. Replies play aloud. No Pi tools or text are shared.", { signal })
+				: speech
 				? await ctx.ui.confirm("Arm authenticated Jim Matrix voice without per-turn review?",
 					"While armed, verified calls from the pinned account in the private room submit speech as normal input to this Pi, including action requests. Not a sandbox: a verified microphone can capture bystanders or echo. Normal action-specific approvals still apply. Replies play aloud.", { signal })
 				: await ctx.ui.confirm("Arm reviewed Matrix voice?", "Only the pinned private room and caller device. Review every transcript. Replies are spoken aloud. Normal Pi permissions apply.", { signal });
