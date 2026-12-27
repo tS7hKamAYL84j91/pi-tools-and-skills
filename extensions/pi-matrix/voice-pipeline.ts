@@ -77,7 +77,7 @@ export function attachMatrixPipeline(client: MatrixClient, policy: RingPolicy, b
 					const sid = seat?.sid, trackSid = pub?.sid, track = pub?.track;
 					if (!sid || !trackSid || !track || typeof track !== "object") throw new Error();
 					const authenticated = () => {
-						if (signal.aborted || Date.now() >= liveUntil) return false;
+						if (signal.aborted || Date.now() >= (grant.currentDeadline?.() ?? liveUntil)) return false;
 						try {
 							const now = media?.snapshot();
 							const remote = now?.remote[0];
