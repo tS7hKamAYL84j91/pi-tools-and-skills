@@ -325,7 +325,7 @@ export async function runProvider({ input, output, connect, pi = false }: Provid
           const text = 'text' in asr ? asr.text : '';
           if (typeof text !== 'string' || ('finished' in asr && typeof asr.finished !== 'boolean') ||
               (transcriptFinished && text) || transcript.length + text.length > TRANSCRIPT_CHARS) fail('invalid input transcript');
-          if (provisional && text) fail('late transcript revision');
+          if (provisional && (text || asr.finished === false)) fail('late transcript revision');
           if (asr.finished === false) partial = true;
           transcript += text;
           if (asr.finished === true) transcriptFinished = true;

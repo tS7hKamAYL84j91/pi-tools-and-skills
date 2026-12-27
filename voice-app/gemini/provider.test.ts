@@ -403,6 +403,21 @@ test('omitted final flag on an explicit read-only request is provisional, not ac
   await h.run;
 });
 
+test('an empty late partial flag invalidates a provisional consultation', {timeout:3500}, async () => {
+  const h = piHarness();
+  await expectReady(h);
+  h.turn(1);
+  await expectTurn(h.first);
+  h.first.inbound.put({serverContent:{inputTranscription:{text:'Ask Pi for the count.'}}});
+  h.first.inbound.put(toolCall('read','consult','count'));
+  assert.equal((await h.events.take()).provisional, true);
+  h.first.inbound.put({serverContent:{inputTranscription:{finished:false}}});
+  assert.deepEqual(await h.events.take(), {type:'error', turn:1});
+  await assert.rejects(h.run, /late transcript revision/);
+  assert.deepEqual(h.first.outbound.values, []);
+  h.input.destroy();
+});
+
 test('a simultaneous cancellation cannot dispatch its action', timeout, async () => {
   const h = piHarness();
   await expectReady(h);
