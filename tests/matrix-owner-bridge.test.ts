@@ -11,7 +11,7 @@ vi.mock("../extensions/pi-matrix/voice-lease-client.ts", () => ({ hasPrivateVoic
 	getUnixTrustedLocalTarget: target, createUnixTrustedLocalBroker: broker }));
 
 // Exercise real owner, ring, stage and child pipes. Only custody, SDK and broker are synthetic.
-test.each(["normal", "startup", "reply"])("automatic bridge drains on stop: %s", async mode => {
+test.each(["normal", "startup", "coalesced", "reply", "pi"]) ("automatic bridge drains on stop: %s", async mode => {
 	const fixture = "./matrix-ring-fixture.mjs";
 	const f = await (await import(fixture)).ringFixture();
 	const root = mkdtempSync(join(tmpdir(), "voice-auto-"));
@@ -32,7 +32,7 @@ ${body}`);
 const {generation, sfuRoom, peer, lead}=await read();
 const ids={generation,participantSid:'P',publicationSid:'T'};
 send({...ids,kind:'ready',room:sfuRoom,peer,lead,dtlsSrtp:true,cue:true,failureCue:true});
-if(${mode === "startup"}) {
+if(${mode === "startup" || mode === "coalesced"}) {
  assert.deepEqual(await read(),{kind:'failure',generation,turn:1,seq:1});
  send({kind:'ack',generation,turn:1,seq:1});
  assert((await lines.next()).done);
@@ -52,7 +52,8 @@ for await (const line of lines) {
   tones.push(crossings);
   mark('audio');
  }
- if(kind==='drain' && turn===2) {
+ if(kind==='drain' && turn===2 && ${mode === "pi"}) mark('update');
+ if(kind==='drain' && turn===2 && ${mode !== "pi"}) {
   assert.deepEqual(tones,[14,14,14,14,14,14,0,0,7,7,7,7,7,7]);
   mark('failure-cue');
  }
@@ -61,11 +62,19 @@ for await (const line of lines) {
 }
 mark('closed');`);
 	const provider = child("provider", `
-send({type:'ready'});
+assert.deepEqual(process.argv.slice(2),${mode === "pi" ? "['--pi']" : "[]"});
+if(${mode === "coalesced"}) process.stdout.write('{"type":"ready"}\\n{"type":"invalid"}\\n');
+else send({type:'ready'});
 for await (const line of lines) {
  const {type,turn}=JSON.parse(line);
  if(type==='shutdown') break;
- if(type==='end') {
+ if(type==='end' || type==='update') {
+  if(${mode === "pi"} && type==='end') {
+   for(const [seq,kind] of [[1,'consult'],[2,'request_action']]) {
+    send({type:'request',turn,seq,kind,transcript:'Original caller words',interpretation:'Untrusted model text'});
+    assert.deepEqual(await read(),{type:'result',turn,seq,status:'completed',text:'Approved summary'});
+   }
+  }
   if(${mode === "reply"}) { send({type:'error',turn}); continue; }
   send({type:'audio',turn,pcm:Buffer.alloc(960,12).toString('base64')});
   send({type:'complete',turn});
@@ -82,7 +91,12 @@ for await (const line of lines) {
 	prepare.mockResolvedValue({ close: vi.fn(), bootstrap: { getSession: () => f } });
 	target.mockImplementation(async (_, binding) => (await f.broker.issueTrustedLocalGrant(binding)).target);
 	broker.mockReturnValue(f.broker);
+	const handle = vi.fn<import("../voice-app/matrix-requests.ts").PiRequests["handle"]>(async (req, origin) => {
+		if (req.kind === "request_action") origin.progress("Counter updated");
+		return { status: "completed", text: "Approved summary" };
+	});
 	const owner = installMatrixVoiceOwner(pi, { workspace: root, sessionId: "fixture", model, autoListen: true,
+		piRequests: mode === "pi" ? { handle } : undefined,
 		authenticatedSpeech: { policy: "matrix-jim-v1", sessionId: "fixture", operatorMxid, roomId },
 		roomId, operatorMxid, botMxid, homeserver: "https://example.invalid", voiceDeviceId: "VOICE",
 		sfuUrl: f.policy.trustedLocalSfu.sfuUrl, leaseSocket: join(root, "fixture"), participant, liveProvider: { ...provider, readApiKey },
@@ -93,10 +107,19 @@ for await (const line of lines) {
 		await vi.waitFor(() => expect(owner.status().armed).toBe(true));
 		expect(readApiKey).not.toHaveBeenCalled();
 		await f.ring();
-		await vi.waitFor(() => expect(marked(mode === "startup" ? "closed" : "drained")).toBe(true), { timeout: 3500 });
-		expect(marked("audio")).toBe(mode !== "startup");
+		const preListen = mode === "startup" || mode === "coalesced";
+		await vi.waitFor(() => expect(marked(preListen ? "closed" : mode === "pi" ? "update" : "drained")).toBe(true), { timeout: 3500 });
+		expect(marked("audio")).toBe(!preListen);
 		expect(marked("failure-cue")).toBe(mode === "reply");
-		if (mode !== "normal") {
+		if (mode === "pi") {
+			expect(handle).toHaveBeenCalledTimes(2);
+			const [req, origin] = handle.mock.calls[1]!;
+			expect(req.transcript).toBe("Original caller words");
+			expect(req.interpretation).toBe("Untrusted model text");
+			expect(origin.ctx).toBe(ctx);
+			expect(origin.current()).toBe(true);
+			expect(origin.requestId).toBe(handle.mock.calls[0]![1].requestId);
+		} else if (mode !== "normal") {
 			await vi.waitFor(() => expect(owner.status().ready).toBe(true));
 			expect(ctx.ui.notify).toHaveBeenCalledTimes(1);
 			expect(f.count.leaves).toBe(1);
@@ -104,6 +127,7 @@ for await (const line of lines) {
 		expect(readApiKey).toHaveBeenCalledTimes(1);
 		expect(await owner.unload()).toBe(true);
 		expect(marked("closed")).toBe(true);
+		if (mode === "pi") expect(handle.mock.calls[0]![1].hangup.aborted).toBe(true);
 		expect(f.count.leaves).toBe(1);
 		expect(owner.status().sdkOwned).toBe(false);
 	} finally { owner.disarm(); f.close(); rmSync(root, { recursive: true, force: true }); }

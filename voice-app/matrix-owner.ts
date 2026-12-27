@@ -10,6 +10,7 @@ import { prepareOwnedLocalMatrixVoice } from "../extensions/pi-matrix/voice-owne
 import { msc4195MediaPeer, type TrustedLocalRingBroker } from "../extensions/pi-matrix/voice-ring.ts";
 import { reserveVoiceDevice } from "../extensions/pi-matrix/voice-runtime.ts";
 import { matchesTrustedLocalSfu } from "../extensions/pi-matrix/voice-stdio.ts";
+import type { PiRequests } from "./matrix-requests.ts";
 import { stageMatrixVoice, type AuthenticatedSpeechPin, type MatrixTransport } from "./matrix.ts";
 
 type OwnerOptions = MatrixTransport & {
@@ -20,6 +21,7 @@ type OwnerOptions = MatrixTransport & {
 	authenticatedSpeech?: AuthenticatedSpeechPin;
 	/** Private operator consent to listen for verified calls on the live, tool-free route. */
 	autoListen?: boolean;
+	piRequests?: PiRequests;
 	botMxid: string; voiceDeviceId: string; sfuUrl: string; leaseSocket: string;
 	/** Private owner capabilities, never populated from settings, messages or model input. */
 	admission: { signal: AbortSignal; current(): boolean };
@@ -45,6 +47,8 @@ export function installMatrixVoiceOwner(pi: ExtensionAPI, options: OwnerOptions)
 		: { executable: participant.python, args: ["-IB", participant.script] };
 	if (liveProvider && !speech) throw new Error("Live media requires authenticated speech");
 	const model = options.model === undefined ? undefined : normalizeVoiceModelPin(options.model);
+	const { piRequests } = options;
+	if (piRequests !== undefined && (!liveProvider || !model || typeof piRequests?.handle !== "function")) throw new Error("Pi requests require pinned live transport");
 	const automatic = options.autoListen === true;
 	if (automatic && (!liveProvider || !model)) throw new Error("Automatic voice requires pinned live transport");
 	const leadMemberId = `${botMxid}:${voiceDeviceId}`;
@@ -65,7 +69,7 @@ export function installMatrixVoiceOwner(pi: ExtensionAPI, options: OwnerOptions)
 	const transport: MatrixTransport = options.liveProvider
 		? { liveProvider: options.liveProvider, participant: options.participant }
 		: { pipeline: options.pipeline, participant: options.participant };
-	const stage = stageMatrixVoice(pi, { ...transport, sessionId, owner, pinModel: model !== undefined });
+	const stage = stageMatrixVoice(pi, { ...transport, sessionId, owner, piRequests, pinModel: model !== undefined });
 	const bundle = pipeline?.bundle;
 	let lifetime: AbortController | undefined;
 	let retired = false;
@@ -136,7 +140,7 @@ export function installMatrixVoiceOwner(pi: ExtensionAPI, options: OwnerOptions)
 		const valid = () => !signal.aborted && eligible() && ctx.isIdle() && !ctx.hasPendingMessages();
 		try {
 			const confirmed = auto || (liveProvider
-				? await ctx.ui.confirm("Arm live Matrix voice?", "Verified caller speech, including possible bystanders, goes to the external voice provider. Replies play aloud. No Pi tools or text are shared.", { signal })
+				? await ctx.ui.confirm("Arm live Matrix voice?", piRequests ? "Verified voice can request work from this Pi. Normal permissions and approvals apply. Voice and approved results go to the external provider." : "Verified caller speech, including possible bystanders, goes to the external voice provider. Replies play aloud. No Pi tools or text are shared.", { signal })
 				: speech
 				? await ctx.ui.confirm("Arm authenticated Jim Matrix voice without per-turn review?",
 					"While armed, verified calls from the pinned account in the private room submit speech as normal input to this Pi, including action requests. Not a sandbox: a verified microphone can capture bystanders or echo. Normal action-specific approvals still apply. Replies play aloud.", { signal })
@@ -175,6 +179,7 @@ export function installMatrixVoiceOwner(pi: ExtensionAPI, options: OwnerOptions)
 				await delay(100, undefined, { signal });
 			}
 			if (!valid() || !stage.arm(ctx, session.client, { ...session.policy, enabled: true }, broker, admission, speech)) return false;
+			if (piRequests?.flush) void Promise.resolve().then(() => eligible() ? piRequests.flush?.() : undefined).catch(() => {});
 			if (automatic) {
 				// Let this SDK reconnect in place. Never replace a potentially leased client.
 				let offlineSince: number | undefined;

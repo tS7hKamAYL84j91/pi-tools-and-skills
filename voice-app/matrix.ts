@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import type { PiRequests } from "./matrix-requests.ts";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { MatrixClient } from "matrix-js-sdk";
 import type { VoiceOwner } from "../lib/voice.ts";
@@ -25,9 +27,12 @@ export function stageMatrixVoice(pi: ExtensionAPI, options: {
 	sessionId: string;
 	owner: Pick<VoiceOwner, "open" | "isIdle">;
 	pinModel?: boolean;
+	piRequests?: PiRequests;
 } & MatrixTransport) {
 	const { sessionId, owner } = options;
 	const pinModel = options.pinModel !== false;
+	const handle = options.piRequests?.handle.bind(options.piRequests);
+	if (handle && (!pinModel || !options.liveProvider)) throw new Error("Unpinned Pi request route");
 	if (!!options.liveProvider !== ("node" in options.participant) || !!options.pipeline === !!options.liveProvider) {
 		throw new Error("Mixed voice transports");
 	}
@@ -131,7 +136,16 @@ export function stageMatrixVoice(pi: ExtensionAPI, options: {
 							return false;
 						};
 						try {
-							const bridge = openLiveMedia(live, { signal: route.signal, authenticated: authority.current, revoke: route.revoke, onFailure }, output);
+							const bridge = openLiveMedia(live, {
+								signal: route.signal, authenticated: authority.current, revoke: route.revoke, onFailure,
+								request: handle && (async (req, interrupted, progress) => {
+									if (!authority.current() || interrupted.aborted) throw new Error("Stale voice request");
+									if (!ctx.isIdle() || ctx.hasPendingMessages()) return { status: "busy", text: "Pi is busy." };
+									const requestId = createHash("sha256").update(JSON.stringify([sessionId, route.caller, req.turn])).digest("hex");
+									return handle(req, { ctx, sessionId, callId: route.id, requestId, current: authority.current,
+										hangup: route.signal, interrupted, progress });
+								}),
+							}, output);
 							return { ...bridge, initialized: bridge.initialized.then(ok => ok || startupFailure()) };
 						} catch {
 							onFailure();

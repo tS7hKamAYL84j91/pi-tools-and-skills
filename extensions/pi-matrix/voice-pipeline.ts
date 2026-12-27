@@ -30,7 +30,7 @@ export function attachMatrixPipeline(client: MatrixClient, policy: RingPolicy, b
 	owner: Pick<VoiceOwner, "open">;
 	connect(join: TrustedLocalVoiceJoin, generation: string, signal: AbortSignal, lead: string): Promise<MatrixVoiceMedia>;
 	open(route: { id: string; signal: AbortSignal; authenticated(): boolean; revoke(): void;
-		caller: Readonly<{ roomId: string; operatorMxid: string; deviceId: string }> }, output: MatrixOutput): {
+		caller: Readonly<{ roomId: string; operatorMxid: string; deviceId: string; membershipEventId: string }> }, output: MatrixOutput): {
 		initialized: Promise<boolean>;
 		input(pcm: Buffer): boolean;
 		close(): Promise<void>;
@@ -59,7 +59,7 @@ export function attachMatrixPipeline(client: MatrixClient, policy: RingPolicy, b
 				|| target.leadMediaPeer === target.mediaPeer || entry.signal.aborted || grant.revoked.aborted) return;
 
 			const caller = target.mediaPeer, lead = target.leadMediaPeer;
-			const identity = Object.freeze({ roomId: receipt.roomId, operatorMxid: receipt.senderMxid, deviceId: receipt.authenticatedDeviceId });
+			const identity = Object.freeze({ roomId: receipt.roomId, operatorMxid: receipt.senderMxid, deviceId: receipt.authenticatedDeviceId, membershipEventId: receipt.membershipEventId });
 			return deps.owner.open((hooks) => {
 				const owner = new AbortController();
 				const signal = AbortSignal.any([owner.signal, entry.signal, grant.revoked]);

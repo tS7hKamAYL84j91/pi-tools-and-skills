@@ -1,3 +1,4 @@
+import { plainVoiceText, type PiRequest } from "./matrix-requests.ts";
 import { spawn } from "node:child_process";
 import { isAbsolute } from "node:path";
 import { voiceActivity } from "../lib/voice-activity.ts";
@@ -14,6 +15,7 @@ export interface LiveProvider {
 export function openLiveMedia(launch: LiveProvider, route: {
 	signal: AbortSignal; authenticated(): boolean; revoke(): void;
 	onFailure?(): void;
+	request?(req: PiRequest, interrupted: AbortSignal, progress: (text: string) => void): Promise<{ status: string; text: string }>;
 }, output: MatrixOutput) {
 	const valid = () => !route.signal.aborted && route.authenticated();
 	if (!valid() || !isAbsolute(launch.node) || !isAbsolute(launch.script) || !launch.script.endsWith(".ts")) throw new Error("Invalid live media binding");
@@ -21,15 +23,18 @@ export function openLiveMedia(launch: LiveProvider, route: {
 	try { apiKey = launch.readApiKey(); }
 	catch { throw new Error("Live credential unavailable"); }
 	if (typeof apiKey !== "string" || !apiKey || /[\s\0]/.test(apiKey) || !valid()) throw new Error("Live credential unavailable");
-	const child = spawn(launch.node, [launch.script], {
+	const child = spawn(launch.node, route.request ? [launch.script, "--pi"] : [launch.script], {
 		cwd: "/", env: { GEMINI_API_KEY: apiKey }, stdio: ["pipe", "pipe", "ignore"],
 	});
 	let signalReady: (ok: boolean) => void;
 	const ready = new Promise<boolean>(resolve => { signalReady = resolve; });
 	let initialized = false, stopped = false, turn = 0, queued = 0;
-	let cueing = false;
+	let cueing = false, listening = false;
+	let sequence = 0, actionTurn = 0, updateTurn = 0, requests = 0, pending = 0;
+	let update: string | undefined;
 	let stage: "idle" | "mic" | "reply" | "draining" = "idle";
 	let writer = new AbortController();
+	let playback = new AbortController();
 	let sending = Promise.resolve();
 	let tail = Buffer.alloc(0), previous: number | undefined;
 	let timeout = setTimeout(fail, 12000).unref();
@@ -54,7 +59,7 @@ export function openLiveMedia(launch: LiveProvider, route: {
 		if (stopped) return;
 		stop();
 		try { route.onFailure?.(); } catch { /* UI failures cannot block teardown. */ }
-		if (!initialized && route.onFailure) return; // Stage handles play-only failure before listen.
+		if (!listening && route.onFailure) return; // Stage handles play-only failure before listen.
 		if (!route.onFailure || !valid()) return route.revoke();
 		// Mute input immediately; serialize a local descending tone behind any in-flight write.
 		cueing = true;
@@ -75,16 +80,51 @@ export function openLiveMedia(launch: LiveProvider, route: {
 			if (!route.signal.aborted) route.revoke();
 		});
 	}
-	function send(type: string, pcm?: Buffer) {
-		const line = `${JSON.stringify({ type, turn, pcm: pcm?.toString("base64") })}\n`;
+	function send(type: string, pcm?: Buffer, fields?: object) {
+		const line = `${JSON.stringify({ type, turn, pcm: pcm?.toString("base64"), ...fields })}\n`;
 		if (stopped || !valid() || child.stdin.writableLength + line.length > 65536) return fail();
 		child.stdin.write(line);
+	}
+	function flushUpdate() {
+		if (!update || stopped || stage !== "idle" || !valid()) return;
+		updateTurn = ++turn;
+		writer = new AbortController();
+		tail = Buffer.alloc(0);
+		previous = undefined;
+		stage = "reply";
+		timeout = setTimeout(fail, 30000).unref();
+		send("update", undefined, { text: update });
+		update = undefined;
+	}
+	function request(msg: PiRequest) {
+		const { seq, kind, transcript, interpretation } = msg;
+		if (!route.request || stage !== "reply" || turn === updateTurn || pending || requests >= 8 || seq !== sequence + 1 ||
+			(kind !== "consult" && kind !== "request_action") || (kind === "request_action" && actionTurn === turn) ||
+			!plainVoiceText(transcript, 2048) || typeof interpretation !== "string" || interpretation.length > 1024) return fail();
+		if (kind === "request_action") actionTurn = turn;
+		requests++;
+		sequence = pending = seq;
+		const interrupted = playback.signal;
+		const progress = (text: string) => {
+			if (stopped || interrupted.aborted || !valid() || !plainVoiceText(text, 1024)) return;
+			update = text;
+			flushUpdate();
+		};
+		void route.request({ turn, seq, kind, transcript, interpretation }, interrupted, progress).then(({ status, text }) => {
+			if (stopped || interrupted.aborted || pending !== seq) return;
+			if (!valid() || !plainVoiceText(status, 32) || !plainVoiceText(text, 1024)) return fail();
+			pending = 0;
+			send("result", undefined, { seq, status, text });
+		}).catch(() => { if (!interrupted.aborted) fail(); });
 	}
 	const detector = voiceActivity({
 		onset() {}, resume() {},
 		interrupt() {
+			pending = requests = 0;
 			if (stage !== "idle") {
 				const old = turn;
+				playback.abort();
+				update = undefined;
 				writer.abort();
 				clearTimeout(timeout);
 				send("interrupt");
@@ -92,6 +132,7 @@ export function openLiveMedia(launch: LiveProvider, route: {
 				sending = sending.then(async () => { if (!stopped && valid()) await output.clear(old); }).catch(fail);
 			}
 			turn++;
+			playback = new AbortController();
 			writer = new AbortController();
 			tail = Buffer.alloc(0);
 			previous = undefined;
@@ -137,7 +178,7 @@ export function openLiveMedia(launch: LiveProvider, route: {
 			if (!pcm) {
 				if (previous === undefined || !valid()) return fail();
 				await output.drain(id, signal);
-				if (!signal.aborted) stage = "idle";
+				if (!signal.aborted) { stage = "idle"; flushUpdate(); }
 			}
 		}).catch(() => { if (!signal.aborted) fail(); });
 	}
@@ -152,6 +193,7 @@ export function openLiveMedia(launch: LiveProvider, route: {
 				return signalReady(true);
 			}
 			if (!initialized || !Number.isSafeInteger(msg.turn) || msg.turn < 1 || msg.turn > turn) return fail();
+			if (msg.type === "request" && fields === 6 && msg.turn === turn) return request(msg);
 			if (msg.type === "audio" && fields === 3) {
 				const pcm = decodeCanonicalBase64(msg.pcm);
 				if (!pcm?.length || pcm.length % 2 || pcm.length > 48000) return fail();
@@ -161,7 +203,7 @@ export function openLiveMedia(launch: LiveProvider, route: {
 			}
 			if (fields !== 2 || (msg.type !== "complete" && msg.type !== "error")) return fail();
 			if (msg.turn < turn) return;
-			if (stage !== "reply" || msg.type === "error") return fail();
+			if (stage !== "reply" || pending || msg.type === "error") return fail();
 			clearTimeout(timeout);
 			stage = "draining";
 			enqueue();
@@ -171,7 +213,7 @@ export function openLiveMedia(launch: LiveProvider, route: {
 	child.stdout.on("end", fail);
 	route.signal.addEventListener("abort", stop, { once: true });
 	return {
-		initialized: ready,
+		initialized: ready.then(ok => listening = ok && !stopped),
 		input(pcm: Buffer) {
 			if (cueing) return valid();
 			if (!initialized || stopped || !valid()) return false;
