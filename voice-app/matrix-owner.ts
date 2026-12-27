@@ -22,6 +22,8 @@ type OwnerOptions = MatrixTransport & {
 	admission: { signal: AbortSignal; current(): boolean };
 	readAuthorization(signal: AbortSignal): Promise<string | undefined>;
 	brokerDrained(): Promise<boolean>;
+	/** Opt-in live-TS lease renewal: verify renew frames on the same socket and extend the media deadline. */
+	renewableLease?: boolean;
 }
 
 /** Explicit private wrapper entry. Registration alone never contacts the broker, server or credential owner. */
@@ -32,6 +34,9 @@ export function installMatrixVoiceOwner(pi: ExtensionAPI, options: OwnerOptions)
 	if (speech && (speech.policy !== "matrix-jim-v1" || speech.sessionId !== sessionId ||
 		speech.roomId !== roomId || speech.operatorMxid !== operatorMxid)) throw new Error("Mismatched speech authority");
 	const { liveProvider, pipeline, participant } = options;
+	// Opt-in renewal is live-TS only and must be pinned to an authenticated live transport at install.
+	const renewableLease = options.renewableLease === true;
+	if (renewableLease && (!liveProvider || !options.model)) throw new Error("Renewal requires pinned live transport");
 	const launch = "node" in participant
 		? { executable: participant.node, args: [participant.script] }
 		: { executable: participant.python, args: ["-IB", participant.script] };
@@ -112,7 +117,7 @@ export function installMatrixVoiceOwner(pi: ExtensionAPI, options: OwnerOptions)
 					stage.noteStage("receipt_filtered");
 					return;
 				}
-				const grant = await createUnixTrustedLocalBroker(leaseSocket, target).issueTrustedLocalGrant(binding, revoked);
+				const grant = await createUnixTrustedLocalBroker(leaseSocket, target, renewableLease).issueTrustedLocalGrant(binding, revoked);
 				if (!grant) { stage.noteStage("lease_denied"); return; }
 				return { ...grant, target };
 			} };

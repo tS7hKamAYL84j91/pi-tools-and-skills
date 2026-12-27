@@ -78,13 +78,14 @@ function parseJsonObject(bytes: Buffer, utf8: TextDecoder): Record<string, unkno
 	} catch { return undefined; }
 }
 
-function parseGrantFrame(value: Record<string, unknown>, binding: Binding, target?: Target) {
+function parseGrantFrame(value: Record<string, unknown>, binding: Binding, target?: Target, renewable = false) {
 	const { leaseId, liveUntil } = value;
 	if (value.type !== "grant" || typeof leaseId !== "string" || !ID_RE.test(leaseId)) return;
 	const now = Date.now();
 	if (liveUntil !== undefined) {
-		if (typeof liveUntil !== "number" || !Number.isSafeInteger(liveUntil) || !(now < liveUntil && liveUntil <= now + 300_000)) return;
-	} else if (target) return;
+		const maxLeadMs = renewable ? 60_000 : 300_000;
+		if (typeof liveUntil !== "number" || !Number.isSafeInteger(liveUntil) || !(now < liveUntil && liveUntil <= now + maxLeadMs)) return;
+	} else if (target || renewable) return;
 
 	const r = isPlainObject(value.receipt) ? value.receipt : undefined;
 	const j = isPlainObject(value.join) ? value.join : undefined;
@@ -194,7 +195,7 @@ export async function getUnixTrustedLocalTarget(socketPath: string, binding: Bin
 }
 
 /** @public Private same-UID Unix lease broker: streams one NDJSON grant then revocation. */
-export function createUnixTrustedLocalBroker(socketPath: string, preassigned?: Target): TrustedLocalRingBroker {
+export function createUnixTrustedLocalBroker(socketPath: string, preassigned?: Target, renewable = false): TrustedLocalRingBroker {
 	const target = preassigned && { ...preassigned };
 	let occupied = false;
 	return {
@@ -214,6 +215,7 @@ export function createUnixTrustedLocalBroker(socketPath: string, preassigned?: T
 				let handle: ReturnType<typeof openUnixPost> | undefined;
 				const revoked = new AbortController();
 				const utf8 = new TextDecoder("utf-8", { fatal: true });
+				let renewal: { expectedSequence: number; cap: number; liveUntil: number } | undefined;
 				const stop = (reason: "disconnected" | "revoked" | "invalid-control" = "disconnected") => {
 					if (closed) return;
 					closed = true;
@@ -226,17 +228,34 @@ export function createUnixTrustedLocalBroker(socketPath: string, preassigned?: T
 					const value = parseJsonObject(line, utf8);
 					if (!value) return stop();
 					if (frame) {
-						return stop(value.type === "revoke" && value.leaseId === frame.leaseId && value.sessionId === frame.receipt.sessionId
-							? "revoked" : "invalid-control");
+						if (value.type === "revoke" && value.leaseId === frame.leaseId && value.sessionId === frame.receipt.sessionId) return stop("revoked");
+						if (renewal && value.type === "renew" && Object.keys(value).length === 5) {
+							const until = value.liveUntil;
+							if (value.leaseId === frame.leaseId && value.sessionId === frame.receipt.sessionId
+								&& typeof until === "number" && Number.isSafeInteger(until)
+								&& Number.isInteger(value.sequence) && value.sequence === renewal.expectedSequence
+								&& Date.now() < renewal.liveUntil && until > renewal.liveUntil
+								&& until <= Date.now() + 60_000 && until <= renewal.cap) {
+								renewal.expectedSequence += 1;
+								renewal.liveUntil = until;
+								return;
+							}
+						}
+						return stop("invalid-control");
 					}
-					const next = parseGrantFrame(value, requestBinding, target);
+					const next = parseGrantFrame(value, requestBinding, target, renewable);
 					const releaseIds = next && retainIds(socketPath, socketIdentity, next.leaseId, next.receipt);
 					if (!next || !releaseIds) return stop();
 					frame = next;
+					if (renewable && frame.liveUntil !== undefined) {
+						renewal = { expectedSequence: 1, cap: frame.receipt.verifiedAt + 600_000, liveUntil: frame.liveUntil };
+					}
 					handle?.clearTimer();
 					let leaving: Promise<void> | undefined;
 					resolve({
-						receipt: next.receipt, join: next.join, revoked: revoked.signal, liveUntil: next.liveUntil,
+						receipt: next.receipt, join: next.join, revoked: revoked.signal,
+						liveUntil: next.liveUntil,
+						...(renewal ? { currentDeadline: () => renewal?.liveUntil } : {}),
 						leave() {
 							stop();
 							leaving ??= leaveLease(socketPath, socketIdentity, next.leaseId).then(() => { releaseIds(); occupied = false; });

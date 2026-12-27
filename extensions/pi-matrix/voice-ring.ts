@@ -59,6 +59,7 @@ export interface TrustedLocalRingBroker {
 type TrustedLocalRingGrant = RingGrant<TrustedLocalVoiceJoin> & {
 	readonly receipt: LocalReceipt;
 	readonly liveUntil?: number;
+	readonly currentDeadline?: () => number | undefined;
 	readonly canJoin?: () => boolean;
 	readonly target?: {
 		readonly sessionId: string; readonly sfuUrl: string; readonly sfuRoom: string;
@@ -164,7 +165,8 @@ function validateLocalReceipt(
 	if (!trustedLocalSfu) return !("policy" in grant.join);
 	if (!("receipt" in grant) || !("policy" in grant.join) || grant.join.policy !== "trusted-local-sfu"
 		|| !matchesTrustedLocalSfu(grant.join.url, trustedLocalSfu)) return false;
-	const { receipt, target, liveUntil } = grant;
+	const { receipt, target } = grant;
+	const liveUntil = grant.currentDeadline?.() ?? grant.liveUntil;
 	const now = Date.now();
 	if (trustedLocalSfu.sfuRoom === undefined && (!target || trustedLocalSfu.peerIdentity !== "msc4195"
 		|| typeof liveUntil !== "number" || !Number.isSafeInteger(liveUntil) || liveUntil <= now || liveUntil - now > 300_000
@@ -441,7 +443,15 @@ export function attachMatrixRtcRingAdmission(
 					signal,
 				);
 				if (!call.lead || !valid() || !checkReceipt() || !("receipt" in grant) || grant.liveUntil === undefined) return stage("lead_join_failed");
-				call.liveTimer = setTimeout(invalidate, grant.liveUntil - Date.now()).unref();
+				const joined = call;
+				const initial = grant.liveUntil;
+				const checkDeadline = () => {
+					if (active !== joined) return;
+					const remaining = (grant.currentDeadline?.() ?? initial) - Date.now();
+					if (remaining <= 0) return invalidate();
+					joined.liveTimer = setTimeout(checkDeadline, remaining).unref();
+				};
+				checkDeadline();
 			}
 			const handle = voice.accept(caller, grant.join, invalidate, readyBy, target?.sfuRoom);
 			if (active !== call) handle?.hangup();

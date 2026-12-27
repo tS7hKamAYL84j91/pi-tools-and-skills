@@ -315,3 +315,106 @@ it("legacy unpinned requests accept a grant without liveUntil", async () => {
 	expect(grant?.liveUntil).toBeUndefined();
 	await grant?.leave();
 });
+
+function renewFrame(stream: { frame: ReturnType<typeof grantFor> }, overrides: Record<string, unknown> = {}) {
+	const { frame } = stream;
+	return { type: "renew", leaseId: frame.leaseId, sessionId: frame.receipt.sessionId, sequence: 1, liveUntil: Date.now() + 20_000, ...overrides };
+}
+
+it.each([
+	["extra field", (frame: ReturnType<typeof grantFor>, _base: number) => ({ ...renewFrame({ frame }), extra: true })],
+	["wrong sequence", (frame: ReturnType<typeof grantFor>, _base: number) => ({ ...renewFrame({ frame }), sequence: 2 })],
+	["non-extending", (frame: ReturnType<typeof grantFor>, base: number) => ({ ...renewFrame({ frame }), liveUntil: base })],
+	["too far ahead", (frame: ReturnType<typeof grantFor>, _base: number) => ({ ...renewFrame({ frame }), liveUntil: Date.now() + 70_000 })],
+	["beyond cap", (frame: ReturnType<typeof grantFor>, _base: number) => ({ ...renewFrame({ frame }), liveUntil: frame.receipt.verifiedAt + 600_001 })],
+	["wrong lease", (frame: ReturnType<typeof grantFor>, _base: number) => ({ ...renewFrame({ frame }), leaseId: "other" })],
+	["wrong session", (frame: ReturnType<typeof grantFor>, _base: number) => ({ ...renewFrame({ frame }), sessionId: "other-session" })],
+] as const)("failed renewal %s revokes the renewable lease", async (_name, change) => {
+	const f = await fixture();
+	const t0 = Date.now();
+	f.mode.liveUntil = t0 + 10_000;
+	const grant = await issue(createUnixTrustedLocalBroker(f.path, undefined, true));
+	if (!grant) throw new Error("missing fixture grant");
+	const stream = f.streams[0];
+	if (!stream) throw new Error("missing fixture stream");
+	const base = grant.liveUntil ?? t0 + 10_000;
+	const renew = change(stream.frame, base);
+	stream.res.write(`${JSON.stringify(renew)}\n`);
+	await vi.waitFor(() => expect(grant.revoked.reason).toBe("invalid-control"), { interval: 1 });
+	expect(grant.revoked.aborted).toBe(true);
+	await grant.leave();
+});
+
+it("renewable rejects an initial liveUntil beyond 60s", async () => {
+	const f = await fixture();
+	f.mode.liveUntil = Date.now() + 120_000;
+	const broker = createUnixTrustedLocalBroker(f.path, undefined, true);
+	await expect(issue(broker)).rejects.toThrow("did not confirm denial or teardown");
+	expect(await issue(broker)).toBeUndefined();
+});
+
+it("non-renewable broker revokes on any renew frame", async () => {
+	const f = await fixture();
+	const grant = await issue(f.broker);
+	if (!grant) throw new Error("missing fixture grant");
+	const stream = f.streams[0];
+	if (!stream) throw new Error("missing fixture stream");
+	stream.res.write(`${JSON.stringify(renewFrame(stream))}\n`);
+	await vi.waitFor(() => expect(grant.revoked.reason).toBe("invalid-control"), { interval: 1 });
+	await grant.leave();
+});
+
+it("currentDeadline survives {...grant} spreads and reflects renewed deadlines while liveUntil snapshots", async () => {
+	const f = await fixture();
+	const t0 = Date.now();
+	f.mode.liveUntil = t0 + 10_000;
+	const grant = await issue(createUnixTrustedLocalBroker(f.path, undefined, true));
+	if (!grant) throw new Error("missing fixture grant");
+	const spread = { ...grant };
+	const stream = f.streams[0];
+	if (!stream) throw new Error("missing fixture stream");
+	expect(spread.currentDeadline?.()).toBe(t0 + 10_000);
+	stream.res.write(`${JSON.stringify(renewFrame(stream, { sequence: 1, liveUntil: t0 + 20_000 }))}\n`);
+	await vi.waitFor(() => expect(spread.currentDeadline?.()).toBe(t0 + 20_000), { interval: 1 });
+	expect(spread.liveUntil).toBe(t0 + 10_000);
+	await grant.leave();
+});
+
+it("extends to exactly 600s but not a millisecond beyond, even inside the sliding window", async () => {
+	vi.useFakeTimers({ toFake: ["Date"] });
+	try {
+		const f = await fixture();
+		const t0 = Date.now();
+		f.mode.liveUntil = t0 + 60_000;
+		const grant = await issue(createUnixTrustedLocalBroker(f.path, undefined, true));
+		if (!grant) throw new Error("missing fixture grant");
+		const stream = f.streams[0]!;
+		for (let sequence = 1; sequence <= 18; sequence++) {
+			vi.setSystemTime(t0 + sequence * 30_000);
+			const liveUntil = Date.now() + 60_000;
+			stream.res.write(JSON.stringify(renewFrame(stream, { sequence, liveUntil })) + "\n");
+			await vi.waitFor(() => expect(grant.currentDeadline?.()).toBe(liveUntil), { interval: 1 });
+		}
+		vi.setSystemTime(t0 + 570_000);
+		stream.res.write(JSON.stringify(renewFrame(stream, { sequence: 19, liveUntil: t0 + 600_001 })) + "\n");
+		await vi.waitFor(() => expect(grant.revoked.reason).toBe("invalid-control"), { interval: 1 });
+		await grant.leave();
+	} finally { vi.useRealTimers(); }
+});
+
+it("renew after current expiry revokes", async () => {
+	vi.useFakeTimers({ toFake: ["Date"] });
+	try {
+		const f = await fixture();
+		const t0 = Date.now();
+		f.mode.liveUntil = t0 + 10_000;
+		const grant = await issue(createUnixTrustedLocalBroker(f.path, undefined, true));
+		if (!grant) throw new Error("missing fixture grant");
+		vi.setSystemTime(t0 + 15_000);
+		const stream = f.streams[0];
+		if (!stream) throw new Error("missing fixture stream");
+		stream.res.write(`${JSON.stringify(renewFrame(stream, { liveUntil: t0 + 20_000 }))}\n`);
+		await vi.waitFor(() => expect(grant.revoked.reason).toBe("invalid-control"), { interval: 1 });
+		await grant.leave();
+	} finally { vi.useRealTimers(); }
+});
