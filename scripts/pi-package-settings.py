@@ -185,7 +185,8 @@ def main() -> None:
             paths = {os.path.join(root, pattern.removesuffix("/**")) for pattern in PACKAGE_EXTENSIONS}
             if cleaning:
                 paths.update(os.path.join(ext, package) for package in LEGACY_CLEANUP_DIRS | RETIRED_PACKAGES)
-            remove_sources(settings, "extensions", directory, {ext} | paths)
+            entrypoints = {os.path.join(path, "index.ts") for path in paths}
+            remove_sources(settings, "extensions", directory, {ext} | paths | entrypoints)
 
     os.makedirs(directory, exist_ok=True)
     save_settings(path, settings)

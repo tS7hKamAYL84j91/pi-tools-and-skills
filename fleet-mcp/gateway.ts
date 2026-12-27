@@ -345,23 +345,25 @@ export class FleetGateway {
 		if (messageIds.length > this.config.limits.maxAckIds) throw new FleetError("INVALID_ARGUMENT");
 		if (messageIds.some((id) => !/^[A-Za-z0-9._-]+\.json$/.test(id))) throw new FleetError("INVALID_ARGUMENT");
 
-		return this.state.update(async (state) => {
+		return this.state.update(async (state, checkpoint) => {
 			const ownerId = this.ownerId(state.registrations);
 			const owner = requireExternalOwner(await this.backendAgents(), ownerId, this.config);
 			const ownerKey = JSON.stringify([this.config.principal, ownerId]);
 			const acknowledged = state.acknowledged.get(ownerKey) ?? new Set<string>();
-			const results = messageIds.map((messageId) => {
-				if (acknowledged.has(messageId)) return { message_id: messageId, acknowledged: true };
-				// Targeted check: does this exact message exist in the pending inbox,
-				// without parsing the whole mailbox?
-				if (!this.backend.hasPending(owner, messageId)) return { message_id: messageId, acknowledged: false };
-				try { this.backend.ack(owner, messageId); }
-				catch { throw new FleetError("BACKEND_UNAVAILABLE", true); }
-				acknowledged.add(messageId);
-				return { message_id: messageId, acknowledged: true };
-			});
 			state.acknowledged.set(ownerKey, acknowledged);
-			return results;
+			try {
+				return messageIds.map((messageId) => {
+					if (!acknowledged.has(messageId) && this.backend.hasPending(owner, messageId)) {
+						this.backend.ack(owner, messageId);
+						acknowledged.add(messageId);
+					}
+					return { message_id: messageId, acknowledged: acknowledged.has(messageId) };
+				});
+			} catch {
+				// A prior rename already succeeded; preserve its receipt for batch retries.
+				await checkpoint();
+				throw new FleetError("BACKEND_UNAVAILABLE", true);
+			}
 		});
 	}
 

@@ -1,5 +1,5 @@
 import type { AddressInfo } from "node:net";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -84,6 +84,24 @@ describe("fleet MCP architecture", () => {
 			expect(parse.mock.calls.filter(([raw]) => raw.includes("page-fixture-")).map(([raw]) => JSON.parse(raw).text))
 				.toEqual(["page-fixture-1", "page-fixture-3"]);
 		} finally { parse.mockRestore(); }
+	});
+
+	it("retains successful acknowledgements when a later move fails and the batch is retried", async () => {
+		const shared = await workspace();
+		const config = shared.config("reader");
+		const reader = await gateway(config);
+		const owner = await reader.register("test", "reader");
+		const inbox = join(shared.root, "mail", owner.agent_id, "inbox");
+		const ids = ["a.json", "b.json"];
+		for (const id of ids) {
+			await writeFile(join(inbox, "new", id), JSON.stringify({ from: "writer", text: id }), { mode: 0o600 });
+		}
+		const conflict = join(inbox, "cur", "b.json");
+		await mkdir(conflict);
+		await expect(reader.ack("test", ids)).rejects.toMatchObject({ code: "BACKEND_UNAVAILABLE" });
+		await rm(conflict, { recursive: true });
+		const restarted = await gateway(config);
+		expect(await restarted.ack("test", ids)).toEqual(ids.map(message_id => ({ message_id, acknowledged: true })));
 	});
 
 	it("uses configured principals rather than caller-selected identities", async () => {

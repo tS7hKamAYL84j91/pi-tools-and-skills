@@ -275,6 +275,14 @@ describeIfPython("setup-pi package wiring", () => {
 		expect(readSettings().extensions).toEqual([join(extensionsDir, "pi-matrix")]);
 	});
 
+	it.each(["clean", "register"] as const)("normalizes direct filtered entrypoints on %s", action => {
+		const entries = ["pi-tools-and-skills", "tools-and-skills", "other"].map(dir =>
+			relative(dirname(settingsPath), join(tmpDir, dir, "extensions", "pi-goal", "index.ts")));
+		writeFileSync(settingsPath, JSON.stringify({ extensions: entries }));
+		runSettingsHelper(action);
+		expect(readSettings().extensions).toEqual([entries[2]]);
+	});
+
 	it("cleans local sources in relative string and object forms while preserving unrelated and remote entries", () => {
 		const base = dirname(settingsPath);
 		const goalModern = join(packageDir, "extensions", "pi-goal");
