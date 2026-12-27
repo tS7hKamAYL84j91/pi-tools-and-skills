@@ -122,14 +122,21 @@ export function stageMatrixVoice(pi: ExtensionAPI, options: {
 						ctx.sessionManager.getSessionId() === pin.sessionId } : undefined;
 					if (live) {
 						if (!authority) throw new Error("Missing live media authority");
-						return openLiveMedia(live, {
-							signal: route.signal, authenticated: authority.current,
-							revoke() {
-								route.revoke();
-								noteStage("media_failed");
-								ctx.ui.notify("Live voice unavailable or overloaded. Call stopped; text remains available.", "error");
-							},
-						}, output);
+						const onFailure = () => {
+							noteStage("media_failed");
+							ctx.ui.notify("Live voice unavailable or overloaded. Call stopped; text remains available.", "error");
+						};
+						const startupFailure = async () => {
+							if (authority.current()) await output.failureCue?.();
+							return false;
+						};
+						try {
+							const bridge = openLiveMedia(live, { signal: route.signal, authenticated: authority.current, revoke: route.revoke, onFailure }, output);
+							return { ...bridge, initialized: bridge.initialized.then(ok => ok || startupFailure()) };
+						} catch {
+							onFailure();
+							return { initialized: startupFailure(), input: () => false, async close() {} };
+						}
 					}
 					if (!pipeline) throw new Error("Missing local pipeline");
 					const port = open(ctx, { sessionId, routeId: route.id, signal: route.signal, authenticated }, authority);

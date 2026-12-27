@@ -43,7 +43,7 @@ export function matrixParticipant(launch: { node: string; script: string } | { p
 				if (closed || pending) return fail(unavailable());
 				const timeout = setTimeout(stop, 1900).unref();
 				pending = { turn, done() { clearTimeout(timeout); done(); }, reject(err) { clearTimeout(timeout); fail(err); } };
-				write({ kind, seq: ++sequence, turn, pcm: pcm.toString("base64") });
+				write({ kind, seq: ++sequence, turn, ...(kind === "failure" ? {} : { pcm: pcm.toString("base64") }) });
 			});
 		}
 
@@ -68,6 +68,7 @@ export function matrixParticipant(launch: { node: string; script: string } | { p
 						drain(turn, cancel) { cancel.throwIfAborted(); return command("drain", turn); },
 						clear: (turn) => command("clear", turn),
 						readyCue: () => { if (cueReady) write({ kind: "cue" }); },
+						failureCue: frame.failureCue === true && "node" in launch ? () => command("failure", 1) : undefined,
 						async close() { stop(); if (!await exited) throw unavailable(); },
 					});
 				} else if (frame.kind === "mic" && sample) {

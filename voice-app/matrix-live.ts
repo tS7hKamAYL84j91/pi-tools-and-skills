@@ -13,6 +13,7 @@ export interface LiveProvider {
 /** One private provider pipe per admitted call. No Matrix join, Pi text or tools. */
 export function openLiveMedia(launch: LiveProvider, route: {
 	signal: AbortSignal; authenticated(): boolean; revoke(): void;
+	onFailure?(): void;
 }, output: MatrixOutput) {
 	const valid = () => !route.signal.aborted && route.authenticated();
 	if (!valid() || !isAbsolute(launch.node) || !isAbsolute(launch.script) || !launch.script.endsWith(".ts")) throw new Error("Invalid live media binding");
@@ -26,6 +27,7 @@ export function openLiveMedia(launch: LiveProvider, route: {
 	let signalReady: (ok: boolean) => void;
 	const ready = new Promise<boolean>(resolve => { signalReady = resolve; });
 	let initialized = false, stopped = false, turn = 0, queued = 0;
+	let cueing = false;
 	let stage: "idle" | "mic" | "reply" | "draining" = "idle";
 	let writer = new AbortController();
 	let sending = Promise.resolve();
@@ -51,7 +53,27 @@ export function openLiveMedia(launch: LiveProvider, route: {
 	function fail() {
 		if (stopped) return;
 		stop();
-		route.revoke();
+		try { route.onFailure?.(); } catch { /* UI failures cannot block teardown. */ }
+		if (!initialized && route.onFailure) return; // Stage handles play-only failure before listen.
+		if (!route.onFailure || !valid()) return route.revoke();
+		// Mute input immediately; serialize a local descending tone behind any in-flight write.
+		cueing = true;
+		const deadline = setTimeout(() => { if (!route.signal.aborted) route.revoke(); }, 1200).unref();
+		sending = sending.then(async () => {
+			if (turn && valid()) await output.clear(turn);
+			const id = turn + 1;
+			for (let frame = 0; frame < 14; frame++) {
+				if (!valid()) return;
+				const pcm = Buffer.alloc(1920);
+				const hz = frame < 6 ? 700 : frame < 8 ? 0 : 350;
+				for (let i = 0; i < 960; i++) pcm.writeInt16LE(Math.round(4000 * Math.sin(2 * Math.PI * hz * i / 48000)), i * 2);
+				await output.capture(id, pcm, route.signal);
+			}
+			if (valid()) await output.drain(id, route.signal);
+		}).catch(() => {}).finally(() => {
+			clearTimeout(deadline);
+			if (!route.signal.aborted) route.revoke();
+		});
 	}
 	function send(type: string, pcm?: Buffer) {
 		const line = `${JSON.stringify({ type, turn, pcm: pcm?.toString("base64") })}\n`;
@@ -151,9 +173,10 @@ export function openLiveMedia(launch: LiveProvider, route: {
 	return {
 		initialized: ready,
 		input(pcm: Buffer) {
+			if (cueing) return valid();
 			if (!initialized || stopped || !valid()) return false;
 			detector.frame(pcm, stage === "reply" || stage === "draining", Date.now());
-			return !stopped;
+			return !stopped || cueing;
 		},
 		async close() {
 			stop();

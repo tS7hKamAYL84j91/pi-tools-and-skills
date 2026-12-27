@@ -15,6 +15,7 @@ export interface MatrixOutput {
 	capture(turn: number, pcm: Buffer, signal: AbortSignal): Promise<void>;
 	drain(turn: number, signal: AbortSignal): Promise<void>;
 	clear(turn: number): Promise<void>;
+	failureCue?(): Promise<void>;
 }
 
 export interface MatrixVoiceMedia extends MatrixOutput {
@@ -88,7 +89,7 @@ export function attachMatrixPipeline(client: MatrixClient, policy: RingPolicy, b
 					};
 					if (!authenticated()) throw new Error();
 					pipe = deps.open({ id, signal, caller: identity, authenticated, revoke: () => owner.abort() }, {
-						capture: media.capture.bind(media), drain: media.drain.bind(media), clear: media.clear.bind(media),
+						capture: media.capture.bind(media), drain: media.drain.bind(media), clear: media.clear.bind(media), failureCue: media.failureCue?.bind(media),
 					});
 					if (!await pipe.initialized || !authenticated() || Date.now() >= readyBy) throw new Error();
 					media.listen(() => { if (!authenticated()) owner.abort(); }, (frame) => {
