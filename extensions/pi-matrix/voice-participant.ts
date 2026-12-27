@@ -1,14 +1,19 @@
+import { spawn } from "node:child_process";
 import { isAbsolute } from "node:path";
 import { attachBoundedLineReader, decodeCanonicalBase64, spawnIsolatedPython } from "./primitives.ts";
 import type { MatrixVoiceMedia } from "./voice-pipeline.ts";
 import type { TrustedLocalVoiceJoin } from "./voice-stdio.ts";
 
 /** Private participant child; the only media process given the scoped join. */
-export function matrixParticipant(python: string, script: string) {
-	if (!isAbsolute(python) || !isAbsolute(script)) throw new Error("Unpinned participant");
+export function matrixParticipant(launch: { node: string; script: string } | { python: string; script: string }) {
+	const { script } = launch;
+	const executable = "node" in launch ? launch.node : launch.python;
+	if (!isAbsolute(executable) || !isAbsolute(script) || ("node" in launch && !script.endsWith(".ts"))) throw new Error("Unpinned participant");
 	return (join: TrustedLocalVoiceJoin, generation: string, signal: AbortSignal, lead: string) => new Promise<MatrixVoiceMedia>((resolve, reject) => {
 		signal.throwIfAborted();
-		const child = spawnIsolatedPython(python, ["-IB", script, "--trusted-local-sfu"]);
+		const child = "node" in launch
+			? spawn(executable, [script, "--trusted-local-sfu"], { cwd: "/", env: {}, stdio: ["pipe", "pipe", "ignore"] })
+			: spawnIsolatedPython(executable, ["-IB", script, "--trusted-local-sfu"]);
 		const unavailable = () => new Error("Matrix participant unavailable");
 		let closed = false, ready = false, sequence = 0, cueReady = false;
 		let changed: (() => void) | undefined;

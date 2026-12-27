@@ -9,20 +9,15 @@ import { prepareOwnedLocalMatrixVoice } from "../extensions/pi-matrix/voice-owne
 import { msc4195MediaPeer, type TrustedLocalRingBroker } from "../extensions/pi-matrix/voice-ring.ts";
 import { reserveVoiceDevice } from "../extensions/pi-matrix/voice-runtime.ts";
 import { matchesTrustedLocalSfu } from "../extensions/pi-matrix/voice-stdio.ts";
-import { stageMatrixVoice, type AuthenticatedSpeechPin } from "./matrix.ts";
+import { stageMatrixVoice, type AuthenticatedSpeechPin, type MatrixTransport } from "./matrix.ts";
 
-import type { LiveProvider } from "./matrix-live.ts";
-
-interface OwnerOptions {
+type OwnerOptions = MatrixTransport & {
 	workspace: string; sessionId: string; model?: VoiceModelPin;
 	homeserver: string; roomId: string; operatorMxid: string;
 	/** Optional additional pin. The issuer receipt must always match the exact live membership device. */
 	operatorDeviceId?: string;
 	authenticatedSpeech?: AuthenticatedSpeechPin;
 	botMxid: string; voiceDeviceId: string; sfuUrl: string; leaseSocket: string;
-	liveProvider?: LiveProvider;
-	participant: { python: string; script: string };
-	pipeline: { python: string; script: string; bundle: string };
 	/** Private owner capabilities, never populated from settings, messages or model input. */
 	admission: { signal: AbortSignal; current(): boolean };
 	readAuthorization(signal: AbortSignal): Promise<string | undefined>;
@@ -36,8 +31,10 @@ export function installMatrixVoiceOwner(pi: ExtensionAPI, options: OwnerOptions)
 	const speech = options.authenticatedSpeech && Object.freeze({ ...options.authenticatedSpeech });
 	if (speech && (speech.policy !== "matrix-jim-v1" || speech.sessionId !== sessionId ||
 		speech.roomId !== roomId || speech.operatorMxid !== operatorMxid)) throw new Error("Mismatched speech authority");
-	const participant = { ...options.participant }, pipeline = { ...options.pipeline };
-	const liveProvider = options.liveProvider && Object.freeze({ ...options.liveProvider });
+	const { liveProvider, pipeline, participant } = options;
+	const launch = "node" in participant
+		? { executable: participant.node, args: [participant.script] }
+		: { executable: participant.python, args: ["-IB", participant.script] };
 	if (liveProvider && !speech) throw new Error("Live media requires authenticated speech");
 	const model = options.model === undefined ? undefined : normalizeVoiceModelPin(options.model);
 	const leadMemberId = `${botMxid}:${voiceDeviceId}`;
@@ -48,14 +45,18 @@ export function installMatrixVoiceOwner(pi: ExtensionAPI, options: OwnerOptions)
 		!leadMediaPeer || !matchesTrustedLocalSfu(sfuUrl, trustedLocalSfu) || !/^![^\s]+$/.test(roomId) ||
 		![botMxid, operatorMxid].every(m => /^@[^:\s]+:[^\s]+$/.test(m)) || botMxid === operatorMxid ||
 		![sessionId, voiceDeviceId].every(s => s?.trim()) || (operatorDeviceId !== undefined && !operatorDeviceId.trim()) ||
-		![workspace, leaseSocket, participant.python, participant.script, pipeline.python, pipeline.script, pipeline.bundle,
-			...(liveProvider ? [liveProvider.python, liveProvider.script] : [])]
+		![workspace, leaseSocket, launch.executable, participant.script,
+			...(liveProvider ? [liveProvider.node, liveProvider.script] : [pipeline.python, pipeline.script, pipeline.bundle])]
 			.every(p => isAbsolute(p) && normalize(p) === p && !p.includes("\0"))) throw new Error("Invalid owner pins");
 	const manager = createVoiceManager();
 	const owner = { isIdle: manager.isIdle, open: (launch: Parameters<typeof manager.open>[0]) => manager.open(launch, {
 		current: () => true, reasoning: { close() {}, answer() { throw new Error("Lease only"); } },
 	}) };
-	const stage = stageMatrixVoice(pi, { sessionId, owner, pipeline, participant, liveProvider, pinModel: model !== undefined });
+	const transport: MatrixTransport = options.liveProvider
+		? { liveProvider: options.liveProvider, participant: options.participant }
+		: { pipeline: options.pipeline, participant: options.participant };
+	const stage = stageMatrixVoice(pi, { ...transport, sessionId, owner, pinModel: model !== undefined });
+	const bundle = pipeline?.bundle;
 	let lifetime: AbortController | undefined;
 	let retired = false;
 	let starting = false;
@@ -95,7 +96,10 @@ export function installMatrixVoiceOwner(pi: ExtensionAPI, options: OwnerOptions)
 					"While armed, verified calls from the pinned account in the private room submit speech as normal input to this Pi, including action requests. Not a sandbox: a verified microphone can capture bystanders or echo. Normal action-specific approvals still apply. Replies play aloud.", { signal })
 				: await ctx.ui.confirm("Arm reviewed Matrix voice?", "Only the pinned private room and caller device. Review every transcript. Replies are spoken aloud. Normal Pi permissions apply.", { signal });
 			if (!confirmed || !valid()) return false;
-			checkBundle(pipeline.bundle);
+			if (!liveProvider) {
+				if (!bundle) return false;
+				checkBundle(bundle);
+			}
 			release = reserveVoiceDevice(owner, botMxid, voiceDeviceId);
 			if (!release || !await hasPrivateVoiceLeaseSocket(leaseSocket) || !valid()) return false;
 			const broker: TrustedLocalRingBroker = { async issueTrustedLocalGrant(binding, revoked) {
@@ -117,7 +121,7 @@ export function installMatrixVoiceOwner(pi: ExtensionAPI, options: OwnerOptions)
 			prepared = await prepareOwnedLocalMatrixVoice({ enabled: true, signal, owner, broker,
 				policy: { roomId, operatorMxid, operatorDeviceId, botMxid, trustedSenders: [operatorMxid], trustedLocalSfu },
 				device: { homeserver, deviceId: voiceDeviceId, accessToken },
-				launch: { executable: participant.python, args: ["-IB", participant.script] },
+				launch,
 			});
 			const session = prepared?.bootstrap.getSession(workspace);
 			if (!session) return false;

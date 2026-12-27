@@ -1,10 +1,11 @@
+import { spawn } from "node:child_process";
 import { isAbsolute } from "node:path";
 import { voiceActivity } from "../lib/voice-activity.ts";
-import { attachBoundedLineReader, decodeCanonicalBase64, spawnIsolatedPython } from "../extensions/pi-matrix/primitives.ts";
+import { attachBoundedLineReader, decodeCanonicalBase64 } from "../extensions/pi-matrix/primitives.ts";
 import type { MatrixOutput } from "../extensions/pi-matrix/voice-pipeline.ts";
 
 export interface LiveProvider {
-	python: string;
+	node: string;
 	script: string;
 	readApiKey(): string;
 }
@@ -14,12 +15,14 @@ export function openLiveMedia(launch: LiveProvider, route: {
 	signal: AbortSignal; authenticated(): boolean; revoke(): void;
 }, output: MatrixOutput) {
 	const valid = () => !route.signal.aborted && route.authenticated();
-	if (!valid() || !isAbsolute(launch.python) || !isAbsolute(launch.script)) throw new Error("Invalid live media binding");
+	if (!valid() || !isAbsolute(launch.node) || !isAbsolute(launch.script) || !launch.script.endsWith(".ts")) throw new Error("Invalid live media binding");
 	let apiKey: string;
 	try { apiKey = launch.readApiKey(); }
 	catch { throw new Error("Live credential unavailable"); }
 	if (typeof apiKey !== "string" || !apiKey || /[\s\0]/.test(apiKey) || !valid()) throw new Error("Live credential unavailable");
-	const child = spawnIsolatedPython(launch.python, ["-IB", launch.script], { GEMINI_API_KEY: apiKey });
+	const child = spawn(launch.node, [launch.script], {
+		cwd: "/", env: { GEMINI_API_KEY: apiKey }, stdio: ["pipe", "pipe", "ignore"],
+	});
 	let signalReady: (ok: boolean) => void;
 	const ready = new Promise<boolean>(resolve => { signalReady = resolve; });
 	let initialized = false, stopped = false, turn = 0, queued = 0;

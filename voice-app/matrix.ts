@@ -16,20 +16,24 @@ export interface AuthenticatedSpeechPin {
 	readonly sessionId: string;
 }
 
+export type MatrixTransport =
+	| { liveProvider: LiveProvider; participant: { node: string; script: string }; pipeline?: never }
+	| { liveProvider?: never; participant: { python: string; script: string }; pipeline: { python: string; script: string; bundle: string } };
+
 /** Owner composition only. Creating the stage neither subscribes to rings nor acquires a grant. */
 export function stageMatrixVoice(pi: ExtensionAPI, options: {
 	sessionId: string;
 	owner: Pick<VoiceOwner, "open" | "isIdle">;
-	pipeline: { python: string; script: string; bundle: string };
-	participant: { python: string; script: string };
-	liveProvider?: LiveProvider;
 	pinModel?: boolean;
-}) {
+} & MatrixTransport) {
 	const { sessionId, owner } = options;
 	const pinModel = options.pinModel !== false;
-	const pipeline = Object.freeze({ ...options.pipeline });
+	if (!!options.liveProvider !== ("node" in options.participant) || !!options.pipeline === !!options.liveProvider) {
+		throw new Error("Mixed voice transports");
+	}
+	const pipeline = options.pipeline && Object.freeze({ ...options.pipeline });
 	const live = options.liveProvider && Object.freeze({ ...options.liveProvider });
-	const connect = matrixParticipant(options.participant.python, options.participant.script);
+	const connect = matrixParticipant({ ...options.participant });
 	const open = reviewedTurnPort(pi, { pinModel, followAppends: true });
 	let ring: ReturnType<typeof attachMatrixPipeline>;
 	let stopped = false;
@@ -116,7 +120,18 @@ export function stageMatrixVoice(pi: ExtensionAPI, options: {
 					const authority = pin ? { current: () => authenticated() && !!route.caller.deviceId &&
 						route.caller.operatorMxid === pin.operatorMxid && route.caller.roomId === pin.roomId &&
 						ctx.sessionManager.getSessionId() === pin.sessionId } : undefined;
-					if (live && authority) return openLiveMedia(live, { ...route, authenticated: authority.current }, output);
+					if (live) {
+						if (!authority) throw new Error("Missing live media authority");
+						return openLiveMedia(live, {
+							signal: route.signal, authenticated: authority.current,
+							revoke() {
+								route.revoke();
+								noteStage("media_failed");
+								ctx.ui.notify("Live voice unavailable or overloaded. Call stopped; text remains available.", "error");
+							},
+						}, output);
+					}
+					if (!pipeline) throw new Error("Missing local pipeline");
 					const port = open(ctx, { sessionId, routeId: route.id, signal: route.signal, authenticated }, authority);
 					try { return openPipecatChild(pipeline, route, output, port); }
 					catch (error) { port.close(); throw error; }
