@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { PiRequests } from "./matrix-requests.ts";
+import type { PiOrigin, PiRequests } from "./matrix-requests.ts";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { MatrixClient } from "matrix-js-sdk";
 import type { VoiceOwner } from "../lib/voice.ts";
@@ -32,6 +32,7 @@ export function stageMatrixVoice(pi: ExtensionAPI, options: {
 	const { sessionId, owner } = options;
 	const pinModel = options.pinModel !== false;
 	const handle = options.piRequests?.handle.bind(options.piRequests);
+	const cancel = options.piRequests?.cancel?.bind(options.piRequests);
 	if (handle && (!pinModel || !options.liveProvider)) throw new Error("Unpinned Pi request route");
 	if (!!options.liveProvider !== ("node" in options.participant) || !!options.pipeline === !!options.liveProvider) {
 		throw new Error("Mixed voice transports");
@@ -140,10 +141,15 @@ export function stageMatrixVoice(pi: ExtensionAPI, options: {
 								signal: route.signal, authenticated: authority.current, revoke: route.revoke, onFailure,
 								request: handle && (async (req, interrupted, progress) => {
 									if (!authority.current() || interrupted.aborted) throw new Error("Stale voice request");
-									if (!ctx.isIdle() || ctx.hasPendingMessages()) return { status: "busy", text: "Pi is busy." };
 									const requestId = createHash("sha256").update(JSON.stringify([sessionId, route.caller, req.turn])).digest("hex");
-									return handle(req, { ctx, sessionId, callId: route.id, requestId, current: authority.current,
-										hangup: route.signal, interrupted, progress });
+									const origin: PiOrigin = { ctx, sessionId, callId: route.id, requestId, current: authority.current,
+										hangup: route.signal, interrupted, progress };
+									if (cancel && req.kind === "request_action" && /^cancel voice task\b/i.test(req.transcript.trim())) {
+										const id = /^cancel voice task ([a-f0-9]{64})$/i.exec(req.transcript.trim())?.[1];
+										return id ? cancel(id.toLowerCase(), req, origin) : { status: "clarify", text: "Specify the exact voice task ID." };
+									}
+									if (!ctx.isIdle() || ctx.hasPendingMessages()) return { status: "busy", text: "Pi is busy." };
+									return handle(req, origin);
 								}),
 							}, output);
 							return { ...bridge, initialized: bridge.initialized.then(ok => ok || startupFailure()) };

@@ -10,6 +10,7 @@ export interface PiOrigin {
 }
 export interface PiRequests {
 	flush?(): Promise<void>;
+	cancel?(id: string, request: PiRequest, origin: PiOrigin): Promise<{ status: string; text: string }>;
 	handle(request: PiRequest, origin: PiOrigin): Promise<{ status: string; text: string }>;
 }
 export const plainVoiceText = (text: unknown, limit: number): text is string =>
@@ -60,6 +61,7 @@ export function createPiVoiceCallbacks(pi: ExtensionAPI, pin: {
 			const active = () => current() && ctx.isProjectTrusted() && ctx.sessionManager.getSessionId() === sessionId && !work.signal.aborted;
 			const port = bind(ctx, active, { current: active });
 			try {
+				work.progress("Pi is working on the request.");
 				const reply = await port.reasoning.answer(`Respond with a brief voice-safe outcome only. Do not disclose private context. Normal permissions and approvals apply. Caller transcript:\n${req.transcript}`, work.signal);
 				if (!reply || !port.current()) return { status: "unknown", text: "Pi outcome unconfirmed." };
 				// A model reply alone is neither proof of an action nor permission to disclose conversation content.
