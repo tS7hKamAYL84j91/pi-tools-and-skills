@@ -4,7 +4,7 @@ import { lstatSync, closeSync, openSync, constants } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-export type Request = { turn: number; seq: number; kind: 'consult' | 'request_action'; transcript: string; interpretation: string };
+export type Request = { provisional?: true; turn: number; seq: number; kind: 'consult' | 'request_action'; transcript: string; interpretation: string };
 export type Origin = { ctx: unknown; sessionId: string; callId: string; requestId: string; current(): boolean;
   hangup: AbortSignal; interrupted: AbortSignal; progress(text: string): void };
 export type Result = { status: string; text: string };
@@ -56,7 +56,7 @@ export function openActions<T extends Origin>(owner: Owner<T>) {
   const pending = db.prepare('SELECT id,receipt FROM actions WHERE session=? AND delivered=0 AND receipt IS NOT NULL ORDER BY rowid');
   const ack = db.prepare('UPDATE actions SET delivered=1,receipt=NULL WHERE id=?');
   const running = db.prepare("SELECT id FROM actions WHERE session=? AND status='running'");
-  let active: { id: string; stop: AbortController } | undefined;
+  let active: { id: string; stop: AbortController; cancellable: boolean } | undefined;
   let sending: Promise<void> | undefined;
   let closed = false;
   const current = (o: T) => !closed && o.sessionId === sessionId && bounded(o.callId, 512) && bounded(o.requestId, 1024)
@@ -89,7 +89,7 @@ export function openActions<T extends Origin>(owner: Owner<T>) {
   }
 
   async function handle(input: Request, origin: T): Promise<Result> {
-    if (!current(origin)) return denied;
+    if (!current(origin) || (input.provisional !== undefined && (input.kind !== 'consult' || input.provisional !== true))) return denied;
     if (!['consult','request_action'].includes(input.kind) || !bounded(input.transcript, 2048) || !bounded(input.interpretation, 1024)
       || !Number.isSafeInteger(input.turn) || input.turn < 1 || !Number.isSafeInteger(input.seq) || input.seq < 1) return clarify;
     const request = Object.freeze({ ...input });
@@ -102,16 +102,17 @@ export function openActions<T extends Origin>(owner: Owner<T>) {
       if (prior.fingerprint !== fingerprint) return denied;
       try { if (await owner.authorize(request, origin) !== true || !current(origin)) return denied; }
       catch { return denied; }
-      if (prior.status === 'running') return active?.id === id ? { status: 'running', text: `Already running: ${id}` } : unknown;
-      return { status: String(prior.status), text: `Already handled: ${id}. Check the private receipt.` };
+      if (prior.status === 'running') return active?.id === id ? { status: 'running', text: 'The voice task is already running.' } : unknown;
+      return { status: String(prior.status), text: 'Already handled. Check the private receipt.' };
     }
     if (active || running.get(session)) return busy;
     const stop = new AbortController();
-    active = { id, stop };
+    active = { id, stop, cancellable: false };
     let admitted = false;
     try {
       if (await owner.authorize(request, origin) !== true || !current(origin) || stop.signal.aborted) return denied;
       if (action && !reserve.run(id, session, fingerprint).changes) return find.get(id) ? unknown : busy;
+      active.cancellable = action;
       admitted = true;
     } catch { return denied; }
     finally { if (!admitted) active = undefined; }
@@ -144,13 +145,22 @@ export function openActions<T extends Origin>(owner: Owner<T>) {
       progress(unknown.text);
       active = undefined;
     }).catch(() => { /* Pending receipts are retried on owner startup or reconnect. */ });
-    return { status: 'accepted', text: `Pi accepted task ${id}. Completion is not yet confirmed.` };
+    return { status: 'accepted', text: 'Pi accepted the task. Completion is not yet confirmed.' };
   }
 
+  async function cancelCurrent(origin: T, authorize: () => Promise<boolean>): Promise<Result> {
+    const task = active;
+    if (!task?.cancellable || !current(origin) || await authorize() !== true || active !== task) return denied;
+    return cancel(task.id, origin);
+  }
   async function cancel(id: string, origin: T): Promise<Result> {
     const task = active;
-    if (!current(origin) || !task || task.id !== id || !owner.authorizeCancel) return denied;
-    if (await owner.authorizeCancel(id, origin) !== true || active !== task || !current(origin)) return denied;
+    if (!current(origin) || !task?.cancellable || task.id !== id || !owner.authorizeCancel) return denied;
+    task.cancellable = false;
+    if (await owner.authorizeCancel(id, origin) !== true || active !== task || !current(origin)) {
+      task.cancellable = true;
+      return denied;
+    }
     task.stop.abort();
     return {status: 'running', text: 'Cancellation requested; awaiting Pi confirmation.'};
   }
@@ -160,5 +170,5 @@ export function openActions<T extends Origin>(owner: Owner<T>) {
     closed = true;
     return true;
   }
-  return { handle, cancel, flush, close };
+  return { handle, cancel, cancelCurrent, flush, close };
 }

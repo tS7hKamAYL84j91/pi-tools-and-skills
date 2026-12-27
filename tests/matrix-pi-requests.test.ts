@@ -6,7 +6,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { expect, test, vi } from "vitest";
 import { createPiVoiceCallbacks, type PiRequest } from "../voice-app/matrix-requests.ts";
 
-function fixture() {
+function fixture(verifyConsult?: () => Promise<boolean>) {
 	const branch: object[] = [];
 	const ctx = { mode: "tui", hasUI: true, cwd: "/fixture", isProjectTrusted: () => true, isIdle: () => true,
 		hasPendingMessages: () => false, model: { provider: "fixture", api: "offline", id: "one" },
@@ -24,7 +24,7 @@ function fixture() {
 	const owner = new AbortController();
 	const current = () => !owner.signal.aborted;
 	const callbacks = createPiVoiceCallbacks(pi, { sessionId: "origin", workspace: ctx.cwd, current, send, authorizeTranscript,
-		consult: async () => "Read-only summary",
+		...(verifyConsult ? { verifyConsult } : {}), consult: async () => "Read-only summary",
 		shareOutcome: async () => ({ status: "completed", text: "Approved summary" }),
 		roomId: "!private:example.invalid", operatorMxid: "@caller:example.invalid" });
 	const origin = { ctx: ctx as unknown as ExtensionContext, sessionId: "origin", callId: "call", requestId: "one", current,
@@ -33,6 +33,17 @@ function fixture() {
 	const work = { id: "one", signal: new AbortController().signal, progress() {} };
 	return { callbacks, req, origin, work, ctx, sendUserMessage, owner, send, authorizeTranscript };
 }
+
+test("provisional input requires independent verification and never reaches the action prompt", async () => {
+	const denied = fixture();
+	const req = { ...denied.req, kind: "consult" as const, provisional: true as const, transcript: "Ask Pi for the count" };
+	expect(await denied.callbacks.authorize(req, denied.origin)).toBe(false);
+	const verified = fixture(async () => true);
+	expect(await verified.callbacks.authorize({ ...req, kind: "request_action" }, verified.origin)).toBe(false);
+	expect(await verified.callbacks.authorize(req, verified.origin)).toBe(true);
+	expect((await verified.callbacks.dispatch(req, verified.origin, verified.work)).text).toBe("Read-only summary");
+	expect(verified.sendUserMessage).not.toHaveBeenCalled();
+});
 
 test("only the owner-authorized transcript reaches the originating Pi, once; raw response stays private", async () => {
 	const { callbacks, req, origin, work, sendUserMessage } = fixture();

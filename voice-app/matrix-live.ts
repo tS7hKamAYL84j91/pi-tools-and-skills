@@ -110,7 +110,7 @@ export function openLiveMedia(launch: LiveProvider, route: {
 			update = text;
 			flushUpdate();
 		};
-		void route.request({ turn, seq, kind, transcript, interpretation }, interrupted, progress).then(({ status, text }) => {
+		void route.request({ turn, seq, kind, transcript, interpretation, ...(msg.provisional ? { provisional: true } : {}) }, interrupted, progress).then(({ status, text }) => {
 			if (stopped || interrupted.aborted || pending !== seq) return;
 			if (!valid() || !plainVoiceText(status, 32) || !plainVoiceText(text, 1024)) return fail();
 			pending = 0;
@@ -195,7 +195,8 @@ export function openLiveMedia(launch: LiveProvider, route: {
 				return signalReady(true);
 			}
 			if (!initialized || !Number.isSafeInteger(msg.turn) || msg.turn < 1 || msg.turn > turn) return fail();
-			if (msg.type === "request" && fields === 6 && msg.turn === turn) return request(msg);
+			if (msg.type === "request" && msg.turn === turn && (msg.provisional === undefined ? fields === 6 :
+				fields === 7 && msg.provisional === true && msg.kind === "consult")) return request(msg);
 			if (msg.type === "audio" && fields === 3) {
 				const pcm = decodeCanonicalBase64(msg.pcm);
 				if (!pcm?.length || pcm.length % 2 || pcm.length > 48000) return fail();

@@ -32,10 +32,14 @@ export function installPiVoiceOwner(pi: ExtensionAPI, options: Options, policy: 
 		authorizeCancel: async (id, origin) => !!requestCancel && current() && origin.current() && await requestCancel(id, origin) === true });
 	const owner = installMatrixVoiceOwner(pi, { ...options, piRequests: {
 		async flush() { if (current()) await ledger().flush(); },
-		async cancel(id, request, origin) {
-			if (request.kind !== "request_action" || request.transcript.trim().toLowerCase() !== `cancel voice task ${id}` ||
-				!await callbacks.authorize(request, origin)) return { status: "denied", text: "Cancellation not authorized." };
-			return ledger().cancel(id, origin);
+		async handleProvisional(request, origin) {
+			if (!policy.verifyConsult || !request.provisional || !current() || !origin.current()) return { status: "clarify", text: "Please repeat the full question." };
+			return ledger().handle(request, origin);
+		},
+		async cancel(request, origin) {
+			if (!current() || !tasks || request.kind !== "request_action" || request.provisional !== undefined ||
+				!/^cancel the current voice task[.!]?$/i.test(request.transcript.trim())) return { status: "denied", text: "Cancellation not authorized." };
+			return tasks.cancelCurrent(origin, () => callbacks.authorize(request, origin));
 		},
 		async handle(request: PiRequest, origin: PiOrigin) {
 			if (!current() || !origin.current()) return { status: "denied", text: "Voice authority lost." };

@@ -21,7 +21,7 @@ test("private owner binds consultation, progress, scoped cancellation and verifi
 	const caller = { sessionId: "fixture", roomId: "!private:example.invalid", operatorMxid: "@caller:example.invalid" };
 	const route = new AbortController();
 	const send = vi.fn(async () => true).mockResolvedValueOnce(false);
-	const requestCancel = vi.fn(async () => true);
+	const requestCancel = vi.fn(async (_id: string) => true);
 	const owner = installPiVoiceOwner(pi, { ...caller, workspace: directory, model,
 		authenticatedSpeech: { ...caller, policy: "matrix-jim-v1" }, homeserver: "https://example.invalid", botMxid: "@bot:example.invalid",
 		voiceDeviceId: "device", sfuUrl: "wss://sfu.invalid", leaseSocket: "/fixture/lease", admission: { current: () => true, signal: route.signal },
@@ -35,15 +35,18 @@ test("private owner binds consultation, progress, scoped cancellation and verifi
 		const req = { seq: 1, turn: 1, kind: "consult" as const, transcript: "What is the lab counter?", interpretation: "untrusted" };
 		expect((await requests.handle(req, origin)).status).toBe("denied");
 		fire("session_start");
+		expect((await requests.handleProvisional!({ ...req, transcript: "Ask Pi for the count", provisional: true }, origin)).status).toBe("clarify");
 		expect((await requests.handle(req, origin)).text).toBe("Counter: 0");
 		expect(sendUserMessage).not.toHaveBeenCalled();
 		const action = { ...req, seq: 2, kind: "request_action" as const, transcript: "Increment the lab counter once." };
 		const result = await requests.handle(action, origin);
 		expect(result.status).toBe("accepted");
-		const id = result.text.match(/[0-9a-f]{64}/)![0];
+		expect(result.text).not.toMatch(/[0-9a-f]{64}/);
 		expect(origin.progress).toHaveBeenCalled();
 		expect(requestCancel).not.toHaveBeenCalled();
-		expect((await requests.cancel!(id, { ...action, transcript: `Cancel voice task ${id}` }, origin)).status).toBe("running");
+		expect((await requests.cancel!({ ...action, transcript: "Cancel something" }, origin)).status).toBe("denied");
+		expect((await requests.cancel!({ ...action, transcript: "Cancel the current voice task." }, origin)).status).toBe("running");
+		const id = requestCancel.mock.calls[0]![0];
 		expect(requestCancel).toHaveBeenCalledTimes(1);
 		fire("agent_settled");
 		await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));

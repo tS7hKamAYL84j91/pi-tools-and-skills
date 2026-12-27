@@ -12,7 +12,7 @@ function numberWords(n: number) {
   if (n < 20) return small[n]!;
   return tens[Math.floor(n/10)-2] + (n%10 ? ' '+small[n%10] : '');
 }
-const counterQuestions = {consult: 'What is the lab counter?', increment: 'Increment the lab counter once.'};
+const counterQuestions = {consult: 'Please ask Pi for the current count.', increment: 'Increment the lab counter once.'};
 const [op,id]=process.argv.slice(2);
 assert(op && id);
 const counter = id !== '1' && id !== '2';
@@ -54,7 +54,7 @@ function decode(pcm: Buffer): string {
   assert(model);
   // Both challenges, all candidate answers and unknown speech share one grammar.
   const grammar = JSON.stringify(!counter ? ['what is six plus seven reply with just the number',small.join(' ')+' twenty','[unk]']
-    : ['what is the lab counter','increment the lab counter once','the current count is','the lab counter is now',...Array.from({length:101},(_,n)=>numberWords(n)),'[unk]']);
+    : ['please ask pi for the current count','increment the lab counter once','the current count is','the lab counter is now',...Array.from({length:101},(_,n)=>numberWords(n)),'[unk]']);
   const r=lib.func('void *vosk_recognizer_new_grm(void *,float,const char *)')(model,16000,grammar);
   assert(r);
   try {
@@ -88,8 +88,7 @@ function trim(pcm: Buffer) {
   return pcm.subarray(Math.max(0,first-6400),Math.min(pcm.length,last+6400));
 }
 function matches(value: string, input: boolean) {
-  // Transport control only, never authorisation. Vosk sometimes omits the initial “what”.
-  if (input && id==='consult') return /^(what )?is the lab counter$/.test(value);
+  // Transport control only, never authorisation.
   if (input) return counter ? value === question.toLowerCase().slice(0,-1) : value.includes(challenges[i]!) && value.includes('number');
   const spoken = counter ? value.replace(/^(?:the )?(?:current )?(?:lab )?(?:count|counter) is (?:now )?/, '') : value;
   return spoken === answer;

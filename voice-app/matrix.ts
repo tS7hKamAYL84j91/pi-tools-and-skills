@@ -33,6 +33,7 @@ export function stageMatrixVoice(pi: ExtensionAPI, options: {
 	const pinModel = options.pinModel !== false;
 	const handle = options.piRequests?.handle.bind(options.piRequests);
 	const cancel = options.piRequests?.cancel?.bind(options.piRequests);
+	const provisional = options.piRequests?.handleProvisional?.bind(options.piRequests);
 	if (handle && (!pinModel || !options.liveProvider)) throw new Error("Unpinned Pi request route");
 	if (!!options.liveProvider !== ("node" in options.participant) || !!options.pipeline === !!options.liveProvider) {
 		throw new Error("Mixed voice transports");
@@ -144,11 +145,11 @@ export function stageMatrixVoice(pi: ExtensionAPI, options: {
 									const requestId = createHash("sha256").update(JSON.stringify([sessionId, route.caller, req.turn])).digest("hex");
 									const origin: PiOrigin = { ctx, sessionId, callId: route.id, requestId, current: authority.current,
 										hangup: route.signal, interrupted, progress };
-									if (cancel && req.kind === "request_action" && /^cancel voice task\b/i.test(req.transcript.trim())) {
-										const id = /^cancel voice task ([a-f0-9]{64})$/i.exec(req.transcript.trim())?.[1];
-										return id ? cancel(id.toLowerCase(), req, origin) : { status: "clarify", text: "Specify the exact voice task ID." };
+									if (cancel && req.kind === "request_action" && /^cancel\b/i.test(req.transcript.trim())) {
+										return cancel(req, origin);
 									}
 									if (!ctx.isIdle() || ctx.hasPendingMessages()) return { status: "busy", text: "Pi is busy." };
+									if (req.provisional) return provisional ? provisional(req, origin) : { status: "clarify", text: "Please repeat the full question." };
 									return handle(req, origin);
 								}),
 							}, output);

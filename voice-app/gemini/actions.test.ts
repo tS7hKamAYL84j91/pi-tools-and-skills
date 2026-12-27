@@ -24,6 +24,26 @@ function setup(t: {after(fn:()=>void):void}) {
   return {owner,origin,done,events,deliveries,interrupted,hangup,get runs(){return runs;},get id(){return id;},get signal(){return effectSignal;}};
 }
 
+test('a late cancellation approval cannot move to the next action', async t => {
+  const f = setup(t), approval = Promise.withResolvers<boolean>(), next = Promise.withResolvers<Result>();
+  let task = f.done, cancellations = 0;
+  const api = openActions({ ...f.owner, dispatch: async () => task.promise,
+    authorizeCancel: async () => { cancellations++; return true; } });
+  assert.equal((await api.cancelCurrent(f.origin, async () => true)).status, 'denied');
+  await api.handle(action, f.origin);
+  const pending = api.cancelCurrent(f.origin, () => approval.promise);
+  f.done.resolve({status:'completed',text:'first'});
+  await setImmediate();
+  task = next;
+  assert.equal((await api.handle(action, {...f.origin,requestId:'turn2'})).status,'accepted');
+  approval.resolve(true);
+  assert.equal((await pending).status, 'denied');
+  assert.equal(cancellations, 0);
+  next.resolve({status:'completed',text:'second'});
+  await setImmediate();
+  assert(api.close());
+});
+
 test('one action across reconnect and restart; loss of playback and chat ACK never re-executes',async t=>{
   const f=setup(t), api=openActions(f.owner);
   assert.equal((await api.handle(action,f.origin)).status,'accepted');
