@@ -39,6 +39,7 @@ export async function runParticipant(input: Readable, emit: (frame: object) => v
   let source: LiveKit.AudioSource | undefined, output: LiveKit.LocalAudioTrack | undefined;
   let outPub: LiveKit.LocalTrackPublication | undefined, outSid: string;
   let ready = false, subscribing = false, busy = false, failure = false, cue: Promise<void> | undefined;
+  let holding = false, micSequence = 0;
   let startup: ReturnType<typeof setTimeout> | undefined, operation: ReturnType<typeof setTimeout> | undefined;
 
   function verify() {
@@ -130,21 +131,22 @@ export async function runParticipant(input: Readable, emit: (frame: object) => v
     clearTimeout(startup);
     ready = true;
     emit({ generation: join.generation, kind: 'ready', dtlsSrtp: true, room: join.sfuRoom,
-      peer: join.peer, lead: join.lead, participantSid, publicationSid, cue: true, failureCue: true });
+      peer: join.peer, lead: join.lead, participantSid, publicationSid, cue: true, failureCue: true, hold: true });
   }
 
   async function receive() {
     verify();
     reader = new lk.AudioStream(mic!, { sampleRate: 16000, numChannels: 1, frameSizeMs: 20 }).getReader();
-    for (let sequence = 1; !abort.signal.aborted; sequence++) {
+    while (!abort.signal.aborted && !holding) {
       const result = await reader.read();
       verify();
+      if (holding) break;
       const frame = result.value;
       requireThat(!result.done && frame && frame.sampleRate === 16000 && frame.channels === 1 &&
-        frame.samplesPerChannel === 320 && frame.data.length === 320 && Number.isSafeInteger(sequence));
+        frame.samplesPerChannel === 320 && frame.data.length === 320 && Number.isSafeInteger(micSequence));
       const pcm = Buffer.alloc(640);
       frame.data.forEach((sample, i) => pcm.writeInt16LE(sample, 2 * i));
-      emit({ generation: join.generation, kind: 'mic', participantSid, publicationSid, sequence, pcm: pcm.toString('base64') });
+      emit({ generation: join.generation, kind: 'mic', participantSid, publicationSid, sequence: ++micSequence, pcm: pcm.toString('base64') });
     }
   }
 
@@ -176,7 +178,17 @@ export async function runParticipant(input: Readable, emit: (frame: object) => v
       await drain();
     } else if (cmd.kind === 'audio') await capture(Int16Array.from({ length: 960 }, (_, i) => cmd.pcm.readInt16LE(i * 2)));
     else if (cmd.kind === 'clear') source!.clearQueue();
-    else await drain();
+    else if (cmd.kind === 'drain') await drain();
+    else if (cmd.kind === 'hold') {
+      holding = true;
+      await reader?.cancel();
+      verify();
+      source!.clearQueue();
+    } else if (cmd.kind === 'resume') {
+      requireThat(holding && mic && pub?.subscribed);
+      holding = false;
+      void receive().catch(fail);
+    }
     verify();
     emit({ generation: join.generation, kind: 'ack', seq: cmd.seq, turn: cmd.turn });
     busy = false;

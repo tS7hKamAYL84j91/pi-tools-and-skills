@@ -19,6 +19,27 @@ test('reject wrong generation, pre-listen audio, bad PCM, replays and retired tu
  send({kind:'clear',turn:1,seq:2,pcm:''}); assert.throws(()=>send({...audio,seq:3}));
  send({...audio,turn:2,seq:3});send({kind:'drain',turn:2,seq:4,pcm:''});
 });
+test('accept hold/resume after cue with next seq and last media turn, preserving retired',()=>{
+ const next=commands(generation); const send=(m:object)=>next(JSON.stringify({generation,...m}));
+ const pcm=Buffer.alloc(1920).toString('base64');
+ assert.throws(()=>send({kind:'hold',seq:1,turn:1}));
+ send({kind:'listen'}); assert.throws(()=>send({kind:'hold',seq:1,turn:1}));
+ send({kind:'cue'});
+ assert.throws(()=>send({kind:'hold',seq:1,turn:2}));
+ assert.throws(()=>send({kind:'hold',seq:2,turn:1}));
+ assert.throws(()=>send({kind:'hold',seq:1,turn:1,extra:true}));
+ assert.deepEqual(send({kind:'hold',seq:1,turn:1}),{kind:'hold',seq:1,turn:1});
+ assert.throws(()=>send({kind:'hold',seq:2,turn:1}));
+ assert.throws(()=>send({kind:'audio',seq:2,turn:1,pcm}));
+ assert.throws(()=>send({kind:'resume',seq:2,turn:1,extra:true}));
+ assert.deepEqual(send({kind:'resume',seq:2,turn:1}),{kind:'resume',seq:2,turn:1});
+ assert.throws(()=>send({kind:'resume',seq:3,turn:1}));
+ assert.throws(()=>send({kind:'audio',seq:4,turn:1,pcm}));
+ send({kind:'audio',seq:3,turn:1,pcm});
+ send({kind:'clear',seq:4,turn:1,pcm:''});
+ send({kind:'audio',seq:5,turn:2,pcm});
+ assert.deepEqual(send({kind:'hold',seq:6,turn:2}),{kind:'hold',seq:6,turn:2});
+});
 test('failure is exact, pre-listen, and terminal',()=>{
  const next=commands(generation); const send=(m:object)=>next(JSON.stringify({generation,...m}));
  const failure={kind:'failure',turn:1,seq:1};

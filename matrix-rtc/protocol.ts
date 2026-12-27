@@ -25,7 +25,7 @@ export function joinFrame(line:string):Join {
   return {generation,url,token,peer,lead,sfuRoom,policy};
 }
 export function commands(generation:string) {
-  let listened=false, cued=false, failed=false, seq=0, last=0, retired=0;
+  let listened=false, cued=false, held=false, failed=false, seq=0, last=0, retired=0;
   return (line:string)=>{
     if (failed) reject();
     const m=parse(line);
@@ -41,8 +41,16 @@ export function commands(generation:string) {
       if (m.kind==='cue' && listened && !cued) { cued=true; return {kind:'cue'} as const; }
       return reject();
     }
+    if (m.kind==='hold' || m.kind==='resume') {
+      if (!cued || Object.keys(m).length!==4 || m.seq!==seq+1 || !Number.isSafeInteger(m.seq) ||
+          typeof m.turn!=='number' || !Number.isSafeInteger(m.turn) ||
+          m.turn!==(last===0?1:last) || (m.kind==='hold' ? held : !held)) reject();
+      held = m.kind==='hold';
+      seq++;
+      return {kind:m.kind, seq, turn:m.turn};
+    }
     const {kind,turn}=m;
-    if (!cued || Object.keys(m).length!==5 || (kind!=='audio' && kind!=='clear' && kind!=='drain') ||
+    if (!cued || held || Object.keys(m).length!==5 || (kind!=='audio' && kind!=='clear' && kind!=='drain') ||
         m.seq!==seq+1 || !Number.isSafeInteger(m.seq) || typeof turn!=='number' ||
         !Number.isSafeInteger(turn) || turn<last || turn<1 || (turn<=retired && kind!=='clear')) reject();
     if (typeof m.pcm!=='string' || m.pcm.length!==(kind==='audio'?2560:0)) reject();

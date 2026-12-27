@@ -118,7 +118,7 @@ test('verified track, listen-gated mic, unacked cue, sequenced ACKs and graceful
   const f = fixture(t);
   await until(() => f.frames.length);
   assert.deepEqual(f.frames, [{ generation: join.generation, kind: 'ready', dtlsSrtp: true, room: join.sfuRoom,
-    peer: join.peer, lead: join.lead, participantSid: 'PA_peer', publicationSid: 'TR_mic', cue: true, failureCue: true }]);
+    peer: join.peer, lead: join.lead, participantSid: 'PA_peer', publicationSid: 'TR_mic', cue: true, failureCue: true, hold: true }]);
   assert.deepEqual(f.calls, ['subscribe', 'publish']);
   assert.ok(!f.listening());
   f.send({kind: 'listen'});
@@ -267,6 +267,44 @@ test('rejects pipelined media commands and clears on SID, track, room or connect
     assert.deepEqual(f.frames.map(frame => frame.kind), ['ready']);
     assert.deepEqual(f.calls.slice(-6), ['cancel', 'clear', 'disconnect', 'track-close', 'source-close', 'dispose']);
   }
+});
+
+test('hold silences mic, clears playback, and resume continues the mic sequence', async t => {
+  const f = fixture(t);
+  await until(() => f.frames[0]?.cue);
+  f.send({ kind: 'listen' });
+  const s1 = new Int16Array(320); s1[0] = -1111;
+  f.mic(s1);
+  f.send({ kind: 'cue' });
+  await until(() => f.frames.length === 2 && f.calls.includes('drain'));
+  assert.equal(f.frames[1].sequence, 1);
+
+  const outgoing = Buffer.alloc(1920); outgoing.writeInt16LE(-2222);
+  f.send({...audio(1), pcm: outgoing.toString('base64')});
+  await until(f.pending);
+  f.pending()!();
+  await until(() => f.frames.length === 3);
+
+  f.send({ kind: 'hold', seq: 2, turn: 1 });
+  await until(() => f.frames.length === 4);
+  assert.deepEqual(f.frames[3], { generation: join.generation, kind: 'ack', seq: 2, turn: 1 });
+  assert.ok(f.calls.includes('cancel'));
+  assert.ok(f.calls.includes('clear'));
+  // reader is cancelled: enqueuing mic audio now throws, so nothing is forwarded during hold
+  assert.throws(() => f.mic(new Int16Array(320)));
+
+  f.send({ kind: 'resume', seq: 3, turn: 1 });
+  await until(() => f.frames.length === 5);
+  assert.deepEqual(f.frames[4], { generation: join.generation, kind: 'ack', seq: 3, turn: 1 });
+  const s2 = new Int16Array(320); s2[0] = -3333;
+  f.mic(s2);
+  await until(() => f.frames.length === 6);
+  assert.equal(f.frames[5].sequence, 2);
+  const pcm = Buffer.alloc(640); pcm.writeInt16LE(-3333);
+  assert.deepEqual(f.frames[5].pcm, pcm.toString('base64'));
+
+  f.input.end();
+  assert.equal(await f.done, true);
 });
 
 test('absolute CLI fails silently on invalid input and exits cleanly on empty EOF, offline', () => {
