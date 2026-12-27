@@ -1,7 +1,8 @@
 /** Maildir transport and its inbox primitives. */
 
-import { readdirSync, readFileSync, renameSync, rmSync, unlinkSync } from "node:fs";
+import { readdirSync, readFileSync, renameSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
+import { retireMailbox } from "../retire-mailbox.js";
 import { randomUUID } from "node:crypto";
 import type { AgentRecord } from "../agent-registry.js";
 import { REGISTRY_DIR, ensureRegistryDir } from "../agent-registry.js";
@@ -48,7 +49,15 @@ export function readPendingMessage(agentId: string, filename: string, mailboxPat
 	try {
 		const path = join(inboxPaths(agentId, mailboxPath).new, filename);
 		ensurePrivateFileForRead(path);
-		return normalizeStoredMessage(JSON.parse(readFileSync(path, "utf-8")));
+		const body = readFileSync(path, "utf-8");
+		try {
+			return normalizeStoredMessage(JSON.parse(body));
+		} catch (error) {
+			if (!(error instanceof SyntaxError)) throw error;
+			// Preserve invalid JSON outside the watcher’s *.json count. I/O errors stay retryable.
+			renameSync(path, join(inboxPaths(agentId, mailboxPath).new, `invalid-${randomUUID()}.bad`));
+			return undefined;
+		}
 	} catch {
 		return undefined;
 	}
@@ -129,12 +138,9 @@ function normalizeStoredMessage(value: unknown): InboundMessage {
 	return message;
 }
 export function inboxAcknowledge(agentId: string, filename: string, mailboxPath?: string): void {
-	try {
-		const paths = inboxPaths(agentId, mailboxPath);
-		renameSync(join(paths.new, filename), join(paths.cur, filename));
-	} catch {
-		/* best-effort: message may already be moved */
-	}
+	if (!filename.endsWith(".json") || filename.includes("/") || filename.includes("\\")) throw new Error("Invalid Maildir filename");
+	const paths = inboxPaths(agentId, mailboxPath);
+	renameSync(join(paths.new, filename), join(paths.cur, filename));
 }
 export function inboxPruneCur(agentId: string, keep = 50, mailboxPath?: string): void {
 	try {
@@ -204,6 +210,8 @@ export function durableWrite(
 	}
 }
 class MaildirTransport implements MessageTransport {
+	// A shutdown follow-up cannot confirm receipt. Leave unread mail for recovery.
+	readonly skipDuringShutdown = true;
 	async send(
 		peer: AgentRecord,
 		from: string,
@@ -247,16 +255,7 @@ class MaildirTransport implements MessageTransport {
 		}
 	}
 	cleanup(agentId: string): void {
-		try {
-			assertSafeAgentId(agentId);
-			const target = join(REGISTRY_DIR, agentId);
-			if (!target.startsWith(REGISTRY_DIR)) {
-				return;
-			}
-			rmSync(target, { recursive: true, force: true });
-		} catch {
-			/* best-effort */
-		}
+		retireMailbox(REGISTRY_DIR, agentId);
 	}
 }
 /** Create a fresh instance — use for tests and separate-process scripts. */

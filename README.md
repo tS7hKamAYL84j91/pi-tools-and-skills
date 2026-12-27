@@ -27,7 +27,7 @@ npm ci
 
 Verify the source and extension filter in the intended settings file. Then start Pi in that scope and check that the package's documented commands or tools are available; registration alone does not prove runtime readiness. Setup does not provision credentials, models, or external services.
 
-Use `make setup-clean` (with the same `PROJECT=<dir>` if set) to undo `make setup`. When switching to the umbrella install of the same checkout, first remove the filtered entry with `pi remove <path>`; installing over it preserves the filter. Use `--local` for both Pi commands if the entry is project-scoped.
+Setup rejects malformed settings rather than overwriting them. Local paths are matched relative to the settings file, including when cleaning up. Use `make setup-clean` (with the same `PROJECT=<dir>` if set) to undo `make setup`. When switching to the umbrella install of the same checkout, first remove the filtered entry with `pi remove <path>`; installing over it preserves the filter. Use `--local` for both Pi commands if the entry is project-scoped.
 
 ## Maintain the repo
 

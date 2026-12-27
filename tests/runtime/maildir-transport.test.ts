@@ -342,7 +342,7 @@ describe("receive", () => {
 
 describe("ack", () => {
 	it("ignores empty ids before acknowledging a root inbox", () => {
-		transport.ack("", "001.json");
+		expect(() => transport.ack("", "001.json")).toThrow(/invalid agent id/);
 		expect(mockRenameSync).not.toHaveBeenCalled();
 	});
 
@@ -459,10 +459,10 @@ describe("cleanup", () => {
 		expect(mockRmSync).not.toHaveBeenCalled();
 	});
 
-	it("calls rmSync on the agent's entire directory", () => {
+	it("removes only the detached empty directory", () => {
 		transport.cleanup("my-id");
 		expect(mockRmSync).toHaveBeenCalledWith(
-			"/fake/.pi/agents/my-id",
+			"/fake/.pi/agents/.recovery-my-id-test-uuid-1234",
 			{ recursive: true, force: true },
 		);
 	});
@@ -479,7 +479,7 @@ describe("cleanup", () => {
 	it("uses correct path under REGISTRY_DIR", () => {
 		transport.cleanup("agent-123");
 		expect(mockRmSync).toHaveBeenCalledWith(
-			"/fake/.pi/agents/agent-123",
+			"/fake/.pi/agents/.recovery-agent-123-test-uuid-1234",
 			expect.any(Object),
 		);
 	});

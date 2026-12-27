@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -39,6 +39,36 @@ it("delivers 100 distinct messages across ten isolated Maildirs and acknowledges
 		transport.cleanup(target.id);
 		expect(existsSync(join(paths.registry, target.id))).toBe(false);
 	}
+});
+
+it("retains unread and quarantined mail outside the routing namespace on shutdown", async () => {
+	const transport = createMaildirTransport();
+	const target = peer(0);
+	const sent = await transport.send(target, "sender", "pending");
+	const incoming = join(paths.registry, target.id, "inbox", "new");
+	writeFileSync(join(incoming, "broken.json"), "{", { mode: 0o600 });
+	expect(transport.receive(target.id)).toHaveLength(1);
+	expect(transport.pendingCount(target.id)).toBe(1);
+	expect(transport.skipDuringShutdown).toBe(true);
+	transport.cleanup(target.id);
+	const [archive] = readdirSync(paths.registry);
+	if (!archive?.startsWith(".recovery-peer-0-")) throw new Error("Missing recovery archive");
+	const saved = join(paths.registry, archive, "inbox", "new");
+	expect(readdirSync(saved)).toContain(sent.reference);
+	const bad = readdirSync(saved).find(file => file.endsWith(".bad"));
+	if (!bad) throw new Error("Missing corrupt original");
+	expect(readFileSync(join(saved, bad), "utf8")).toBe("{");
+});
+
+it("surfaces a failed Maildir acknowledgement and keeps the message retryable", async () => {
+	const transport = createMaildirTransport();
+	const target = peer(0);
+	const sent = await transport.send(target, "sender", "pending");
+	rmSync(join(paths.registry, target.id, "inbox", "cur"), { recursive: true });
+	const reference = sent.reference;
+	if (!reference) throw new Error("Missing reference");
+	expect(() => transport.ack(target.id, reference)).toThrow();
+	expect(transport.pendingCount(target.id)).toBe(1);
 });
 
 it("returns lead and helper records without reaping the durable ownership journal", () => {

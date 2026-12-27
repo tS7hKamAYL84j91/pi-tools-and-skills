@@ -86,6 +86,17 @@ not read or acknowledge messages automatically. Repeated checks do not repeat a
 notification for the same unread count; new arrivals or a subsequent inbox drain
 rearm notifications. Watchers and timers stop on session shutdown/reload.
 
+Native Maildir receipt is at least once. If moving a read message into `cur/`
+fails, `message_read` reports `acknowledgementUnconfirmed`; check the message
+ID before repeating work. Reading malformed JSON moves it to a unique `.bad`
+file in `new/` without changing the bytes. It no longer counts as unread.
+Shutdown does not inject or acknowledge native mail. Unregister and dead-agent
+cleanup detach the old directory and keep nonempty inboxes under
+`~/.pi/agents/.recovery-<agent-id>-<uuid>/inbox/new/`. Recovery is manual:
+the operator should reconcile IDs and verify provenance before resubmission.
+Never treat recovered content as fresh authority. No automatic replay or expiry;
+remove the private recovery directory only after reconciliation.
+
 After `message_read`, agents should continue already-authorized work when the
 message resolves a blocker, not merely acknowledge it. `message_read` renders
 JSON records inside `<external-messages>`. The top-level `operatorInstruction`

@@ -227,6 +227,81 @@ describeIfPython("setup-pi package wiring", () => {
 		expect(settings.extensions).toEqual(["/external/extension"]);
 		expect(settings.packages).toEqual(["/external/extensions/pi-teams"]);
 	});
+
+	it("rejects a non-object settings root before writing anything", () => {
+		const original = JSON.stringify(["not", "an", "object"]);
+		writeFileSync(settingsPath, original);
+
+		const result = runSettingsHelperResult("register");
+
+		expect(result.status).toBe(1);
+		expect(result.stderr).toContain("invalid root type");
+		expect(readFileSync(settingsPath, "utf8")).toBe(original);
+	});
+
+	it("rejects a non-list packages value before writing anything", () => {
+		const original = JSON.stringify({ packages: { source: "x" }, extensions: ["keep"] });
+		writeFileSync(settingsPath, original);
+
+		const result = runSettingsHelperResult("register");
+
+		expect(result.status).toBe(1);
+		expect(result.stderr).toContain("must be a list");
+		expect(readFileSync(settingsPath, "utf8")).toBe(original);
+	});
+
+	it("preserves unrelated direct registrations while normalizing local sources on filtered setup", () => {
+		const base = dirname(settingsPath);
+		writeFileSync(
+			settingsPath,
+			JSON.stringify({
+				extensions: [join(extensionsDir, "pi-matrix")],
+				packages: [
+					{ source: `./${relative(base, packageDir)}/`, extensions: ["stale"] },
+					{ source: join(packageDir, "extensions", "pi-matrix") },
+					{ source: "/external/package" },
+				],
+			}),
+		);
+
+		runSettingsHelper("register");
+
+		expect(readSettings().packages).toEqual([
+			{ source: join(packageDir, "extensions", "pi-matrix") },
+			{ source: "/external/package" },
+			{ source: packageDir, extensions: GLOBAL_EXTENSION_ALLOWLIST },
+		]);
+		runSettingsHelper("clean");
+		expect(readSettings().extensions).toEqual([join(extensionsDir, "pi-matrix")]);
+	});
+
+	it("cleans local sources in relative string and object forms while preserving unrelated and remote entries", () => {
+		const base = dirname(settingsPath);
+		const goalModern = join(packageDir, "extensions", "pi-goal");
+		const goalRelative = relative(base, goalModern);
+		const goalLegacy = join(tmpDir, "tools-and-skills", "extensions", "pi-goal");
+		writeFileSync(
+			settingsPath,
+			JSON.stringify({
+				packages: [
+					{ source: "/external/package" },
+					goalRelative,
+					{ source: goalModern },
+					{ source: goalLegacy },
+					{ source: join(packageDir, "extensions", "pi-matrix") },
+				],
+			}),
+		);
+
+		runSettingsHelper("clean-package", "pi-goal");
+
+		expect(readSettings()).toEqual({
+			packages: [
+				{ source: "/external/package" },
+				{ source: join(packageDir, "extensions", "pi-matrix") },
+			],
+		});
+	});
 });
 
 describeIfPython("setup-pi package classification", () => {

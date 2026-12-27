@@ -15,7 +15,9 @@ test:mjs` and `npm run test:py`. Two standalone fixtures (`matrix-authority-sdk.
 `matrix-voice-e2e.mjs`) are excluded: they load the globally installed Pi SDK /
 local engine bundles that a fresh CI container does not provision. `matrix_pcm_test.py`
 needs `numpy`+`soxr` and is likewise not in the stdlib-only Python runner.
-The isolated Pi SDK tests skip when that global install is absent. Run the
+The local voice SDK test skips without that global install. The Gemini handoff
+regressions run under `test:mjs` with a clean environment and the lockfile SDK;
+they require neither global Pi nor a provider. Run the
 Pipecat and LiveKit regression scripts in their optional pinned environments.
 
 ## Layout

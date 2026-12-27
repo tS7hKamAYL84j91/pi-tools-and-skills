@@ -10,8 +10,10 @@ export async function createFixturePi() {
 	assert(Object.keys(process.env).every(k => ['HOME', 'PATH', 'PI_OFFLINE', 'NODE_TEST_CONTEXT'].includes(k)));
 	globalThis.fetch = async () => { throw Error('offline'); };
 	const root = existsSync('/lab/pi-sdk') ? '/lab/pi-sdk' : join(dirname(process.execPath), '../lib/node_modules/@earendil-works/pi-coding-agent');
-	const sdk = await import(pathToFileURL(join(root, 'dist/index.js')).href);
-	const ai = await import(pathToFileURL(join(root, 'node_modules/@earendil-works/pi-ai/dist/index.js')).href);
+	// CI uses the lockfile SDK. The networkless lab mounts only the fixture and its SDK.
+	const checkout = existsSync(new URL('../node_modules/@earendil-works/pi-coding-agent/dist/index.js', import.meta.url));
+	const sdk = checkout ? await import('@earendil-works/pi-coding-agent') : await import(pathToFileURL(join(root, 'dist/index.js')).href);
+	const ai = checkout ? await import('@earendil-works/pi-ai') : await import(pathToFileURL(join(root, 'node_modules/@earendil-works/pi-ai/dist/index.js')).href);
 	const faux = ai.fauxProvider({ provider: 'labfixture', api: 'labfixture', models: [{ id: 'offline' }], tokensPerSecond: 10000 });
 	const runtime = await sdk.ModelRuntime.create({ credentials: new ai.InMemoryCredentialStore(), modelsPath: null, allowModelNetwork: false, refreshOnCreate: false });
 	runtime.registerNativeProvider(faux.provider);

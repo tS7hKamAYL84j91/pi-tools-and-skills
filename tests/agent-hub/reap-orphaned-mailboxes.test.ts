@@ -19,6 +19,7 @@ vi.mock("node:fs", () => ({
 	chmodSync: vi.fn(),
 	lstatSync: vi.fn(() => ({ mode: 0o700, isSymbolicLink: () => false, isDirectory: () => true })),
 	readdirSync: vi.fn(() => []),
+	renameSync: vi.fn(),
 	rmSync: vi.fn(),
 	unlinkSync: vi.fn(),
 }));
@@ -59,11 +60,10 @@ describe("reapOrphanedMailboxes", () => {
 	});
 
 	it("removes directories with dead PIDs and no .json file", () => {
-		mockReaddirSync.mockReturnValue([
+		mockReaddirSync.mockReturnValueOnce([
 			"12345-abc123",
 			"12346-def456",
-		] as unknown as ReturnType<typeof nodefs.readdirSync>);
-
+		] as unknown as ReturnType<typeof nodefs.readdirSync>).mockReturnValue([]);
 		const result = reapOrphanedMailboxes();
 		expect(result.removed).toBe(2);
 		expect(mockRmSync).toHaveBeenCalledTimes(2);

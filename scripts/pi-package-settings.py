@@ -38,18 +38,10 @@ PROJECT_ONLY_PACKAGES = {
     "pi-kanban",
 }
 
-OWNED_EXTENSION_DIRS = USER_INSTALLABLE_PACKAGES | PROJECT_ONLY_PACKAGES | {
+LEGACY_CLEANUP_DIRS = PROJECT_ONLY_PACKAGES | {
     "pi-panopticon",  # Legacy direct registration; cleanup only.
     "council",
 }
-
-
-def legacy_path(path: str) -> str:
-    return path.replace("/pi-tools-and-skills/", "/tools-and-skills/")
-
-
-def legacy_package_dir(package_dir: str) -> str:
-    return package_dir.replace("/pi-tools-and-skills", "/tools-and-skills")
 
 
 def load_settings(settings_path: str) -> dict[str, Any]:
@@ -62,7 +54,15 @@ def load_settings(settings_path: str) -> dict[str, Any]:
     except (OSError, json.JSONDecodeError) as error:
         print(f"Error: cannot read settings {settings_path}: {error}", file=sys.stderr)
         raise SystemExit(1)
-    return loaded if isinstance(loaded, dict) else {}
+    if not isinstance(loaded, dict):
+        raise SystemExit(
+            f"Error: settings {settings_path} has invalid root type "
+            f"{type(loaded).__name__}; expected object"
+        )
+    for key in ("packages", "extensions", "skills", "prompts"):
+        if key in loaded and not isinstance(loaded[key], list):
+            raise SystemExit(f"Error: settings {settings_path} '{key}' must be a list")
+    return loaded
 
 
 def save_settings(settings_path: str, settings: dict[str, Any]) -> None:
@@ -103,63 +103,28 @@ def set_or_delete_list(settings: dict[str, Any], key: str, values: list[Any]) ->
         settings.pop(key, None)
 
 
-def remove_listed(settings: dict[str, Any], key: str, values: set[str]) -> int:
-    existing = settings.get(key, [])
-    if not isinstance(existing, list):
-        return 0
-    filtered = [item for item in existing if not isinstance(item, str) or item not in values]
-    set_or_delete_list(settings, key, filtered)
-    return len(existing) - len(filtered)
+def remove_sources(settings: dict[str, Any], key: str, base: str, paths: set[str]) -> None:
+    # Pi stores local registrations relative to the settings directory, not the cwd.
+    targets = set(paths)
+    for path in paths:
+        parts = path.split(os.sep)
+        if "pi-tools-and-skills" in parts:
+            parts[parts.index("pi-tools-and-skills")] = "tools-and-skills"
+            targets.add(os.sep.join(parts))
+
+    def matches(entry: Any) -> bool:
+        source = entry.get("source") if key == "packages" and isinstance(entry, dict) else entry
+        if not isinstance(source, str) or not source or (":" in source and not os.path.isabs(source)):
+            return False
+        return os.path.abspath(os.path.join(base, source)) in targets
+
+    set_or_delete_list(settings, key, [item for item in settings.get(key, []) if not matches(item)])
 
 
-def package_sources(package_dir: str) -> set[str]:
-    return {package_dir, legacy_package_dir(package_dir)}
-
-
-def remove_package_sources(settings: dict[str, Any], sources: set[str]) -> int:
-    existing = settings.get("packages", [])
-    if not isinstance(existing, list):
-        return 0
-    filtered = []
-    removed = 0
-    for entry in existing:
-        source = entry.get("source") if isinstance(entry, dict) else entry
-        if isinstance(source, str) and source in sources:
-            removed += 1
-            continue
-        filtered.append(entry)
-    set_or_delete_list(settings, "packages", filtered)
-    return removed
-
-
-def remove_retired_package(settings: dict[str, Any], settings_path: str, package_dir: str, name: str) -> int:
-    source = os.path.join(package_dir, "extensions", name)
-    paths = {source, legacy_path(source)}
-    # Pi install stores local package paths relative to the settings directory.
-    base = os.path.dirname(os.path.abspath(settings_path))
-    sources = paths | {os.path.relpath(path, base) for path in paths}
-    entrypoints = {os.path.join(path, "index.ts") for path in sources}
-    remove_listed(settings, "extensions", sources | entrypoints)
-    return remove_package_sources(settings, sources)
-
-
-def owned_extension_paths(ext_dir: str) -> set[str]:
-    legacy_ext_dir = legacy_path(ext_dir)
-    paths = {ext_dir, legacy_ext_dir}
-    for name in OWNED_EXTENSION_DIRS | RETIRED_PACKAGES:
-        paths.add(os.path.join(ext_dir, name))
-        paths.add(os.path.join(legacy_ext_dir, name))
-    return paths
-
-
-def ensure_package_entry(settings: dict[str, Any], source: str, extensions: list[str] | None = None) -> None:
-    remove_package_sources(settings, package_sources(source))
-    if not isinstance(settings.get("packages"), list):
-        settings["packages"] = []
-    entry: dict[str, Any] = {"source": source}
-    if extensions is not None:
-        entry["extensions"] = extensions
-    settings["packages"].append(entry)
+def remove_retired_package(settings: dict[str, Any], base: str, root: str, name: str) -> None:
+    source = os.path.join(root, "extensions", name)
+    remove_sources(settings, "extensions", base, {source, os.path.join(source, "index.ts")})
+    remove_sources(settings, "packages", base, {source})
 
 
 def package_path(package_dir: str, package_name: str) -> str:
@@ -195,29 +160,32 @@ def main() -> None:
 
     settings = load_settings(path)
     name = options.package
-    if name is None:
-        if cleaning:
-            remove_package_sources(settings, package_sources(root))
-            for retired in RETIRED_PACKAGES:
-                remove_retired_package(settings, path, root, retired)
-        else:
-            ensure_package_entry(settings, root, PACKAGE_EXTENSIONS)
-        for key in ("skills", "prompts"):
-            source = os.path.join(root, key)
-            remove_listed(settings, key, {source, legacy_path(source)})
-        remove_listed(settings, "extensions", owned_extension_paths(os.path.join(root, "extensions")))
-    elif cleaning and name in RETIRED_PACKAGES:
-        remove_retired_package(settings, path, root, name)
+    if cleaning and name in RETIRED_PACKAGES:
+        remove_retired_package(settings, directory, root, name)
     else:
         try:
-            source = package_path(root, name)
+            source = package_path(root, name) if name else root
         except ValueError as error:
             sys.exit(f"Error: {error}")
-        if cleaning:
-            remove_package_sources(settings, package_sources(source))
+        remove_sources(settings, "packages", directory, {source})
+        if not cleaning:
+            entry: dict[str, Any] = {"source": source}
+            if not name:
+                entry["extensions"] = PACKAGE_EXTENSIONS
+            settings.setdefault("packages", []).append(entry)
+        if name:
+            remove_sources(settings, "extensions", directory, {source, os.path.join(source, "index.ts")})
         else:
-            remove_listed(settings, "extensions", {source, legacy_path(source)})
-            ensure_package_entry(settings, source)
+            if cleaning:
+                for retired in RETIRED_PACKAGES:
+                    remove_retired_package(settings, directory, root, retired)
+            for key in ("skills", "prompts"):
+                remove_sources(settings, key, directory, {os.path.join(root, key)})
+            ext = os.path.join(root, "extensions")
+            paths = {os.path.join(root, pattern.removesuffix("/**")) for pattern in PACKAGE_EXTENSIONS}
+            if cleaning:
+                paths.update(os.path.join(ext, package) for package in LEGACY_CLEANUP_DIRS | RETIRED_PACKAGES)
+            remove_sources(settings, "extensions", directory, {ext} | paths)
 
     os.makedirs(directory, exist_ok=True)
     save_settings(path, settings)

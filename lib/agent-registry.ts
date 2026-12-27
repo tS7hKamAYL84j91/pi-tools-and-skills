@@ -12,9 +12,9 @@ import {
 	existsSync,
 	mkdirSync,
 	readdirSync,
-	rmSync,
 	unlinkSync,
 } from "node:fs";
+import { retireMailbox } from "./retire-mailbox.js";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { ensurePrivateDirectory } from "./private-local-mode.js";
@@ -243,7 +243,7 @@ export function reapOrphanedMailboxes(): { removed: number } {
 				unlinkSync(fullPath);
 			} else {
 				runAgentCleanup(entry);
-				rmSync(fullPath, { recursive: true, force: true });
+				if (!retireMailbox(REGISTRY_DIR, entry) && existsSync(fullPath)) continue;
 			}
 			removed++;
 		} catch {
