@@ -402,6 +402,47 @@ it("extends to exactly 600s but not a millisecond beyond, even inside the slidin
 	} finally { vi.useRealTimers(); }
 });
 
+it.each([0, 12_345, 29_999])("opt-in setup %ims: rolling issuer deadline never exceeds ten minutes from actual ready", async setup => {
+	vi.useFakeTimers({ toFake: ["Date"] });
+	try {
+		const f = await fixture();
+		const t0 = Date.now();
+		f.mode.liveUntil = t0 + 60_000;
+		const grant = await issue(createUnixTrustedLocalBroker(f.path, undefined, true, true, true));
+		if (!grant) throw Error("Missing grant");
+		expect(grant.currentDeadline?.()).toBe(t0 + 30_000);
+		vi.setSystemTime(t0 + setup);
+		expect(grant.mediaReady?.()).toBe(true);
+		expect(grant.mediaReady?.()).toBe(false);
+		const stream = f.streams[0]!;
+		for (let sequence = 1; sequence <= 19; sequence++) {
+			vi.setSystemTime(t0 + sequence * 30_000);
+			const liveUntil = Date.now() + 60_000;
+			stream.res.write(JSON.stringify(renewFrame(stream, { sequence, liveUntil })) + "\n");
+			await vi.waitFor(() => expect(grant.currentDeadline?.()).toBe(Math.min(t0 + setup + 600_000, liveUntil)), { interval: 1 });
+		}
+		vi.setSystemTime(t0 + 580_000);
+		stream.res.write(JSON.stringify(renewFrame(stream, { sequence: 20, liveUntil: t0 + 630_001 })) + "\n");
+		await vi.waitFor(() => expect(grant.revoked.reason).toBe("invalid-control"), { interval: 1 });
+		await grant.leave();
+	} finally { vi.useRealTimers(); }
+});
+
+it("setup allowance never revives a late or unrefreshed grant", async () => {
+	const f = await fixture();
+	expect(() => createUnixTrustedLocalBroker(f.path, undefined, true, false, true)).toThrow(/requires/);
+	vi.useFakeTimers({ toFake: ["Date"] });
+	try {
+		const t0 = Date.now();
+		f.mode.liveUntil = t0 + 60_000;
+		const grant = await issue(createUnixTrustedLocalBroker(f.path, undefined, true, true, true));
+		vi.setSystemTime(t0 + 30_001);
+		expect(grant?.mediaReady?.()).toBe(false);
+		expect(grant?.currentDeadline?.()).toBeLessThan(Date.now());
+		await grant?.leave();
+	} finally { vi.useRealTimers(); }
+});
+
 it("refresh is bound to the lease and separately sequenced, never extends its deadline", async () => {
 	const f = await fixture();
 	f.mode.liveUntil = Date.now() + 30_000;

@@ -100,7 +100,7 @@ export function attachMatrixPipeline(client: MatrixClient, policy: RingPolicy, b
 					pipe = deps.open({ id, signal, caller: identity, authenticated: () => !held && authenticated(), revoke: () => owner.abort() }, {
 						capture: media.capture.bind(media), drain: media.drain.bind(media), clear: media.clear.bind(media), failureCue: media.failureCue?.bind(media),
 					});
-					if (!await pipe.initialized || !authenticated() || Date.now() >= readyBy) throw new Error();
+					if (!await pipe.initialized || !authenticated() || Date.now() >= readyBy || (grant.mediaReady && !grant.mediaReady())) throw new Error();
 					media.listen(() => { if (!authenticated()) owner.abort(); }, (frame) => {
 						if (!authenticated() || !frame || frame.generation !== id || frame.sequence !== ++sequence
 							|| frame.participantSid !== sid || frame.publicationSid !== trackSid || frame.track !== track

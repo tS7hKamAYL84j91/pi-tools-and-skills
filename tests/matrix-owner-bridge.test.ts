@@ -13,7 +13,7 @@ vi.mock("../extensions/pi-matrix/voice-lease-client.ts", () => ({ hasPrivateVoic
 	getUnixTrustedLocalTarget: target, createUnixTrustedLocalBroker: broker }));
 
 // Exercise real owner, ring, stage and child pipes. Only custody, SDK and broker are synthetic.
-test.each(["normal", "startup", "coalesced", "reply", "pi", "refresh", "match", "mismatch", "absent"]) ("automatic bridge drains on stop: %s", async mode => {
+test.each(["normal", "startup", "coalesced", "reply", "pi", "refresh", "match", "mismatch", "absent"])("automatic bridge drains on stop: %s", async mode => {
 	const fixture = "./matrix-ring-fixture.mjs";
 	const f = await (await import(fixture)).ringFixture();
 	const root = mkdtempSync(join(tmpdir(), "voice-auto-"));
@@ -100,9 +100,10 @@ for await (const line of lines) {
 	const readApiKey = vi.fn(() => mode === "startup" ? "" : "offline-only");
 	prepare.mockResolvedValue({ close: vi.fn(), bootstrap: { getSession: () => f } });
 	target.mockImplementation(async (_, binding) => (await f.broker.issueTrustedLocalGrant(binding)).target);
+	const mediaReady = vi.fn(() => true);
 	let attest!: (proof: RefreshProof) => void;
 	broker.mockReturnValue(mode !== "refresh" ? f.broker : { async issueTrustedLocalGrant(binding: unknown) {
-		return { ...await f.broker.issueTrustedLocalGrant(binding), onRefresh(fn: typeof attest) { attest = fn; } };
+		return { ...await f.broker.issueTrustedLocalGrant(binding), mediaReady, onRefresh(fn: typeof attest) { attest = fn; } };
 	} });
 	const handle = vi.fn<import("../voice-app/matrix-requests.ts").PiRequests["handle"]>(async (req, origin) => {
 		if (mode === "pi" && req.kind === "request_action") origin.progress("Counter updated");
@@ -115,7 +116,7 @@ for await (const line of lines) {
 	});
 	const owner = installMatrixVoiceOwner(pi, { workspace: root, sessionId: "fixture", model, autoListen: true,
 		piRequests: finalizing ? { handle, finalizeAction: mode === "absent" ? undefined : finalizeAction } : mode === "pi" ? { handle } : undefined,
-		renewableLease: mode === "refresh", membershipRefresh: mode === "refresh",
+		renewableLease: mode === "refresh", membershipRefresh: mode === "refresh", readyLeaseAllowance: mode === "refresh",
 		authenticatedSpeech: { policy: "matrix-jim-v1", sessionId: "fixture", operatorMxid, roomId },
 		roomId, operatorMxid, botMxid, homeserver: "https://example.invalid", voiceDeviceId: "VOICE",
 		sfuUrl: f.policy.trustedLocalSfu.sfuUrl, leaseSocket: join(root, "fixture"), participant, liveProvider: { ...provider, readApiKey },
@@ -147,6 +148,8 @@ for await (const line of lines) {
 				}
 			}
 		} else if (mode === "refresh") {
+			expect(mediaReady).toHaveBeenCalledTimes(1);
+			expect(broker.mock.calls.at(-1)?.slice(2)).toEqual([true, true, true]);
 			const room = f.client.getRoom(roomId);
 			const stateKey = `_${operatorMxid}_PHONE_m.call`;
 			const old = room.currentState.getStateEvents(EventType.GroupCallMemberPrefix, stateKey);

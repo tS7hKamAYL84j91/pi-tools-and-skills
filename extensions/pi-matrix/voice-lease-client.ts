@@ -197,7 +197,8 @@ export async function getUnixTrustedLocalTarget(socketPath: string, binding: Bin
 }
 
 /** @public Private same-UID Unix lease broker: streams one NDJSON grant then revocation. */
-export function createUnixTrustedLocalBroker(socketPath: string, preassigned?: Target, renewable = false, refresh = false): TrustedLocalRingBroker {
+export function createUnixTrustedLocalBroker(socketPath: string, preassigned?: Target, renewable = false, refresh = false, readyAllowance = false): TrustedLocalRingBroker {
+	if (readyAllowance && (!renewable || !refresh)) throw new Error("Ready allowance requires authenticated renewal and refresh");
 	const target = preassigned && { ...preassigned };
 	let occupied = false;
 	return {
@@ -219,6 +220,7 @@ export function createUnixTrustedLocalBroker(socketPath: string, preassigned?: T
 				const utf8 = new TextDecoder("utf-8", { fatal: true });
 				let refreshSeq = 0;
 				let attest: ((proof: RefreshProof) => void) | undefined;
+				let readyCap: number | undefined;
 				let renewal: { expectedSequence: number; cap: number; liveUntil: number } | undefined;
 				const stop = (reason: "disconnected" | "revoked" | "invalid-control" = "disconnected") => {
 					if (closed) return;
@@ -232,6 +234,7 @@ export function createUnixTrustedLocalBroker(socketPath: string, preassigned?: T
 					const value = parseJsonObject(line, utf8);
 					if (!value) return stop();
 					if (frame) {
+						if (readyCap !== undefined && Date.now() >= readyCap) return stop("invalid-control");
 						if (value.type === "revoke" && value.leaseId === frame.leaseId && value.sessionId === frame.receipt.sessionId) return stop("revoked");
 						if (attest && renewal && value.type === "refresh" && Object.keys(value).length === 9) {
 							const { role, previousEventId, eventId, createdTs, expiresAt } = value;
@@ -263,14 +266,21 @@ export function createUnixTrustedLocalBroker(socketPath: string, preassigned?: T
 					if (!next || !releaseIds) return stop();
 					frame = next;
 					if (renewable && frame.liveUntil !== undefined) {
-						renewal = { expectedSequence: 1, cap: frame.receipt.verifiedAt + 600_000, liveUntil: frame.liveUntil };
+						renewal = { expectedSequence: 1, cap: frame.receipt.verifiedAt + (readyAllowance ? 630_000 : 600_000), liveUntil: frame.liveUntil };
 					}
 					handle?.clearTimer();
 					let leaving: Promise<void> | undefined;
 					resolve({
 						receipt: next.receipt, join: next.join, revoked: revoked.signal,
 						liveUntil: next.liveUntil,
-						...(renewal ? { currentDeadline: () => renewal?.liveUntil } : {}),
+						...(renewal ? { currentDeadline: () => Math.min(renewal!.liveUntil, readyCap ?? (readyAllowance ? next.receipt.verifiedAt + 30_000 : renewal!.cap)) } : {}),
+						...(readyAllowance ? { mediaReady() {
+							const now = Date.now();
+							if (!renewal || closed || readyCap !== undefined || now < next.receipt.verifiedAt ||
+								now > next.receipt.verifiedAt + 30_000 || now >= renewal.liveUntil) return false;
+							readyCap = now + 600_000;
+							return true;
+						} } : {}),
 						...(renewal && refresh ? { onRefresh(fn: (proof: RefreshProof) => void) { attest = fn; } } : {}),
 						leave() {
 							stop();

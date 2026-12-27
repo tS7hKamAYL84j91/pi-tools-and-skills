@@ -61,6 +61,7 @@ type TrustedLocalRingGrant = RingGrant<TrustedLocalVoiceJoin> & {
 	readonly receipt: LocalReceipt;
 	readonly liveUntil?: number;
 	readonly currentDeadline?: () => number | undefined;
+	readonly mediaReady?: () => boolean;
 	readonly onRefresh?: (fn: (proof: RefreshProof) => void) => void;
 	readonly setHeld?: (held: boolean) => Promise<void>;
 	readonly canJoin?: () => boolean;
