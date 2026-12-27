@@ -49,6 +49,12 @@ Resolve the request on stdin with exactly one matching result while the turn is 
 
 The provider waits up to 1.5 seconds after a tool call for a nonempty, finished input transcription, within the 20-second reply deadline. The correlated bridge result must arrive within that same reply budget; it does not extend it. Missing or explicitly unfinished transcription requires clarification. If the final flag is omitted, only a nonempty explicit “ask Pi” consultation may be offered as `provisional:true` after the grace period. The trusted owner must independently verify the entire utterance through `verifyConsult` before normal authorization. No verifier means denial. Provisional actions are forbidden. If a voice turn completes without a finished transcript, its socket is retired so late ASR cannot attach to the next turn. The accumulated transcript is capped at 2,048 UTF-16 code units and the interpretation at 1,024; oversize values are rejected rather than truncated. Do not include credentials in request, result, or update text.
 
+### Missing action finality
+
+An action with nonempty transcription but an omitted final flag emits `finalize_action` instead of `request`. It cannot authorize work. A missing verifier, explicit unfinished transcript, contradictory finality, provisional action, stale turn, forced duration cutoff, ambiguity or disagreement must not dispatch. `installPiVoiceOwner` accepts a trusted `policy.finalizeAction({callId,turn,pcm,signal})` returning `Promise<string | undefined>`. It receives only the bounded raw admitted utterance (16 kHz mono S16LE, under 15 seconds), not Gemini's interpretation or proposed transcript. Return the independently derived complete transcript or nothing. Do not retain the audio. The owner clears its buffer on completion, abort or a five-second deadline.
+
+When configured, the finalizer must independently confirm **every** action. Compare exact NFC text ignoring letter case, leading/trailing spaces and repeated internal ASCII spaces; punctuation and numbers matter. Only the independently derived words reach the ordinary transcript authorization and task approval gates. Production must never use the synthetic fixture, an expected phrase or a provider flag as the verifier. A cancellation, hold, route loss or interruption during verification invalidates the result.
+
 ### Speak owner progress while idle
 
 In `--pi` mode the authenticated upstream owner can push one standalone voice turn:

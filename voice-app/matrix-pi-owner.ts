@@ -3,7 +3,7 @@ import { isMatrixSuppressed } from "../extensions/pi-matrix/config.ts";
 import { matchesVoiceModelPin, normalizeVoiceModelPin } from "../lib/voice.ts";
 import { openActions } from "./gemini/actions.ts";
 import { installMatrixVoiceOwner } from "./matrix-owner.ts";
-import { createPiVoiceCallbacks, type PiOrigin, type PiRequest } from "./matrix-requests.ts";
+import { createPiVoiceCallbacks, type ActionFinalizer, type PiOrigin, type PiRequest } from "./matrix-requests.ts";
 
 type Binding = Omit<Parameters<typeof createPiVoiceCallbacks>[1], "sessionId" | "workspace" | "roomId" | "operatorMxid" | "current">;
 type Options = Omit<Parameters<typeof installMatrixVoiceOwner>[1], "piRequests" | "pipeline" | "participant" | "liveProvider"> & {
@@ -14,6 +14,7 @@ type Options = Omit<Parameters<typeof installMatrixVoiceOwner>[1], "piRequests" 
 /** Private composition only. The launcher owns approval, read-only lookup, scoped cancellation and Matrix ACKs. */
 export function installPiVoiceOwner(pi: ExtensionAPI, options: Options, policy: Binding & {
 	directory: string;
+	finalizeAction?: ActionFinalizer;
 	requestCancel?(id: string, origin: PiOrigin): Promise<boolean>;
 	reconcile?(id: string): Promise<{ status: string; text: string } | undefined>;
 }) {
@@ -31,6 +32,7 @@ export function installPiVoiceOwner(pi: ExtensionAPI, options: Options, policy: 
 	const ledger = () => tasks ??= openActions<PiOrigin>({ ...callbacks, directory, sessionId, reconcile,
 		authorizeCancel: async (id, origin) => !!requestCancel && current() && origin.current() && await requestCancel(id, origin) === true });
 	const owner = installMatrixVoiceOwner(pi, { ...options, piRequests: {
+		finalizeAction: policy.finalizeAction,
 		async flush() { if (current()) await ledger().flush(); },
 		async handleProvisional(request, origin) {
 			if (!policy.verifyConsult || !request.provisional || !current() || !origin.current()) return { status: "clarify", text: "Please repeat the full question." };

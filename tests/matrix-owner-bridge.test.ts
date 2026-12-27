@@ -13,7 +13,7 @@ vi.mock("../extensions/pi-matrix/voice-lease-client.ts", () => ({ hasPrivateVoic
 	getUnixTrustedLocalTarget: target, createUnixTrustedLocalBroker: broker }));
 
 // Exercise real owner, ring, stage and child pipes. Only custody, SDK and broker are synthetic.
-test.each(["normal", "startup", "coalesced", "reply", "pi", "refresh"])("automatic bridge drains on stop: %s", async mode => {
+test.each(["normal", "startup", "coalesced", "reply", "pi", "refresh", "match", "mismatch", "absent"]) ("automatic bridge drains on stop: %s", async mode => {
 	const fixture = "./matrix-ring-fixture.mjs";
 	const f = await (await import(fixture)).ringFixture();
 	const root = mkdtempSync(join(tmpdir(), "voice-auto-"));
@@ -64,8 +64,9 @@ for await (const line of lines) {
  if(kind==='drain') mark('drained');
 }
 mark('closed');`);
+	const finalizing = ["match", "mismatch", "absent"].includes(mode);
 	const provider = child("provider", `
-assert.deepEqual(process.argv.slice(2),${mode === "pi" ? "['--pi']" : "[]"});
+assert.deepEqual(process.argv.slice(2),${mode === "pi" || finalizing ? "['--pi']" : "[]"});
 if(${mode === "coalesced"}) process.stdout.write('{"type":"ready"}\\n{"type":"invalid"}\\n');
 else send({type:'ready'});
 for await (const line of lines) {
@@ -77,6 +78,12 @@ for await (const line of lines) {
     send({type:'request',turn,seq,kind,transcript:'Original caller words',interpretation:'Untrusted model text'});
     assert.deepEqual(await read(),{type:'result',turn,seq,status:'completed',text:'Approved summary'});
    }
+  }
+  if(${finalizing} && type==='end') {
+   send({type:'finalize_action',turn,seq:1,kind:'request_action',transcript:'increment the lab counter once.',interpretation:'Not caller words'});
+   const result=await read();
+   assert.equal(result.status,${mode === "match" ? "'completed'" : "'clarify'"});
+   assert.equal(result.turn,turn);
   }
   if(${mode === "reply"}) { send({type:'error',turn}); continue; }
   send({type:'audio',turn,pcm:Buffer.alloc(960,12).toString('base64')});
@@ -98,11 +105,16 @@ for await (const line of lines) {
 		return { ...await f.broker.issueTrustedLocalGrant(binding), onRefresh(fn: typeof attest) { attest = fn; } };
 	} });
 	const handle = vi.fn<import("../voice-app/matrix-requests.ts").PiRequests["handle"]>(async (req, origin) => {
-		if (req.kind === "request_action") origin.progress("Counter updated");
+		if (mode === "pi" && req.kind === "request_action") origin.progress("Counter updated");
 		return { status: "completed", text: "Approved summary" };
 	});
+	let captured = false;
+	const finalizeAction = vi.fn<import("../voice-app/matrix-requests.ts").ActionFinalizer>(async ({ pcm }) => {
+		captured = pcm.equals(Buffer.concat([Buffer.alloc(640 * 18, 10), Buffer.alloc(640 * 42)]));
+		return mode === "match" ? "Increment the lab counter once." : "Increment the lab counter twice.";
+	});
 	const owner = installMatrixVoiceOwner(pi, { workspace: root, sessionId: "fixture", model, autoListen: true,
-		piRequests: mode === "pi" ? { handle } : undefined,
+		piRequests: finalizing ? { handle, finalizeAction: mode === "absent" ? undefined : finalizeAction } : mode === "pi" ? { handle } : undefined,
 		renewableLease: mode === "refresh", membershipRefresh: mode === "refresh",
 		authenticatedSpeech: { policy: "matrix-jim-v1", sessionId: "fixture", operatorMxid, roomId },
 		roomId, operatorMxid, botMxid, homeserver: "https://example.invalid", voiceDeviceId: "VOICE",
@@ -118,7 +130,23 @@ for await (const line of lines) {
 		await vi.waitFor(() => expect(marked(preListen ? "closed" : mode === "pi" ? "update" : "drained")).toBe(true), { timeout: 3500 });
 		expect(marked("audio")).toBe(!preListen);
 		expect(marked("failure-cue")).toBe(mode === "reply");
-		if (mode === "refresh") {
+		if (finalizing) {
+			expect(handle).toHaveBeenCalledTimes(mode === "match" ? 1 : 0);
+			expect(finalizeAction).toHaveBeenCalledTimes(mode === "absent" ? 0 : 1);
+			if (mode !== "absent") {
+				const [input] = finalizeAction.mock.calls[0]!;
+				expect(captured).toBe(true);
+				expect(input.pcm.every(n => n === 0)).toBe(true);
+				expect(input).not.toHaveProperty("transcript");
+				if (mode === "match") {
+					const [request, origin] = handle.mock.calls[0]!;
+					expect(input.callId).toBe(origin.callId);
+					expect(input.turn).toBe(request.turn);
+					expect(request.transcript).toBe("Increment the lab counter once.");
+					expect(request.provisional).toBeUndefined();
+				}
+			}
+		} else if (mode === "refresh") {
 			const room = f.client.getRoom(roomId);
 			const stateKey = `_${operatorMxid}_PHONE_m.call`;
 			const old = room.currentState.getStateEvents(EventType.GroupCallMemberPrefix, stateKey);

@@ -292,20 +292,20 @@ export async function runProvider({ input, output, connect, pi = false }: Provid
       }
       if (tool && tool.seq === undefined && !urgent(event) &&
           (transcriptFinished || (now >= tool.until && !response?.ready))) {
-        // Gemini can omit finished even after activityEnd. Only explicit read-only requests
-        // can be offered to the owner's independent verifier, never to the action port.
+        // Missing finality never creates an action request. Only the owner can finalize raw speech.
         const readOnly = !transcriptFinished && !partial && tool.kind === 'consult' &&
           /^(?:please\s+)?ask\s+pi(?:e)?\b/i.test(transcript.trim());
-        if ((!transcriptFinished && !readOnly) || !transcript.trim() || provisional) {
+        const needsFinalizer = !transcriptFinished && !partial && tool.kind === 'request_action';
+        if ((!transcriptFinished && !readOnly && !needsFinalizer) || !transcript.trim() || provisional) {
           clarification = true;
           const missing = tool;
           tool = undefined;
           await toolResponse(missing, 'clarify', 'Ask the caller to repeat the request. Do not guess or claim an action was taken.');
         } else {
           tool.seq = ++seq;
-          provisional = readOnly;
-          await emit('request', { turn, seq, kind: tool.kind, transcript, interpretation: tool.interpretation,
-            ...(provisional ? { provisional: true } : {}) },
+          provisional = readOnly || needsFinalizer;
+          await emit(needsFinalizer ? 'finalize_action' : 'request', { turn, seq, kind: tool.kind, transcript, interpretation: tool.interpretation,
+            ...(readOnly ? { provisional: true } : {}) },
             Math.min(IO_MS, remaining));
         }
         continue;
@@ -324,7 +324,7 @@ export async function runProvider({ input, output, connect, pi = false }: Provid
           const asr = record(content.inputTranscription);
           const text = 'text' in asr ? asr.text : '';
           if (typeof text !== 'string' || ('finished' in asr && typeof asr.finished !== 'boolean') ||
-              (transcriptFinished && text) || transcript.length + text.length > TRANSCRIPT_CHARS) fail('invalid input transcript');
+              (transcriptFinished && (text || asr.finished === false)) || transcript.length + text.length > TRANSCRIPT_CHARS) fail('invalid input transcript');
           if (provisional && (text || asr.finished === false)) fail('late transcript revision');
           if (asr.finished === false) partial = true;
           transcript += text;

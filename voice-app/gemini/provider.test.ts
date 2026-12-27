@@ -308,6 +308,38 @@ test('opt-in consult and action use separate ASR, local sequence, and only a mat
   assert.deepEqual(h.events.values, []);
 });
 
+test('a contradictory empty unfinished signal cannot authorize an action', timeout, async () => {
+  const h = piHarness();
+  await expectReady(h);
+  h.turn(1);
+  await expectTurn(h.first);
+  h.first.inbound.put(transcript('Increment once.'));
+  h.first.inbound.put(transcript('', false));
+  h.first.inbound.put(toolCall('increment','request_action','increment'));
+  await assert.rejects(h.run, /invalid input transcript/);
+  assert(!h.events.values.some(event => event.type === 'request' || event.type === 'finalize_action'));
+  h.input.destroy();
+});
+
+test('missing final flag offers only an independent owner finalization, not action authorization', {timeout:4000}, async () => {
+  const h = piHarness();
+  await expectReady(h);
+  h.turn(1);
+  await expectTurn(h.first);
+  const text = 'Increment the lab counter once.';
+  h.first.inbound.put({serverContent:{inputTranscription:{text}}});
+  h.first.inbound.put(toolCall('increment','request_action','increment'));
+  assert.deepEqual(await h.events.take(), {type:'finalize_action',turn:1,seq:1,kind:'request_action',transcript:text,interpretation:'increment'});
+  h.send({type:'result',turn:1,seq:1,status:'clarify',text:'Repeat.'});
+  assert.deepEqual(await h.first.outbound.take(),toolResponse('increment','request_action','clarify','Repeat.'));
+  h.first.inbound.put(audio(REPLY,true));
+  await expectAudio(h,1,REPLY);
+  assert.deepEqual(await h.events.take(),{type:'complete',turn:1});
+  assert(h.first.closed);
+  h.send({type:'shutdown'});
+  await h.run;
+});
+
 test('incomplete ASR causes clarification rather than a bridge request', { timeout: 4_000 }, async () => {
   const h = piHarness();
   await expectReady(h);

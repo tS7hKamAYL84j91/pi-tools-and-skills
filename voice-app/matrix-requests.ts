@@ -9,7 +9,9 @@ export interface PiOrigin {
 	ctx: ExtensionContext; sessionId: string; callId: string; requestId: string;
 	current(): boolean; hangup: AbortSignal; interrupted: AbortSignal; progress(text: string): void;
 }
+export type ActionFinalizer = (utterance: { callId: string; turn: number; pcm: Buffer; signal: AbortSignal }) => Promise<string | undefined>;
 export interface PiRequests {
+	finalizeAction?: ActionFinalizer;
 	flush?(): Promise<void>;
 	/** Separate capability so a legacy handler cannot mistake unfinished ASR for final input. */
 	handleProvisional?(request: PiRequest, origin: PiOrigin): Promise<{ status: string; text: string }>;

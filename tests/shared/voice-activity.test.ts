@@ -8,7 +8,7 @@ function tone(hz: number, rate = 16000, samples = 320, level = 2400) {
 }
 
 function fixture() {
-	const events = { onset: vi.fn(), interrupt: vi.fn(), ended: vi.fn(), resume: vi.fn() };
+	const events = { onset: vi.fn(), interrupt: vi.fn(), ended: vi.fn(), resume: vi.fn(), rawUtterance: vi.fn() };
 	const detector = voiceActivity(events);
 	let time = 0;
 	const feed = (frames: number, data = Buffer.alloc(640), playing = false) => {
@@ -19,6 +19,19 @@ function fixture() {
 	};
 	return { ...events, feed, detector };
 }
+
+it("never offers the forced 15-second cutoff or its continuation as a complete utterance", () => {
+	const f = fixture();
+	f.feed(750, tone(250));
+	f.feed(7);
+	f.feed(18, tone(250));
+	f.feed(45);
+	expect(f.ended).toHaveBeenCalledTimes(2);
+	expect(f.rawUtterance).not.toHaveBeenCalled();
+	f.feed(20, tone(310));
+	f.feed(45);
+	expect(f.rawUtterance).toHaveBeenCalledOnce();
+});
 
 it("ignores noise and clicks, preserves an internal pause and commits just one utterance after silence", () => {
 	const f = fixture();

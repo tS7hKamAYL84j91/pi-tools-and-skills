@@ -32,6 +32,7 @@ export function stageMatrixVoice(pi: ExtensionAPI, options: {
 	const { sessionId, owner } = options;
 	const pinModel = options.pinModel !== false;
 	const handle = options.piRequests?.handle.bind(options.piRequests);
+	const finalizeAction = options.piRequests?.finalizeAction;
 	const cancel = options.piRequests?.cancel?.bind(options.piRequests);
 	const provisional = options.piRequests?.handleProvisional?.bind(options.piRequests);
 	if (handle && (!pinModel || !options.liveProvider)) throw new Error("Unpinned Pi request route");
@@ -140,6 +141,7 @@ export function stageMatrixVoice(pi: ExtensionAPI, options: {
 						try {
 							const bridge = openLiveMedia(live, {
 								signal: route.signal, authenticated: authority.current, revoke: route.revoke, onFailure,
+								finalize: handle && finalizeAction ? (turn, pcm, signal) => finalizeAction({ callId: route.id, turn, pcm, signal }) : undefined,
 								request: handle && (async (req, interrupted, progress) => {
 									if (!authority.current() || interrupted.aborted) throw new Error("Stale voice request");
 									const requestId = createHash("sha256").update(JSON.stringify([sessionId, route.caller, req.turn])).digest("hex");

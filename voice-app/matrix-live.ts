@@ -15,6 +15,7 @@ export interface LiveProvider {
 export function openLiveMedia(launch: LiveProvider, route: {
 	signal: AbortSignal; authenticated(): boolean; revoke(): void;
 	onFailure?(): void;
+	finalize?(turn: number, pcm: Buffer, signal: AbortSignal): Promise<string | undefined>;
 	request?(req: PiRequest, interrupted: AbortSignal, progress: (text: string) => void): Promise<{ status: string; text: string }>;
 }, output: MatrixOutput) {
 	const valid = () => !route.signal.aborted && route.authenticated();
@@ -32,6 +33,8 @@ export function openLiveMedia(launch: LiveProvider, route: {
 	let cueing = false, listening = false, suspended = false, retiredTurn = 0;
 	let sequence = 0, actionTurn = 0, updateTurn = 0, requests = 0, pending = 0;
 	let update: string | undefined;
+	let utterance: Buffer | undefined;
+	function discard() { utterance?.fill(0); utterance = undefined; }
 	let stage: "idle" | "mic" | "reply" | "draining" = "idle";
 	let writer = new AbortController();
 	let playback = new AbortController();
@@ -45,9 +48,11 @@ export function openLiveMedia(launch: LiveProvider, route: {
 	function stop() {
 		if (stopped) return;
 		stopped = true;
+		discard();
 		clearTimeout(timeout);
 		signalReady(false);
 		writer.abort();
+		playback.abort();
 		detector.reset();
 		closeReader();
 		route.signal.removeEventListener("abort", stop);
@@ -96,7 +101,7 @@ export function openLiveMedia(launch: LiveProvider, route: {
 		send("update", undefined, { text: update });
 		update = undefined;
 	}
-	function request(msg: PiRequest) {
+	function request(msg: PiRequest, missingFinal = false) {
 		const { seq, kind, transcript, interpretation } = msg;
 		if (!route.request || stage !== "reply" || turn === updateTurn || pending || requests >= 8 || seq !== sequence + 1 ||
 			(kind !== "consult" && kind !== "request_action") || (kind === "request_action" && actionTurn === turn) ||
@@ -110,7 +115,31 @@ export function openLiveMedia(launch: LiveProvider, route: {
 			update = text;
 			flushUpdate();
 		};
-		void route.request({ turn, seq, kind, transcript, interpretation, ...(msg.provisional ? { provisional: true } : {}) }, interrupted, progress).then(({ status, text }) => {
+		const id = turn;
+		const dispatch = route.request;
+		const decide = async () => {
+			let words = transcript;
+			if (missingFinal || (kind === "request_action" && route.finalize)) {
+				const denied = { status: "clarify", text: "Please repeat the full request." };
+				if (!utterance || !route.finalize || !valid()) return denied;
+				const pcm = utterance;
+				utterance = undefined;
+				const signal = AbortSignal.any([route.signal, writer.signal, interrupted, AbortSignal.timeout(5000)]);
+				let expire!: () => void;
+				const expired = new Promise<undefined>(resolve => { expire = () => resolve(undefined); });
+				signal.addEventListener("abort", expire, { once: true });
+				try {
+					const result = await Promise.race([route.finalize(id, pcm, signal), expired]);
+					const normalize = (s: string) => s.normalize("NFC").trim().replace(/ +/g, " ").toLowerCase();
+					if (signal.aborted || stopped || !valid() || turn !== id || pending !== seq || !plainVoiceText(result, 2048) ||
+						normalize(result) !== normalize(transcript)) return denied;
+					words = result;
+				} catch { return denied; }
+				finally { signal.removeEventListener("abort", expire); pcm.fill(0); }
+			}
+			return dispatch({ turn: id, seq, kind, transcript: words, interpretation, ...(msg.provisional ? { provisional: true } : {}) }, interrupted, progress);
+		};
+		void decide().then(({ status, text }) => {
 			if (stopped || interrupted.aborted || pending !== seq) return;
 			if (!valid() || !plainVoiceText(status, 32) || !plainVoiceText(text, 1024)) return fail();
 			pending = 0;
@@ -119,7 +148,9 @@ export function openLiveMedia(launch: LiveProvider, route: {
 	}
 	const detector = voiceActivity({
 		onset() {}, resume() {},
+		rawUtterance: route.finalize ? pcm => { utterance = pcm; } : undefined,
 		interrupt() {
+			discard();
 			pending = requests = 0;
 			if (stage !== "idle") {
 				const old = turn;
@@ -195,6 +226,7 @@ export function openLiveMedia(launch: LiveProvider, route: {
 				return signalReady(true);
 			}
 			if (!initialized || !Number.isSafeInteger(msg.turn) || msg.turn < 1 || msg.turn > turn) return fail();
+			if (msg.type === "finalize_action" && fields === 6 && msg.turn === turn && msg.kind === "request_action") return request(msg, true);
 			if (msg.type === "request" && msg.turn === turn && (msg.provisional === undefined ? fields === 6 :
 				fields === 7 && msg.provisional === true && msg.kind === "consult")) return request(msg);
 			if (msg.type === "audio" && fields === 3) {
@@ -208,6 +240,7 @@ export function openLiveMedia(launch: LiveProvider, route: {
 			if (msg.turn < turn) return;
 			if (stage !== "reply" || pending || msg.type === "error") return fail();
 			clearTimeout(timeout);
+			discard();
 			stage = "draining";
 			enqueue();
 		} catch { fail(); }
@@ -220,6 +253,7 @@ export function openLiveMedia(launch: LiveProvider, route: {
 		async suspend() {
 			if (!listening || stopped || !valid()) throw new Error("Voice hold unavailable");
 			if (stage !== "idle") send("interrupt");
+			discard();
 			retiredTurn = turn;
 			suspended = true;
 			playback.abort();

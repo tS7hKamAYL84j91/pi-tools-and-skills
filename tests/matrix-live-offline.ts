@@ -153,6 +153,42 @@ for await(const line of lines) {
 	});
 }
 
+for (const reason of ["interrupt", "hangup", "hold"]) {
+	test(`a late independent finalizer cannot submit after ${reason}`, async t => {
+		const root = mkdtempSync(join(tmpdir(), "matrix-finalizer-"));
+		t.after(() => rmSync(root, { recursive: true, force: true }));
+		const provider = child(root, "provider", `send({type:'ready'});
+for await (const line of lines) {
+ const {type,turn}=JSON.parse(line);
+ if(type==='end') send({type:'finalize_action',kind:'request_action',turn,seq:1,transcript:'Increment once',interpretation:'untrusted'});
+ if(type==='shutdown') break;
+}`);
+		let finish!: (words: string) => void, calls = 0, signal: AbortSignal | undefined, audio: Buffer | undefined;
+		const call = new AbortController();
+		const bridge = openLiveMedia({ ...provider, readApiKey: () => "offline-only" }, {
+			signal: call.signal, authenticated: () => true, revoke: () => call.abort(),
+			finalize(turn, pcm, cancel) {
+				assert.equal(turn, 1);
+				signal = cancel; audio = pcm;
+				return new Promise(resolve => { finish = resolve; });
+			},
+			async request() { calls++; throw Error("stale action"); },
+		}, { async capture() {}, async clear() {}, async drain() {} });
+		t.after(() => bridge.close());
+		assert(await bridge.initialized);
+		for (let i = 0; i < 61; i++) assert(bridge.input(Buffer.alloc(640, i < 18 ? 10 : 0)));
+		await until(() => !!signal);
+		if (reason === "hangup") call.abort();
+		else if (reason === "hold") await bridge.suspend();
+		else for (let i = 0; i < 16; i++) assert(bridge.input(Buffer.alloc(640, 10)));
+		assert(signal?.aborted);
+		finish("Increment once");
+		await delay(5);
+		assert(audio?.every(n => n === 0));
+		assert.equal(calls, 0);
+	});
+}
+
 for (const bad of ["EOF", '{"type":"ready","extra":true}', '{"type":"audio","turn":1,"pcm":"AA=="}', '{"type":"error","turn":1}']) {
 	test(`fail closed: ${bad}`, async t => {
 		const root = mkdtempSync(join(tmpdir(), "matrix-invalid-"));
