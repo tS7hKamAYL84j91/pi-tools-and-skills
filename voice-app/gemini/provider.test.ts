@@ -384,6 +384,25 @@ test('model-supplied identity and bridge IDs are rejected, not forwarded', timeo
   h.input.destroy();
 });
 
+test('omitted final flag on an explicit read-only request is provisional, not action authority', {timeout:3500}, async () => {
+  const h = piHarness();
+  await expectReady(h);
+  h.turn(1);
+  await expectTurn(h.first);
+  const text = 'Please ask Pi for the lab counter.';
+  h.first.inbound.put({ serverContent: {inputTranscription:{text}} });
+  h.first.inbound.put(toolCall('read','consult','look up value'));
+  assert.deepEqual(await h.events.take(), {type:'request',turn:1,seq:1,kind:'consult',transcript:text,interpretation:'look up value',provisional:true});
+  h.send({type:'result',turn:1,seq:1,status:'completed',text:'42'});
+  assert.deepEqual(await h.first.outbound.take(),toolResponse('read','consult','completed','42'));
+  h.first.inbound.put(audio(REPLY,true));
+  await expectAudio(h,1,REPLY);
+  assert.deepEqual(await h.events.take(), {type:'complete',turn:1});
+  assert(h.first.closed);
+  h.send({type:'shutdown'});
+  await h.run;
+});
+
 test('a simultaneous cancellation cannot dispatch its action', timeout, async () => {
   const h = piHarness();
   await expectReady(h);

@@ -4,7 +4,7 @@ import { lstatSync, closeSync, openSync, constants } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-export type Request = { turn: number; seq: number; kind: 'consult' | 'request_action'; transcript: string; interpretation: string };
+export type Request = { provisional?: true; turn: number; seq: number; kind: 'consult' | 'request_action'; transcript: string; interpretation: string };
 export type Origin = { ctx: unknown; sessionId: string; callId: string; requestId: string; current(): boolean;
   hangup: AbortSignal; interrupted: AbortSignal; progress(text: string): void };
 export type Result = { status: string; text: string };
@@ -89,7 +89,7 @@ export function openActions<T extends Origin>(owner: Owner<T>) {
   }
 
   async function handle(input: Request, origin: T): Promise<Result> {
-    if (!current(origin)) return denied;
+    if (!current(origin) || (input.provisional !== undefined && (input.kind !== 'consult' || input.provisional !== true))) return denied;
     if (!['consult','request_action'].includes(input.kind) || !bounded(input.transcript, 2048) || !bounded(input.interpretation, 1024)
       || !Number.isSafeInteger(input.turn) || input.turn < 1 || !Number.isSafeInteger(input.seq) || input.seq < 1) return clarify;
     const request = Object.freeze({ ...input });

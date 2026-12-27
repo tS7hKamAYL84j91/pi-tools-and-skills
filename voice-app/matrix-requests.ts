@@ -2,6 +2,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { reviewedVoiceBridge } from "../extensions/pi-voice/thread.ts";
 
 export interface PiRequest {
+	provisional?: true;
 	turn: number; seq: number; kind: "consult" | "request_action"; transcript: string; interpretation: string;
 }
 export interface PiOrigin {
@@ -21,6 +22,8 @@ export function createPiVoiceCallbacks(pi: ExtensionAPI, pin: {
 	current(): boolean;
 	/** Trusted launcher verifies final caller ASR, routine scope and existing approvals, never model interpretation. */
 	authorizeTranscript(transcript: string, kind: PiRequest["kind"], origin: PiOrigin): Promise<boolean>;
+	/** Must independently verify the complete caller utterance. No provisional actions. */
+	verifyConsult?(transcript: string, origin: PiOrigin): Promise<boolean>;
 	/** Read-only owner query. Never send a consult through the action-capable Pi prompt. */
 	consult?(transcript: string, origin: PiOrigin, signal: AbortSignal): Promise<string | undefined>;
 	/** Only independently verified, shareable outcomes may leave the originating Pi. */
@@ -33,12 +36,14 @@ export function createPiVoiceCallbacks(pi: ExtensionAPI, pin: {
 	const trusted = (o: PiOrigin) => current() && o.current() && !o.hangup.aborted && !o.interrupted.aborted &&
 		o.ctx.isProjectTrusted() && o.ctx.mode === "tui" && o.ctx.hasUI && o.ctx.cwd === workspace &&
 		o.sessionId === sessionId && o.ctx.sessionManager.getSessionId() === sessionId;
-	const key = (r: PiRequest, o: PiOrigin) => JSON.stringify([o.requestId, r.kind, r.transcript]);
+	const key = (r: PiRequest, o: PiOrigin) => JSON.stringify([o.requestId, r.kind, r.transcript, r.provisional]);
 	return {
 		async authorize(req: PiRequest, origin: PiOrigin) {
 			if (!trusted(origin) || !plainVoiceText(req.transcript, 2048)) return false;
 			const approved = key(req, origin);
 			approvals.delete(origin);
+			if (req.provisional !== undefined && (req.kind !== "consult" || req.provisional !== true ||
+				await pin.verifyConsult?.(req.transcript, origin) !== true || !trusted(origin))) return false;
 			const yes = await authorizeTranscript(req.transcript, req.kind, origin);
 			if (yes !== true || !trusted(origin) || approved !== key(req, origin)) return false;
 			approvals.set(origin, approved);
