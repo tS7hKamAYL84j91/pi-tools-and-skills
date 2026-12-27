@@ -4,6 +4,8 @@ import { dirname } from "node:path";
 import { attachBoundedLineReader, bounded, isCleanAbsolutePath, isPlainObject } from "./primitives.js";
 import type { TrustedLocalRingBroker } from "./voice-ring.js";
 
+import type { RefreshProof } from "./voice-refresh.ts";
+
 type Binding = Parameters<TrustedLocalRingBroker["issueTrustedLocalGrant"]>[0];
 type Grant = NonNullable<Awaited<ReturnType<TrustedLocalRingBroker["issueTrustedLocalGrant"]>>>;
 
@@ -195,7 +197,7 @@ export async function getUnixTrustedLocalTarget(socketPath: string, binding: Bin
 }
 
 /** @public Private same-UID Unix lease broker: streams one NDJSON grant then revocation. */
-export function createUnixTrustedLocalBroker(socketPath: string, preassigned?: Target, renewable = false): TrustedLocalRingBroker {
+export function createUnixTrustedLocalBroker(socketPath: string, preassigned?: Target, renewable = false, refresh = false): TrustedLocalRingBroker {
 	const target = preassigned && { ...preassigned };
 	let occupied = false;
 	return {
@@ -215,6 +217,8 @@ export function createUnixTrustedLocalBroker(socketPath: string, preassigned?: T
 				let handle: ReturnType<typeof openUnixPost> | undefined;
 				const revoked = new AbortController();
 				const utf8 = new TextDecoder("utf-8", { fatal: true });
+				let refreshSeq = 0;
+				let attest: ((proof: RefreshProof) => void) | undefined;
 				let renewal: { expectedSequence: number; cap: number; liveUntil: number } | undefined;
 				const stop = (reason: "disconnected" | "revoked" | "invalid-control" = "disconnected") => {
 					if (closed) return;
@@ -229,6 +233,17 @@ export function createUnixTrustedLocalBroker(socketPath: string, preassigned?: T
 					if (!value) return stop();
 					if (frame) {
 						if (value.type === "revoke" && value.leaseId === frame.leaseId && value.sessionId === frame.receipt.sessionId) return stop("revoked");
+						if (attest && renewal && value.type === "refresh" && Object.keys(value).length === 9) {
+							const { role, previousEventId, eventId, createdTs, expiresAt } = value;
+							if (value.leaseId !== frame.leaseId || value.sessionId !== frame.receipt.sessionId || value.sequence !== ++refreshSeq ||
+								Date.now() >= renewal.liveUntil || (role !== "caller" && role !== "lead") ||
+								typeof previousEventId !== "string" || !previousEventId || previousEventId.length > 255 ||
+								typeof eventId !== "string" || !eventId || eventId.length > 255 || eventId === previousEventId ||
+								typeof createdTs !== "number" || !Number.isSafeInteger(createdTs) || createdTs > Date.now() ||
+								typeof expiresAt !== "number" || !Number.isSafeInteger(expiresAt) || expiresAt <= Date.now()) return stop("invalid-control");
+							attest({ role, previousEventId, eventId, createdTs, expiresAt });
+							return;
+						}
 						if (renewal && value.type === "renew" && Object.keys(value).length === 5) {
 							const until = value.liveUntil;
 							if (value.leaseId === frame.leaseId && value.sessionId === frame.receipt.sessionId
@@ -256,6 +271,7 @@ export function createUnixTrustedLocalBroker(socketPath: string, preassigned?: T
 						receipt: next.receipt, join: next.join, revoked: revoked.signal,
 						liveUntil: next.liveUntil,
 						...(renewal ? { currentDeadline: () => renewal?.liveUntil } : {}),
+						...(renewal && refresh ? { onRefresh(fn: (proof: RefreshProof) => void) { attest = fn; } } : {}),
 						leave() {
 							stop();
 							leaving ??= leaveLease(socketPath, socketIdentity, next.leaseId).then(() => { releaseIds(); occupied = false; });

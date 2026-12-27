@@ -402,6 +402,24 @@ it("extends to exactly 600s but not a millisecond beyond, even inside the slidin
 	} finally { vi.useRealTimers(); }
 });
 
+it("refresh is bound to the lease and separately sequenced, never extends its deadline", async () => {
+	const f = await fixture();
+	f.mode.liveUntil = Date.now() + 30_000;
+	const grant = await issue(createUnixTrustedLocalBroker(f.path, undefined, true, true));
+	const stream = f.streams[0]!;
+	const attest = vi.fn();
+	grant?.onRefresh?.(attest);
+	const { leaseId, receipt } = stream.frame;
+	const frame = { type: "refresh", leaseId, sessionId: receipt.sessionId, sequence: 1, role: "caller",
+		previousEventId: "$original", eventId: "$replacement", createdTs: Date.now(), expiresAt: Date.now() + 600_000 };
+	stream.res.write(JSON.stringify(frame) + "\n");
+	await vi.waitFor(() => expect(attest).toHaveBeenCalledTimes(1));
+	expect(grant?.currentDeadline?.()).toBe(f.mode.liveUntil);
+	stream.res.write(JSON.stringify(frame) + "\n");
+	await vi.waitFor(() => expect(grant?.revoked.reason).toBe("invalid-control"));
+	await grant?.leave();
+});
+
 it("renew after current expiry revokes", async () => {
 	vi.useFakeTimers({ toFake: ["Date"] });
 	try {

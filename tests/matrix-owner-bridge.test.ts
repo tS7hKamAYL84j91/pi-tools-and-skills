@@ -1,6 +1,8 @@
 import { mkdtempSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ClientEvent, EventType, MatrixEvent, SyncState } from "matrix-js-sdk";
+import type { RefreshProof } from "../extensions/pi-matrix/voice-refresh.ts";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { expect, test, vi } from "vitest";
 import { installMatrixVoiceOwner } from "../voice-app/matrix-owner.ts";
@@ -11,7 +13,7 @@ vi.mock("../extensions/pi-matrix/voice-lease-client.ts", () => ({ hasPrivateVoic
 	getUnixTrustedLocalTarget: target, createUnixTrustedLocalBroker: broker }));
 
 // Exercise real owner, ring, stage and child pipes. Only custody, SDK and broker are synthetic.
-test.each(["normal", "startup", "coalesced", "reply", "pi"]) ("automatic bridge drains on stop: %s", async mode => {
+test.each(["normal", "startup", "coalesced", "reply", "pi", "refresh"])("automatic bridge drains on stop: %s", async mode => {
 	const fixture = "./matrix-ring-fixture.mjs";
 	const f = await (await import(fixture)).ringFixture();
 	const root = mkdtempSync(join(tmpdir(), "voice-auto-"));
@@ -31,7 +33,7 @@ ${body}`);
 	const participant = child("participant", `
 const {generation, sfuRoom, peer, lead}=await read();
 const ids={generation,participantSid:'P',publicationSid:'T'};
-send({...ids,kind:'ready',room:sfuRoom,peer,lead,dtlsSrtp:true,cue:true,failureCue:true});
+send({...ids,kind:'ready',room:sfuRoom,peer,lead,dtlsSrtp:true,cue:true,failureCue:true,hold:true});
 if(${mode === "startup" || mode === "coalesced"}) {
  assert.deepEqual(await read(),{kind:'failure',generation,turn:1,seq:1});
  send({kind:'ack',generation,turn:1,seq:1});
@@ -44,6 +46,7 @@ for(let i=0;i<61;i++) send({...ids,kind:'mic',sequence:i+1,pcm:Buffer.alloc(640,
 const tones:number[]=[];
 for await (const line of lines) {
  const {kind,turn,seq,pcm}=JSON.parse(line);
+ if(kind==='hold' || kind==='resume') mark(kind);
  if(kind==='audio') {
   const bytes=Buffer.from(pcm,'base64');
   assert.equal(bytes.length,1920);
@@ -90,13 +93,17 @@ for await (const line of lines) {
 	const readApiKey = vi.fn(() => mode === "startup" ? "" : "offline-only");
 	prepare.mockResolvedValue({ close: vi.fn(), bootstrap: { getSession: () => f } });
 	target.mockImplementation(async (_, binding) => (await f.broker.issueTrustedLocalGrant(binding)).target);
-	broker.mockReturnValue(f.broker);
+	let attest!: (proof: RefreshProof) => void;
+	broker.mockReturnValue(mode !== "refresh" ? f.broker : { async issueTrustedLocalGrant(binding: unknown) {
+		return { ...await f.broker.issueTrustedLocalGrant(binding), onRefresh(fn: typeof attest) { attest = fn; } };
+	} });
 	const handle = vi.fn<import("../voice-app/matrix-requests.ts").PiRequests["handle"]>(async (req, origin) => {
 		if (req.kind === "request_action") origin.progress("Counter updated");
 		return { status: "completed", text: "Approved summary" };
 	});
 	const owner = installMatrixVoiceOwner(pi, { workspace: root, sessionId: "fixture", model, autoListen: true,
 		piRequests: mode === "pi" ? { handle } : undefined,
+		renewableLease: mode === "refresh", membershipRefresh: mode === "refresh",
 		authenticatedSpeech: { policy: "matrix-jim-v1", sessionId: "fixture", operatorMxid, roomId },
 		roomId, operatorMxid, botMxid, homeserver: "https://example.invalid", voiceDeviceId: "VOICE",
 		sfuUrl: f.policy.trustedLocalSfu.sfuUrl, leaseSocket: join(root, "fixture"), participant, liveProvider: { ...provider, readApiKey },
@@ -111,7 +118,26 @@ for await (const line of lines) {
 		await vi.waitFor(() => expect(marked(preListen ? "closed" : mode === "pi" ? "update" : "drained")).toBe(true), { timeout: 3500 });
 		expect(marked("audio")).toBe(!preListen);
 		expect(marked("failure-cue")).toBe(mode === "reply");
-		if (mode === "pi") {
+		if (mode === "refresh") {
+			const room = f.client.getRoom(roomId);
+			const stateKey = `_${operatorMxid}_PHONE_m.call`;
+			const old = room.currentState.getStateEvents(EventType.GroupCallMemberPrefix, stateKey);
+			const createdTs = old.getTs();
+			const expires = 18_000_000; // Fixture defaults to a four-hour membership.
+			attest({ role: "caller", previousEventId: old.getId(), eventId: "$replacement", createdTs, expiresAt: createdTs + expires });
+			await vi.waitFor(() => expect(marked("hold")).toBe(true));
+			expect(marked("resume")).toBe(false);
+			room.currentState.setStateEvents([new MatrixEvent({ type: EventType.GroupCallMemberPrefix, room_id: roomId,
+				sender: operatorMxid, state_key: stateKey, event_id: "$replacement", origin_server_ts: Date.now(),
+				content: { ...old.getContent(), created_ts: createdTs, expires } })]);
+			// The offline fixture has no running SDK sync loop to populate the session cache.
+			const session = f.client.matrixRTC.getRoomSession(room);
+			session.memberships = await session.constructor.sessionMembershipsForSlot(room, { application: "m.call", id: "ROOM" });
+			f.client.store.setSyncToken("refresh");
+			f.client.emit(ClientEvent.Sync, SyncState.Syncing, SyncState.Syncing, { nextSyncToken: "refresh", catchingUp: false });
+			await vi.waitFor(() => expect(marked("resume")).toBe(true));
+			expect(f.count.leaves).toBe(0);
+		} else if (mode === "pi") {
 			expect(handle).toHaveBeenCalledTimes(2);
 			const [req, origin] = handle.mock.calls[1]!;
 			expect(req.transcript).toBe("Original caller words");

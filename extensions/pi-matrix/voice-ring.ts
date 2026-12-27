@@ -7,6 +7,7 @@ import { EventShieldColour } from "matrix-js-sdk/lib/crypto-api/index.js";
 import { MatrixRTCSession, MatrixRTCSessionEvent, parseCallNotificationContent, type CallMembership } from "matrix-js-sdk/lib/matrixrtc/index.js";
 import { isMatrixSuppressed } from "./config.js";
 import { isMxid } from "./primitives.js";
+import { pairRefresh, type RefreshProof } from "./voice-refresh.ts";
 import type { bindPiMatrixVoice } from "./voice-host.js";
 import { matchesTrustedLocalSfu, type TrustedLocalSfuPolicy, type TrustedLocalVoiceJoin, type VoiceJoin } from "./voice-stdio.js";
 
@@ -60,6 +61,8 @@ type TrustedLocalRingGrant = RingGrant<TrustedLocalVoiceJoin> & {
 	readonly receipt: LocalReceipt;
 	readonly liveUntil?: number;
 	readonly currentDeadline?: () => number | undefined;
+	readonly onRefresh?: (fn: (proof: RefreshProof) => void) => void;
+	readonly setHeld?: (held: boolean) => Promise<void>;
 	readonly canJoin?: () => boolean;
 	readonly target?: {
 		readonly sessionId: string; readonly sfuUrl: string; readonly sfuRoom: string;
@@ -227,7 +230,7 @@ export function attachMatrixRtcRingAdmission(
 	let retiring = false;
 	const queued: { event: MatrixEvent; observedAt: number }[] = [];
 	const seen = new Map<string, number>();
-	let active: { caller: AdmittedCaller; abort: AbortController; granted?: boolean; lead?: CallMembership; liveTimer?: NodeJS.Timeout; handle?: { hangup(): void } } | undefined;
+	let active: { caller: AdmittedCaller; abort: AbortController; granted?: boolean; refresh?: ReturnType<typeof pairRefresh>; lead?: CallMembership; liveTimer?: NodeJS.Timeout; handle?: { hangup(): void } } | undefined;
 
 	const pinnedTransport = (t: ReturnType<CallMembership["getTransport"]>): boolean =>
 		Boolean(trustedLocalSfu && t && (t.type === "m.livekit" || t.type === "livekit")
@@ -289,6 +292,15 @@ export function attachMatrixRtcRingAdmission(
 	const recheck = () => {
 		try {
 			if (!active) return;
+			if (active.refresh) {
+				const { refresh, caller } = active;
+				const remote = memberForCall(), own = leadMembership(session.memberships);
+				if (!privateRoom() || !own || !remote || remote.mediaPeer !== caller.mediaPeer) return revoke();
+				refresh.check("caller", remote.member);
+				refresh.check("lead", own);
+				refresh.match();
+				return;
+			}
 			if (!stillAdmitted(active.caller)) return revoke();
 			if (active.lead) {
 				const own = leadMembership(session.memberships);
@@ -452,6 +464,11 @@ export function attachMatrixRtcRingAdmission(
 					joined.liveTimer = setTimeout(checkDeadline, remaining).unref();
 				};
 				checkDeadline();
+				if (grant.onRefresh && grant.setHeld) {
+					call.refresh = pairRefresh({ caller: member, lead: call.lead }, signal, grant.setHeld, invalidate,
+						() => !batchOpen && tokenOk() && privateRoom());
+					grant.onRefresh(call.refresh.attest);
+				}
 			}
 			const handle = voice.accept(caller, grant.join, invalidate, readyBy, target?.sfuRoom);
 			if (active !== call) handle?.hangup();
@@ -494,7 +511,11 @@ export function attachMatrixRtcRingAdmission(
 	const stateChanged = (e: MatrixEvent, state: { roomId: string }) => {
 		if (state.roomId !== roomId) return;
 		batchOpen = true;
-		if (remoteMembershipEvent(e)) revoke(); else recheck();
+		if (active?.refresh && e.getType() === EventType.GroupCallMemberPrefix) {
+			const sender = e.getSender();
+			if (sender !== botMxid && sender !== operatorMxid) return revoke();
+			active.refresh.observe(sender === botMxid ? "lead" : "caller", e.getId() ?? "");
+		} else if (remoteMembershipEvent(e)) revoke(); else recheck();
 	};
 	const stickyChanged = (added: StickyMatrixEvent[], updated: { current: StickyMatrixEvent; previous: StickyMatrixEvent }[], removed: StickyMatrixEvent[]) => {
 		const changes = [...added, ...removed, ...updated.map((e) => e.current)];
@@ -502,7 +523,7 @@ export function attachMatrixRtcRingAdmission(
 		if (changes.some(remoteMembershipEvent)) revoke();
 	};
 	const redacted = (e: MatrixEvent) => {
-		if (active && (e.getId() === active.caller.ringEventId || e.getId() === active.caller.membershipEventId || e.getId() === active.lead?.eventId)) revoke();
+		if (active && (active.refresh?.includes(e.getId()) || e.getId() === active.caller.ringEventId || e.getId() === active.caller.membershipEventId || e.getId() === active.lead?.eventId)) revoke();
 	};
 	const timelineReset = (source: Room | undefined) => {
 		if (source !== room) return;
@@ -518,6 +539,16 @@ export function attachMatrixRtcRingAdmission(
 		expectedToken = clean ? token : undefined;
 		errored = false; wasSynced = live; gap = false; batchOpen = false;
 		recheck();
+		// The SDK may coalesce expiry-only edits and emit no MembershipsChanged event.
+		const pairing = active?.refresh;
+		if (pairing?.waiting()) void MatrixRTCSession.sessionMembershipsForSlot(room, SLOT).then(latest => {
+			if (active?.refresh !== pairing || !pairing.waiting() || expectedToken !== token || batchOpen) return;
+			const remote = memberForCall(latest), own = leadMembership(latest);
+			if (!tokenOk() || !privateRoom() || !own || !remote || remote.mediaPeer !== active.caller.mediaPeer) return revoke();
+			pairing.check("caller", remote.member);
+			pairing.check("lead", own);
+			pairing.match();
+		}).catch(() => { if (active?.refresh === pairing) revoke(); });
 		const batch = queued.splice(0);
 		if (eligible && !processing && !active && !retiring && batch.length) void drain(batch);
 	};

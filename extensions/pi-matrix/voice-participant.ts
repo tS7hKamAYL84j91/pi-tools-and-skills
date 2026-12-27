@@ -15,7 +15,7 @@ export function matrixParticipant(launch: { node: string; script: string } | { p
 			? spawn(executable, [script, "--trusted-local-sfu"], { cwd: "/", env: {}, stdio: ["pipe", "pipe", "ignore"] })
 			: spawnIsolatedPython(executable, ["-IB", script, "--trusted-local-sfu"]);
 		const unavailable = () => new Error("Matrix participant unavailable");
-		let closed = false, ready = false, sequence = 0, cueReady = false;
+		let closed = false, ready = false, sequence = 0, cueReady = false, lastTurn = 1;
 		let changed: (() => void) | undefined;
 		let sample: Parameters<MatrixVoiceMedia["listen"]>[1] | undefined;
 		let pending: { turn: number; done(): void; reject(error: Error): void } | undefined;
@@ -43,7 +43,8 @@ export function matrixParticipant(launch: { node: string; script: string } | { p
 				if (closed || pending) return fail(unavailable());
 				const timeout = setTimeout(stop, 1900).unref();
 				pending = { turn, done() { clearTimeout(timeout); done(); }, reject(err) { clearTimeout(timeout); fail(err); } };
-				write({ kind, seq: ++sequence, turn, ...(kind === "failure" ? {} : { pcm: pcm.toString("base64") }) });
+				lastTurn = turn;
+				write({ kind, seq: ++sequence, turn, ...(["failure", "hold", "resume"].includes(kind) ? {} : { pcm: pcm.toString("base64") }) });
 			});
 		}
 
@@ -68,6 +69,7 @@ export function matrixParticipant(launch: { node: string; script: string } | { p
 						drain(turn, cancel) { cancel.throwIfAborted(); return command("drain", turn); },
 						clear: (turn) => command("clear", turn),
 						readyCue: () => { if (cueReady) write({ kind: "cue" }); },
+						setHeld: frame.hold === true && "node" in launch ? held => command(held ? "hold" : "resume", lastTurn) : undefined,
 						failureCue: frame.failureCue === true && "node" in launch ? () => command("failure", 1) : undefined,
 						async close() { stop(); if (!await exited) throw unavailable(); },
 					});

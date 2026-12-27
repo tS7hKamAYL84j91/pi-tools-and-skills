@@ -22,6 +22,7 @@ export interface MatrixVoiceMedia extends MatrixOutput {
 	snapshot(): { connected: boolean; dtlsSrtp: boolean; name: string; localIdentity: string; remote: readonly Seat[] };
 	listen(changed: () => void, sample: (frame: Sample) => void): void;
 	readyCue?(): void;
+	setHeld?(held: boolean): Promise<void>;
 	close(): Promise<void>;
 }
 
@@ -32,6 +33,8 @@ export function attachMatrixPipeline(client: MatrixClient, policy: RingPolicy, b
 	open(route: { id: string; signal: AbortSignal; authenticated(): boolean; revoke(): void;
 		caller: Readonly<{ roomId: string; operatorMxid: string; deviceId: string; membershipEventId: string }> }, output: MatrixOutput): {
 		initialized: Promise<boolean>;
+		suspend?(): Promise<void>;
+		resume?(): void;
 		input(pcm: Buffer): boolean;
 		close(): Promise<void>;
 	};
@@ -39,13 +42,19 @@ export function attachMatrixPipeline(client: MatrixClient, policy: RingPolicy, b
 }) {
 	if (policy.trustedLocalSfu?.peerIdentity !== "msc4195" || policy.trustedLocalSfu.sfuRoom !== undefined) return;
 	const stage = (value: RingStage) => { try { deps.onStage?.(value); } catch { /* diagnostics never alter lifecycle */ } };
-	const grants = new WeakMap<object, { grant: Grant; signal: AbortSignal }>();
+	const grants = new WeakMap<object, { grant: Grant; signal: AbortSignal; setHeld?: Grant["setHeld"] }>();
 
 	return attachMatrixRtcRingAdmission(client, policy, {
 		async issueTrustedLocalGrant(binding, signal) {
 			const grant = await broker.issueTrustedLocalGrant(binding, signal);
-			if (grant) grants.set(grant.join, { grant, signal });
-			return grant;
+			if (!grant) return;
+			const entry = { grant, signal, setHeld: undefined as Grant["setHeld"] };
+			grants.set(grant.join, entry);
+			if (!grant.onRefresh) return grant;
+			return { ...grant, async setHeld(held: boolean) {
+				if (!entry.setHeld) throw new Error("No verified media to hold");
+				await entry.setHeld(held);
+			} };
 		},
 	}, {
 		accept(peer, join, invalidate, readyBy, assignedRoom) {
@@ -66,7 +75,7 @@ export function attachMatrixPipeline(client: MatrixClient, policy: RingPolicy, b
 				const id = randomUUID();
 				let media: MatrixVoiceMedia | undefined;
 				let pipe: ReturnType<typeof deps.open> | undefined;
-				let sequence = 0;
+				let sequence = 0, held = false;
 				const timeout = setTimeout(() => owner.abort(), Math.max(0, readyBy - Date.now())).unref();
 
 				const launch = async () => {
@@ -88,7 +97,7 @@ export function attachMatrixPipeline(client: MatrixClient, policy: RingPolicy, b
 						} catch { return false; }
 					};
 					if (!authenticated()) throw new Error();
-					pipe = deps.open({ id, signal, caller: identity, authenticated, revoke: () => owner.abort() }, {
+					pipe = deps.open({ id, signal, caller: identity, authenticated: () => !held && authenticated(), revoke: () => owner.abort() }, {
 						capture: media.capture.bind(media), drain: media.drain.bind(media), clear: media.clear.bind(media), failureCue: media.failureCue?.bind(media),
 					});
 					if (!await pipe.initialized || !authenticated() || Date.now() >= readyBy) throw new Error();
@@ -97,10 +106,22 @@ export function attachMatrixPipeline(client: MatrixClient, policy: RingPolicy, b
 							|| frame.participantSid !== sid || frame.publicationSid !== trackSid || frame.track !== track
 							|| frame.source !== "microphone" || frame.mixed !== false || frame.rate !== 16000 || frame.channels !== 1
 							|| !Buffer.isBuffer(frame.pcm) || frame.pcm.length !== 640) return owner.abort();
+						if (held) return;
 						try { if (!pipe?.input(Buffer.from(frame.pcm))) owner.abort(); } catch { owner.abort(); }
 					});
 					if (!authenticated()) throw new Error();
 					media.readyCue?.();
+					entry.setHeld = async next => {
+						if (!authenticated() || !media?.setHeld || !pipe?.suspend || !pipe.resume || next === held) throw new Error("Invalid media hold");
+						if (next) {
+							const drained = pipe.suspend();
+							held = true;
+							await drained;
+						}
+						await media.setHeld(next);
+						if (!authenticated()) throw new Error("Lost media authority");
+						if (!next) { held = false; pipe.resume(); }
+					};
 					clearTimeout(timeout);
 					stage("media_ready");
 				};

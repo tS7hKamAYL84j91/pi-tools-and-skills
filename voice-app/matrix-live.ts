@@ -29,7 +29,7 @@ export function openLiveMedia(launch: LiveProvider, route: {
 	let signalReady: (ok: boolean) => void;
 	const ready = new Promise<boolean>(resolve => { signalReady = resolve; });
 	let initialized = false, stopped = false, turn = 0, queued = 0;
-	let cueing = false, listening = false;
+	let cueing = false, listening = false, suspended = false, retiredTurn = 0;
 	let sequence = 0, actionTurn = 0, updateTurn = 0, requests = 0, pending = 0;
 	let update: string | undefined;
 	let stage: "idle" | "mic" | "reply" | "draining" = "idle";
@@ -184,8 +184,10 @@ export function openLiveMedia(launch: LiveProvider, route: {
 	}
 	const closeReader = attachBoundedLineReader(child.stdout, 65536, raw => {
 		try {
-			if (!valid()) return fail();
+			if (!suspended && !valid()) return fail();
 			const msg = JSON.parse(raw.toString("utf8"));
+			if (retiredTurn && msg.turn === retiredTurn && ["audio", "complete", "error"].includes(msg.type)) return;
+			if (suspended) return fail();
 			const fields = Object.keys(msg).length;
 			if (!initialized && msg.type === "ready" && fields === 1) {
 				initialized = true;
@@ -214,6 +216,24 @@ export function openLiveMedia(launch: LiveProvider, route: {
 	route.signal.addEventListener("abort", stop, { once: true });
 	return {
 		initialized: ready.then(ok => listening = ok && !stopped),
+		async suspend() {
+			if (!listening || stopped || !valid()) throw new Error("Voice hold unavailable");
+			if (stage !== "idle") send("interrupt");
+			retiredTurn = turn;
+			suspended = true;
+			playback.abort();
+			writer.abort();
+			clearTimeout(timeout);
+			pending = 0;
+			update = undefined;
+			stage = "idle";
+			detector.reset();
+			await sending;
+		},
+		resume() {
+			if (stopped || !valid()) throw new Error("Voice resume unavailable");
+			suspended = false;
+		},
 		input(pcm: Buffer) {
 			if (cueing) return valid();
 			if (!initialized || stopped || !valid()) return false;
