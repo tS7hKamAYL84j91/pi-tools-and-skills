@@ -1,10 +1,13 @@
 /** File-backed registry lifecycle with disposable storage and no live reaping. */
 import { mkdirSync } from "node:fs";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { MessagingCore } from "../../extensions/pi-agent-hub/messaging/messaging-core.js";
+import { registerChannel, unregisterChannel } from "../../lib/message-transport.js";
+import { createMaildirTransport, durableWrite } from "../../lib/transports/maildir.js";
 import Registry from "../../extensions/pi-agent-hub/registry/registry.js";
 import * as paneMetadata from "../../extensions/pi-agent-hub/registry/zellij-pane.mjs";
 import { makeAgentRecord, makeMockContext } from "./helpers.js";
@@ -33,6 +36,28 @@ afterEach(async () => {
 });
 
 describe("file-backed registry", () => {
+	it("keeps unread native mail through shutdown rather than acknowledging a queued follow-up", async () => {
+		registry.register(makeMockContext() as unknown as ExtensionContext);
+		const transport = createMaildirTransport();
+		const core = new MessagingCore({} as never, registry, { send: transport, broadcast: transport });
+		registerChannel("agent", transport);
+		try {
+			const id = registry.selfId;
+			const result = durableWrite(id, "fixture", "recover");
+			expect(result.accepted).toBe(true);
+			await rm(join(paths.registry, id, "inbox", "cur"), { recursive: true });
+			expect(await core.drainAllChannels()).toMatchObject([{ acknowledgementUnconfirmed: true }]);
+			expect(await core.drainAllChannels(true)).toEqual([]);
+			registry.unregister();
+			const saved = (await readdir(paths.registry)).find(name => name.startsWith(`.recovery-${id}-`));
+			if (!saved) throw new Error("Missing recovery directory");
+			expect(await readdir(join(paths.registry, saved, "inbox", "new"))).toEqual([result.reference]);
+		} finally {
+			unregisterChannel("agent");
+			core.dispose();
+		}
+	});
+
 	it("persists registration, status and heartbeat and removes its own record on shutdown", async () => {
 		registry.register(makeMockContext() as unknown as ExtensionContext);
 		const path = join(paths.registry, `${registry.selfId}.json`);

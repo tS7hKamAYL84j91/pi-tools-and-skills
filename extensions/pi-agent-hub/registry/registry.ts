@@ -9,7 +9,8 @@
  */
 
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { rmSync, unlinkSync } from "node:fs";
+import { retireMailbox } from "../../../lib/retire-mailbox.js";
+import { unlinkSync } from "node:fs";
 import { agentBaseName } from "../../../lib/agent-names.js";
 import { setLockAgent } from "../../../lib/file-lock.js";
 import { join } from "node:path";
@@ -187,7 +188,7 @@ export default class Registry implements RegistryInterface {
 			this.orphanReapTimer = null;
 		}
 
-		// Delete record file and this agent's Maildir storage. Dead-peer cleanup
+		// Retire this agent's Maildir after removing its routing record. Dead-peer cleanup
 		// happens through onAgentCleanup hooks; unregister owns current-agent cleanup
 		// because messaging hooks are disposed before the registry record is removed.
 		if (this.record) {
@@ -196,14 +197,7 @@ export default class Registry implements RegistryInterface {
 			} catch {
 				// already gone
 			}
-			try {
-				rmSync(join(REGISTRY_DIR, this.record.id), {
-					recursive: true,
-					force: true,
-				});
-			} catch {
-				// already gone
-			}
+			retireMailbox(REGISTRY_DIR, this.record.id);
 		}
 
 		this.record = undefined;

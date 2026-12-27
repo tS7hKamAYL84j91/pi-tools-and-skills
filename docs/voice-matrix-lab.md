@@ -83,7 +83,8 @@ run does not count as evidence for this path.
 ## Scripted Gemini handoff (offline only)
 
 The software-only test is separate from the two networked checks above. It
-needs the installed Pi SDK beside Node (or the read-only `/lab/pi-sdk` mount),
+uses the checkout SDK from `npm ci` (or the standalone `/lab/pi-sdk` mount or
+SDK beside Node when running outside the checkout),
 not the lab descriptor, microphone, accounts, provider or an active Pi session.
 
 ```sh
