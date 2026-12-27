@@ -11,6 +11,8 @@ import { reserveVoiceDevice } from "../extensions/pi-matrix/voice-runtime.ts";
 import { matchesTrustedLocalSfu } from "../extensions/pi-matrix/voice-stdio.ts";
 import { stageMatrixVoice, type AuthenticatedSpeechPin } from "./matrix.ts";
 
+import type { LiveProvider } from "./matrix-live.ts";
+
 interface OwnerOptions {
 	workspace: string; sessionId: string; model?: VoiceModelPin;
 	homeserver: string; roomId: string; operatorMxid: string;
@@ -18,7 +20,7 @@ interface OwnerOptions {
 	operatorDeviceId?: string;
 	authenticatedSpeech?: AuthenticatedSpeechPin;
 	botMxid: string; voiceDeviceId: string; sfuUrl: string; leaseSocket: string;
-	liveProvider?: { python: string; script: string };
+	liveProvider?: LiveProvider;
 	participant: { python: string; script: string };
 	pipeline: { python: string; script: string; bundle: string };
 	/** Private owner capabilities, never populated from settings, messages or model input. */

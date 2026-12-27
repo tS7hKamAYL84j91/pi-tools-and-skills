@@ -1,8 +1,8 @@
 # Matrix live media — offline integration handoff
 
-Only the private owner can opt in with `liveProvider: { python, script }` (absolute pinned paths), the existing `authenticatedSpeech` pin and explicit live-media confirmation. Keep the normal pipeline bundle pinned. Omit `liveProvider` to use the original Pipecat path. This is not a deployment or an updated release manifest.
+Only the private owner can opt in with `liveProvider: { python, script, readApiKey }` (absolute pinned paths), the existing `authenticatedSpeech` pin and explicit live-media confirmation. Keep the normal pipeline bundle pinned. Omit `liveProvider` to use the original Pipecat path. This is not a deployment or an updated release manifest.
 
-After admission and participant verification, the owner starts one isolated `python -IB script` per call, with no inherited credentials, Matrix join or Pi tools. The adapter must provide its own separately approved provider connection. No live provider is included here.
+After admission and participant verification, the owner starts one isolated `python -IB script` per call, with no inherited credentials, Matrix join or Pi tools. The trusted owner's synchronous `readApiKey()` supplies only `GEMINI_API_KEY` directly to the provider child after authentication. No ambient fallback, argv, settings or logs. A missing or empty key fails closed. No live provider is included here.
 
 UTF-8 JSONL, one flushed object per line. No logs on stdout. All PCM is canonical base64 mono signed 16-bit little-endian.
 
@@ -12,4 +12,4 @@ UTF-8 JSONL, one flushed object per line. No logs on stdout. All PCM is canonica
 - On new speech during a response, `{"type":"interrupt","turn":1}` precedes the next start. Cancel the old response; never retag late audio. The bridge clears local playback and ignores retired turns.
 - On hangup or loss of authority: `{"type":"shutdown"}` then EOF. Close the provider and exit zero within 3 seconds. Unconfirmed teardown prevents lease reuse.
 
-Offline check: `node --experimental-transform-types --test --test-name-pattern='live media:' tests/matrix-pipeline.test.mjs`. The fixture uses synthetic subprocesses, not an SFU or a provider.
+Offline check: `node --experimental-transform-types --test --test-name-pattern='live media:' tests/matrix-pipeline.test.mjs`. The fixture uses synthetic subprocesses, not an SFU or a provider. To exercise a trusted provider adapter with a fake WebSocket and dummy key, run `node --experimental-transform-types tests/matrix-persistent-offline.mjs /absolute/path/to/persistent.py` with its sibling `adapter.py` present.

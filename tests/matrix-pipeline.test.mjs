@@ -82,6 +82,46 @@ for (const [kind, mutate] of Object.entries({ leave: h => h.f.leave(), proof: h 
 	});
 }
 
+test("live media: credentials require admission and have no ambient fallback", async () => {
+	const { openLiveMedia } = await import("../voice-app/matrix-live.ts");
+	const launch = { python: "/usr/bin/python3", script: "/nonexistent/provider.py" };
+	const route = { signal: new AbortController().signal, authenticated: () => false };
+	let reads = 0;
+	const readApiKey = () => { reads++; return ""; };
+	assert.throws(() => openLiveMedia({ ...launch, readApiKey }, route, {}));
+	assert.equal(reads, 0);
+	route.authenticated = () => true;
+	assert.throws(() => openLiveMedia(launch, route, {}));
+	assert.throws(() => openLiveMedia({ ...launch, readApiKey }, route, {}));
+	assert.equal(reads, 1);
+});
+
+for (const bad of ["EOF", '{"type":"ready","extra":true}', '{"type":"audio","turn":1,"pcm":"AA=="}', '{"type":"error","turn":1}']) {
+	test(`live media: fail closed on ${bad}`, async t => {
+		const { openLiveMedia } = await import("../voice-app/matrix-live.ts");
+		const dir = mkdtempSync(join(process.cwd(), ".pi/fusion/provider-failure-"));
+		t.after(() => rmSync(dir, { recursive: true, force: true }));
+		const script = join(dir, "provider.py");
+		writeFileSync(script, `import sys,json
+print('{"type":"ready"}',flush=True)
+for line in sys.stdin:
+    if json.loads(line)['type']=='end':
+        if '${bad}'!='EOF': print('${bad}',flush=True)
+        break
+`);
+		const call = new AbortController();
+		let writes = 0;
+		const bridge = openLiveMedia({ python: "/usr/bin/python3", script, readApiKey: () => "offline-only" },
+			{ signal: call.signal, authenticated: () => true, revoke: () => call.abort() },
+			{ capture() { writes++; } });
+		t.after(() => bridge.close());
+		assert(await bridge.initialized);
+		for (let i = 0; i < 61; i++) assert(bridge.input(Buffer.alloc(640, i < 18 ? 10 : 0)));
+		await until(() => call.signal.aborted);
+		assert.equal(writes, 0);
+	});
+}
+
 for (const mode of ["two turns", "interrupt", "track changed"]) {
 	test(`live media: ${mode} on one authenticated call, text stays independent`, async t => {
 		const dir = mkdtempSync(join(process.cwd(), ".pi/fusion/live-media-"));
@@ -102,7 +142,9 @@ def send(**msg): print(json.dumps(msg),flush=True)
 ${body}`);
 			return { python: "/usr/bin/python3", script };
 		}
-		const participant = program("participant", `init=json.loads(input())
+		const participant = program("participant", `import os
+assert "GEMINI_API_KEY" not in os.environ
+init=json.loads(input())
 gen=init['generation']
 send(generation=gen,kind='ready',room=init['sfuRoom'],peer=init['peer'],lead=init['lead'],participantSid='P',publicationSid='T',dtlsSrtp=True,cue=True)
 assert json.loads(input())['kind']=='listen'
@@ -136,7 +178,9 @@ for line in sys.stdin:
         mark('done')
 mark('participant-closed')
 `);
-		const liveProvider = program("provider", `send(type='ready')
+		const liveProvider = program("provider", `import os
+assert os.environ.pop("GEMINI_API_KEY") == "offline-only"
+send(type='ready')
 turn=0
 def audio(n,value):
     for length in (14,946):
@@ -169,6 +213,7 @@ for line in sys.stdin:
         send(type='complete',turn=1)
     else: assert kind=='start'
 `);
+		liveProvider.readApiKey = () => "offline-only";
 		let leaf = null;
 		const ctx = { mode: "tui", hasUI: true, isIdle: () => !leaf, hasPendingMessages: () => false, isProjectTrusted: () => true,
 			model: { provider: "fixture", id: "offline" }, sessionManager: { getSessionId: () => "fixture", getLeafId: () => leaf } };

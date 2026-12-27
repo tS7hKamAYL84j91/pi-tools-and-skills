@@ -3,7 +3,7 @@ import type { MatrixClient } from "matrix-js-sdk";
 import type { VoiceOwner } from "../lib/voice.ts";
 import type { RingPolicy, RingStage, TrustedLocalRingBroker } from "../extensions/pi-matrix/voice-ring.ts";
 import { attachMatrixPipeline } from "../extensions/pi-matrix/voice-pipeline.ts";
-import { openLiveMedia } from "./matrix-live.ts";
+import { type LiveProvider, openLiveMedia } from "./matrix-live.ts";
 import { openPipecatChild } from "../extensions/pi-matrix/voice-pipeline-child.ts";
 import { matrixParticipant } from "../extensions/pi-matrix/voice-participant.ts";
 import { reviewedTurnPort } from "../extensions/pi-voice/turn-port.ts";
@@ -22,7 +22,7 @@ export function stageMatrixVoice(pi: ExtensionAPI, options: {
 	owner: Pick<VoiceOwner, "open" | "isIdle">;
 	pipeline: { python: string; script: string; bundle: string };
 	participant: { python: string; script: string };
-	liveProvider?: { python: string; script: string };
+	liveProvider?: LiveProvider;
 	pinModel?: boolean;
 }) {
 	const { sessionId, owner } = options;

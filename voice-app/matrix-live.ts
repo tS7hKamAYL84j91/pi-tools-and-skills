@@ -3,13 +3,23 @@ import { voiceActivity } from "../lib/voice-activity.ts";
 import { attachBoundedLineReader, decodeCanonicalBase64, spawnIsolatedPython } from "../extensions/pi-matrix/primitives.ts";
 import type { MatrixOutput } from "../extensions/pi-matrix/voice-pipeline.ts";
 
-/** One private provider pipe per admitted call. No join, credentials, text or tools. */
-export function openLiveMedia(launch: { python: string; script: string }, route: {
+export interface LiveProvider {
+	python: string;
+	script: string;
+	readApiKey(): string;
+}
+
+/** One private provider pipe per admitted call. No Matrix join, Pi text or tools. */
+export function openLiveMedia(launch: LiveProvider, route: {
 	signal: AbortSignal; authenticated(): boolean; revoke(): void;
 }, output: MatrixOutput) {
 	const valid = () => !route.signal.aborted && route.authenticated();
 	if (!valid() || !isAbsolute(launch.python) || !isAbsolute(launch.script)) throw new Error("Invalid live media binding");
-	const child = spawnIsolatedPython(launch.python, ["-IB", launch.script]);
+	let apiKey: string;
+	try { apiKey = launch.readApiKey(); }
+	catch { throw new Error("Live credential unavailable"); }
+	if (typeof apiKey !== "string" || !apiKey || /[\s\0]/.test(apiKey) || !valid()) throw new Error("Live credential unavailable");
+	const child = spawnIsolatedPython(launch.python, ["-IB", launch.script], { GEMINI_API_KEY: apiKey });
 	let signalReady: (ok: boolean) => void;
 	const ready = new Promise<boolean>(resolve => { signalReady = resolve; });
 	let initialized = false, stopped = false, turn = 0, queued = 0;
@@ -110,23 +120,26 @@ export function openLiveMedia(launch: { python: string; script: string }, route:
 		try {
 			if (!valid()) return fail();
 			const msg = JSON.parse(raw.toString("utf8"));
-			if (!initialized && msg.type === "ready") {
+			const fields = Object.keys(msg).length;
+			if (!initialized && msg.type === "ready" && fields === 1) {
 				initialized = true;
 				clearTimeout(timeout);
 				return signalReady(true);
 			}
 			if (!initialized || !Number.isSafeInteger(msg.turn) || msg.turn < 1 || msg.turn > turn) return fail();
-			if (msg.turn < turn) return;
-			if (stage !== "reply") return fail();
-			if (msg.type === "complete") {
-				clearTimeout(timeout);
-				stage = "draining";
-				return enqueue();
+			if (msg.type === "audio" && fields === 3) {
+				const pcm = decodeCanonicalBase64(msg.pcm);
+				if (!pcm?.length || pcm.length % 2 || pcm.length > 48000) return fail();
+				if (msg.turn < turn) return;
+				if (stage !== "reply") return fail();
+				return enqueue(pcm);
 			}
-			if (msg.type !== "audio") return fail();
-			const pcm = decodeCanonicalBase64(msg.pcm);
-			if (!pcm?.length || pcm.length % 2 || pcm.length > 48000) return fail();
-			enqueue(pcm);
+			if (fields !== 2 || (msg.type !== "complete" && msg.type !== "error")) return fail();
+			if (msg.turn < turn) return;
+			if (stage !== "reply" || msg.type === "error") return fail();
+			clearTimeout(timeout);
+			stage = "draining";
+			enqueue();
 		} catch { fail(); }
 	}, fail, { zeroOnClose: true });
 	for (const stream of [child, child.stdin, child.stdout]) stream.on("error", fail);
