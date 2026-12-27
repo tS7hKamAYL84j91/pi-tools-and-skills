@@ -160,6 +160,7 @@ export async function runParticipant(input: Readable, emit: (frame: object) => v
         const n = offset + i;
         return Math.round(2000 * Math.sin(2 * Math.PI * hz * n / 48000) * Math.sin(Math.PI * n / 5759) ** 2);
       });
+      if (holding) return;
       await capture(samples);
     }
   }
@@ -168,6 +169,10 @@ export async function runParticipant(input: Readable, emit: (frame: object) => v
     return source!.waitForPlayout();
   }
   async function playout(cmd: MediaCommand) {
+    if (cmd.kind === 'hold') {
+      holding = true;
+      source!.clearQueue();
+    }
     await cue;
     verify();
     if (cmd.kind === 'failure') {
@@ -180,7 +185,6 @@ export async function runParticipant(input: Readable, emit: (frame: object) => v
     else if (cmd.kind === 'clear') source!.clearQueue();
     else if (cmd.kind === 'drain') await drain();
     else if (cmd.kind === 'hold') {
-      holding = true;
       await reader?.cancel();
       verify();
       source!.clearQueue();

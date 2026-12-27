@@ -7,7 +7,7 @@ export interface RefreshProof {
 
 /** Both roles can refresh together. One hold covers the whole batch, never extending its deadline. */
 export function pairRefresh(initial: Record<RefreshRole, CallMembership>, signal: AbortSignal,
-	setHeld: (held: boolean) => Promise<void>, invalidate: () => void, synced: () => boolean) {
+	setHeld: (held: boolean) => Promise<void>, invalidate: () => void, synced: () => boolean, deadline: () => number) {
 	const pending = new Map<RefreshRole, { eventId: string; proof?: RefreshProof; member?: CallMembership }>();
 	let timer: NodeJS.Timeout | undefined, held: Promise<void> | undefined;
 	let until = 0, resuming = false;
@@ -21,8 +21,10 @@ export function pairRefresh(initial: Record<RefreshRole, CallMembership>, signal
 		if (prior) return prior;
 		pending.set(role, { eventId });
 		if (!held) {
-			until = performance.now() + 2000;
-			timer = setTimeout(invalidate, 2000).unref();
+			const remaining = Math.min(2000, deadline() - Date.now());
+			if (!(remaining > 0)) { invalidate(); return; }
+			until = performance.now() + remaining;
+			timer = setTimeout(invalidate, remaining).unref();
 			held = setHeld(true);
 			void held.catch(invalidate);
 		}
@@ -35,7 +37,12 @@ export function pairRefresh(initial: Record<RefreshRole, CallMembership>, signal
 			if (proof.createdTs !== member.createdTs() || proof.expiresAt !== member.getAbsoluteExpiry()) return invalidate();
 		}
 		resuming = true;
-		const valid = () => synced() && performance.now() < until && [...pending.values()].every(p => p.member && !p.member.isExpired());
+		const valid = () => synced() && performance.now() < until && (["caller", "lead"] as const).every(role => {
+			const p = pending.get(role);
+			if (!p) return !initial[role].isExpired();
+			return p.member && p.proof && !p.member.isExpired() && p.member.eventId === p.proof.eventId &&
+				p.member.createdTs() === p.proof.createdTs && p.member.getAbsoluteExpiry() === p.proof.expiresAt;
+		});
 		void held.then(async () => {
 			if (signal.aborted) return;
 			if (!valid()) return invalidate();
@@ -65,7 +72,8 @@ export function pairRefresh(initial: Record<RefreshRole, CallMembership>, signal
 				member.slotId !== old.slotId || member.isExpired() || !member.eventId || member.createdTs() !== old.createdTs()) return invalidate();
 			if (member.eventId !== old.eventId) {
 				const p = begin(role, member.eventId);
-				if (!p || (member.getAbsoluteExpiry() ?? 0) <= (old.getAbsoluteExpiry() ?? 0)) return invalidate();
+				if (!p || (member.getAbsoluteExpiry() ?? 0) <= (old.getAbsoluteExpiry() ?? 0) ||
+					(p.proof && p.proof.expiresAt !== member.getAbsoluteExpiry())) return invalidate();
 				p.member = member;
 			} else if (pending.get(role)?.member) return invalidate();
 		},

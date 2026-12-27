@@ -116,9 +116,9 @@ export function attachMatrixPipeline(client: MatrixClient, policy: RingPolicy, b
 						if (next) {
 							const drained = pipe.suspend();
 							held = true;
-							await drained;
-						}
-						await media.setHeld(next);
+							// Never wait behind playout. A participant busy with a write fails closed via EOF.
+							await Promise.all([media.setHeld(true), drained]);
+						} else await media.setHeld(false);
 						if (!authenticated()) throw new Error("Lost media authority");
 						if (!next) { held = false; pipe.resume(); }
 					};

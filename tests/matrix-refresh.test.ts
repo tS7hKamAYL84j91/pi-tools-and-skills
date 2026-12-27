@@ -12,8 +12,9 @@ function proof(role: RefreshRole) {
 function setup() {
 	const end = new AbortController();
 	const hold = vi.fn(async (_held: boolean) => {});
-	const refresh = pairRefresh({ caller: member("caller", 0), lead: member("lead", 0) }, end.signal, hold, () => end.abort(), () => true);
-	return { end, hold, refresh };
+	const initial = { caller: member("caller", 0), lead: member("lead", 0) };
+	const refresh = pairRefresh(initial, end.signal, hold, () => end.abort(), () => true, () => Date.now() + 30000);
+	return { end, hold, refresh, initial };
 }
 
 test("overlapping caller and lead replacements share one hold; both exact proofs required", async () => {
@@ -31,6 +32,22 @@ test("overlapping caller and lead replacements share one hold; both exact proofs
 	expect(end.signal.aborted).toBe(false);
 	refresh.attest(proof("caller"));
 	expect(end.signal.aborted).toBe(true);
+});
+
+test.each(["expired lead", "mutated expiry"])("pending hold ACK must recheck %s", async reason => {
+	const { end, hold, refresh, initial } = setup();
+	let ack!: () => void;
+	hold.mockImplementationOnce(() => new Promise<void>(done => { ack = done; }));
+	refresh.attest(proof("caller"));
+	const caller = member("caller", 1);
+	refresh.check("caller", caller);
+	refresh.match();
+	if (reason === "expired lead") initial.lead.isExpired = () => true;
+	else caller.getAbsoluteExpiry = () => 102;
+	ack();
+	await Promise.resolve();
+	expect(end.signal.aborted).toBe(true);
+	expect(hold.mock.calls).toEqual([[true]]);
 });
 
 test.each(["recreated", "expiry", "wrong-event", "duplicate", "timeout", "route-loss"])("revoke without resume on %s", async reason => {

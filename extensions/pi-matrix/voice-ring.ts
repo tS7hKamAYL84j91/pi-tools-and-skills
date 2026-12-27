@@ -466,7 +466,7 @@ export function attachMatrixRtcRingAdmission(
 				checkDeadline();
 				if (grant.onRefresh && grant.setHeld) {
 					call.refresh = pairRefresh({ caller: member, lead: call.lead }, signal, grant.setHeld, invalidate,
-						() => !batchOpen && tokenOk() && privateRoom());
+						() => !batchOpen && tokenOk() && privateRoom(), () => grant.currentDeadline?.() ?? initial);
 					grant.onRefresh(call.refresh.attest);
 				}
 			}
