@@ -41,6 +41,11 @@ request and current evidence. Ask only if ambiguity would change the decision.
    stay intact and how to verify success. Quantify the benefit only if measured.
    Prefer keeping working code to churn with no demonstrable benefit.
 
+> **Optional guidance:** Elon Musk’s five engineering steps can help spot waste:
+> question requirements, remove unnecessary work, simplify what remains,
+> shorten the feedback cycle, then consider automation. Use these as prompts,
+> not a checklist. What would actually improve the user’s outcome?
+
 ## Deliver the decision
 
 Lead with the answer and its strongest reason. Rank findings by consequence
