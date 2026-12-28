@@ -3,6 +3,7 @@ import { ClientEvent, EventType, RoomStateEvent, SyncState, type MatrixClient, t
 import { echoParticipant, type EchoSdk } from "./echo-participant.js";
 import { pinnedFetch, readResponse, verifyBoundRoom } from "./private-binding.js";
 import { isPlainObject } from "./primitives.js";
+import type { Conversation } from "./live-conversation.js";
 import type { MatrixConfig } from "./types.js";
 import { attachMatrixRtcRingAdmission, msc4195MediaPeer, type EchoRingBroker } from "./voice-ring.js";
 import { matchesTrustedLocalSfu } from "./voice-stdio.js";
@@ -21,6 +22,7 @@ export interface EchoOptions {
 	readonly sdk: EchoSdk;
 	readonly dtlsConnected: number;
 	readonly trust: "private-synapse-account";
+	readonly live?: Conversation;
 	readonly status?: (stage: string) => void;
 }
 
@@ -161,7 +163,8 @@ export function attachPrivateEcho(client: MatrixClient, config: MatrixConfig, op
 			await verifiedRoom(client, config, roomId, caller);
 			pending.throwIfAborted();
 			const verifiedAt = Date.now();
-			const liveUntil = Math.min(claims.exp * 1000, verifiedAt + 85000);
+			const liveUntil = Math.min(claims.exp * 1000, verifiedAt + (options.live ? 670000 : 85000));
+			if (options.live && liveUntil < verifiedAt + 670000) report("grant_short");
 			requireEcho(liveUntil > verifiedAt && (claims.nbf === undefined ||
 				(typeof claims.nbf === "number" && claims.nbf * 1000 <= verifiedAt)));
 			memberId = caller.membershipEventId;
@@ -191,7 +194,7 @@ export function attachPrivateEcho(client: MatrixClient, config: MatrixConfig, op
 			await verifiedRoom(client, config, roomId);
 			if (closed) return;
 			rings = attachMatrixRtcRingAdmission(client, {
-				enabled: true, audioEcho: true, roomId, sharedRoomId: config.sharedRoomId, botMxid: bot,
+				enabled: true, audioEcho: true, conversation: !!options.live, roomId, sharedRoomId: config.sharedRoomId, botMxid: bot,
 				operatorMxid: operator, operatorDeviceId: phone, trustedSenders: [operator],
 				trustedLocalSfu: { sfuUrl, peerIdentity: "msc4195" },
 			}, broker, {
@@ -205,7 +208,7 @@ export function attachPrivateEcho(client: MatrixClient, config: MatrixConfig, op
 						phase => { timedOut = true; report(phase); }, (stage, remote) => {
 							if (remote) end.remote();
 							report(stage);
-						});
+						}, options.live && { ...options.live, admitted: () => !closed && !fenced && rings?.canForward() === true });
 					void media.then(ok => {
 						end.complete(!ok);
 						disconnect?.();

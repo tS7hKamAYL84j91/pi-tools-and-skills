@@ -49,6 +49,7 @@ function fixture(options: { listener?: Promise<void>; empty?: boolean } = {}) {
 		RemoteAudioTrack: Mic, LocalAudioTrack: { createAudioTrack: () => output }, TrackPublishOptions: class {},
 		AudioFrame: Frame, AudioSource: class {
 			async captureFrame(frame: Frame) { frames.push(frame.data); }
+			async waitForPlayout() {}
 			clearQueue() { calls.push("clear"); }
 			close() { calls.push("source"); }
 		},
@@ -60,6 +61,50 @@ function fixture(options: { listener?: Promise<void>; empty?: boolean } = {}) {
 	} as unknown as EchoSdk;
 	return { sdk, calls, frames, room, pub, stats, peer };
 }
+
+it("starts Live only after both subscriptions and transport proof, never echoes or forwards after drift, and redials fresh", async () => {
+	const sockets: Wire[] = [];
+	class Wire extends EventEmitter {
+		bufferedAmount = 0;
+		sent: string[] = [];
+		constructor() { super(); sockets.push(this); }
+		send(text: string) { this.sent.push(text); }
+		terminate = vi.fn(() => { this.emit("close"); });
+	}
+	const authorize = vi.fn(async () => ({ apiKey: "fixture", expiresAt: Date.now() + 640000 }));
+	const live = { WebSocket: Wire, authorize };
+	const timeout = vi.fn();
+	const denied = fixture();
+	denied.stats.length = 0;
+	expect(await echoParticipant(join, denied.sdk, 3, new AbortController().signal, Date.now() + 100,
+		undefined, timeout, undefined, live)).toBe(false);
+	expect(authorize).not.toHaveBeenCalled();
+	for (const n of [0, 1]) {
+		let subscribed!: () => void;
+		const f = fixture({ listener: new Promise(resolve => { subscribed = resolve; }) });
+		const ready = vi.fn();
+		const done = echoParticipant({ ...join, generation: randomUUID() }, f.sdk, 3, new AbortController().signal,
+			Date.now() + 12000, ready, undefined, undefined, live);
+		await vi.waitFor(() => expect(f.frames).toHaveLength(1));
+		expect(sockets).toHaveLength(n);
+		subscribed();
+		await vi.waitFor(() => expect(sockets).toHaveLength(n + 1));
+		const socket = sockets[n];
+		if (!socket) throw new Error("missing fixture socket");
+		socket.emit("open");
+		expect(socket.sent).toHaveLength(1);
+		expect(ready).not.toHaveBeenCalled();
+		socket.emit("message", Buffer.from(JSON.stringify({ setupComplete: {} })));
+		await vi.waitFor(() => expect(socket.sent).toHaveLength(2));
+		expect(ready).toHaveBeenCalledOnce();
+		expect(f.frames).toHaveLength(7); // silence + readiness cue, no local echo
+		f.room.emit("ParticipantConnected", { identity: "stranger" });
+		expect(socket.terminate).toHaveBeenCalledOnce();
+		expect(await done).toBe(false);
+		expect(f.calls).toContain("disconnect");
+	}
+	expect(authorize).toHaveBeenCalledTimes(2);
+});
 
 it("echoes a bounded 20ms mono frame after DTLS/SRTP; stops on peer drift and closes native resources", async () => {
 	const f = fixture();

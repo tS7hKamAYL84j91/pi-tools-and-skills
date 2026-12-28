@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
 import {
 	ClientEvent, EventType, HistoryVisibility, JoinRule, KnownMembership, type MatrixClient, type MatrixEvent, MatrixEventEvent,
@@ -21,6 +22,7 @@ export interface RingPolicy {
 	readonly botMxid: string;
 	readonly provisioningBotMxid?: string;
 	readonly audioEcho?: boolean;
+	readonly conversation?: boolean;
 }
 
 interface CallerBinding {
@@ -169,6 +171,7 @@ function validateLocalReceipt(
 	leadMemberId: string,
 	leadMediaPeer: string | undefined,
 	accountEcho: boolean,
+	conversation: boolean,
 ): boolean {
 	if (!trustedLocalSfu) return !("policy" in grant.join);
 	if (!("receipt" in grant) || !("policy" in grant.join) || grant.join.policy !== "trusted-local-sfu"
@@ -176,7 +179,7 @@ function validateLocalReceipt(
 	const { receipt, target, liveUntil } = grant;
 	const now = Date.now();
 	if (trustedLocalSfu.sfuRoom === undefined && (!target || trustedLocalSfu.peerIdentity !== "msc4195"
-		|| typeof liveUntil !== "number" || !Number.isSafeInteger(liveUntil) || liveUntil <= now || liveUntil - now > 300_000
+		|| typeof liveUntil !== "number" || !Number.isSafeInteger(liveUntil) || liveUntil <= now || liveUntil - now > (conversation ? 670_000 : 300_000)
 		|| !target.sfuRoom || !leadMediaPeer || target.leadMediaPeer !== leadMediaPeer || target.leadMemberId !== leadMemberId
 		|| target.sessionId !== receipt?.sessionId || target.mediaPeer !== caller.mediaPeer
 		|| !matchesTrustedLocalSfu(target.sfuUrl, { ...trustedLocalSfu, sfuRoom: target.sfuRoom }))) return false;
@@ -199,7 +202,7 @@ export function attachMatrixRtcRingAdmission(
 	broker: RingBroker | EchoRingBroker,
 	voice: Pick<ReturnType<typeof bindPiMatrixVoice>, "accept">,
 	onStage?: (stage: RingStage) => void,
-): { close(): void; drained(): Promise<void>; isReady(): boolean } | undefined {
+): { close(): void; drained(): Promise<void>; isReady(): boolean; canForward(): boolean } | undefined {
 	const stage = (value: RingStage) => { try { onStage?.(value); } catch { /* diagnostics never alter admission */ } };
 	const { enabled, roomId, sharedRoomId, operatorMxid, operatorDeviceId, botMxid, provisioningBotMxid } = policy;
 	const trustedLocalSfu = policy.trustedLocalSfu && { ...policy.trustedLocalSfu };
@@ -208,6 +211,7 @@ export function attachMatrixRtcRingAdmission(
 	const encryptedBroker = !trustedLocalSfu && "issueGrant" in broker ? broker : undefined;
 	if (trustedLocalSfu ? !localBroker || !matchesTrustedLocalSfu(trustedLocalSfu.sfuUrl, trustedLocalSfu) : !encryptedBroker || !operatorDeviceId) return;
 
+	if (policy.conversation && !policy.audioEcho) return;
 	if (policy.audioEcho && (provisioningBotMxid || trustedLocalSfu?.peerIdentity !== "msc4195" || trustedLocalSfu.sfuRoom !== undefined)) return;
 	const roster = new Set([operatorMxid, botMxid]);
 	if (provisioningBotMxid !== undefined) {
@@ -238,7 +242,8 @@ export function attachMatrixRtcRingAdmission(
 	let processingBatch = Promise.resolve();
 	const queued: { event: MatrixEvent; observedAt: number }[] = [];
 	const seen = new Map<string, number>();
-	let active: { caller: AdmittedCaller; abort: AbortController; granted?: boolean; lead?: CallMembership; liveTimer?: NodeJS.Timeout; handle?: { hangup(): void } } | undefined;
+	type Seat = { id: string; created: number; until: number };
+	let active: { liveUntil?: number; seats?: Map<string, Seat>; expiry?: NodeJS.Timeout; caller: AdmittedCaller; abort: AbortController; granted?: boolean; lead?: CallMembership; liveTimer?: NodeJS.Timeout; handle?: { hangup(): void } } | undefined;
 
 	const pinnedTransport = (t: ReturnType<CallMembership["getTransport"]>): boolean =>
 		Boolean(trustedLocalSfu && t && (t.type === "m.livekit" || t.type === "livekit")
@@ -293,6 +298,7 @@ export function attachMatrixRtcRingAdmission(
 		const call = active;
 		active = undefined;
 		clearTimeout(call?.liveTimer);
+		clearTimeout(call?.expiry);
 		call?.abort.abort();
 		call?.handle?.hangup();
 	};
@@ -303,9 +309,52 @@ export function attachMatrixRtcRingAdmission(
 			&& current.member.deviceId === caller.deviceId && current.mediaPeer === caller.mediaPeer;
 	};
 
+	// The SDK refreshes a classic membership by replacing only expires and carrying created_ts.
+	// Room state is updated before the asynchronous session membership list catches up.
+	function checkSeats() {
+		if (!active?.seats) return;
+		const until = Math.min(...Array.from(active.seats.values(), seat => seat.until));
+		if (until <= Date.now() || !privateRoom()) return revoke();
+		const events = room.currentState.getStateEvents(EventType.GroupCallMemberPrefix);
+		for (const [sender, seat] of active.seats) {
+			if (!events.some(e => e.getId() === seat.id && e.getSender() === sender && !e.isRedacted())) return revoke();
+		}
+		clearTimeout(active.expiry);
+		active.expiry = setTimeout(revoke, Math.min(until - Date.now(), 670000)).unref();
+	}
+
+	function refresh(event: MatrixEvent, previous?: MatrixEvent | null) {
+		if (!active?.seats || !previous || event.isRedacted() || previous.isRedacted()) return false;
+		const sender = event.getSender();
+		const seat = sender && active.seats.get(sender);
+		const id = event.getId();
+		if (!seat || !id || seat.id === id || seat.id !== previous.getId() || previous.getSender() !== sender ||
+			event.getStateKey() !== previous.getStateKey() || event.getRoomId() !== roomId ||
+			(event.getUnsigned().replaces_state !== undefined && event.getUnsigned().replaces_state !== seat.id) ||
+			seat.until <= Date.now()) return false;
+		const { created_ts, expires, ...rest } = event.getContent();
+		const { created_ts: _created, expires: _expires, ...prior } = previous.getContent();
+		if (created_ts !== seat.created || !Number.isSafeInteger(expires) || expires <= 0 ||
+			!Number.isSafeInteger(seat.created + expires) || seat.created + expires <= seat.until ||
+			!isDeepStrictEqual(rest, prior)) return false;
+		seat.id = id;
+		seat.until = seat.created + expires;
+		checkSeats();
+		return true;
+	}
+
 	const recheck = () => {
 		try {
 			if (!active) return;
+			if (active.seats) {
+				const members = session.memberships;
+				if (members.length !== 2 || members.filter(m => m.userId === botMxid).length !== 1 ||
+					members.some(m => m.callIntent !== "audio" || m.slotId !== "m.call#ROOM" || m.isExpired() ||
+						!m.transports.length || !m.transports.every(pinnedTransport) || m.memberId !== `${m.userId}:${m.deviceId}` ||
+						active?.seats?.get(m.userId)?.created !== m.createdTs() ||
+						m.deviceId !== (m.userId === botMxid ? botDeviceId : active?.caller.deviceId))) return revoke();
+				return checkSeats();
+			}
 			if (!stillAdmitted(active.caller)) return revoke();
 			if (active.lead) {
 				const own = leadMembership(session.memberships);
@@ -434,7 +483,7 @@ export function attachMatrixRtcRingAdmission(
 			signal.addEventListener("abort", leave, { once: true });
 			if (!proof || proof.aborted || typeof grant.leave !== "function" || grant.join?.peer !== caller.mediaPeer || !valid()) return;
 
-			const checkReceipt = () => validateLocalReceipt(grant, binding, caller, ts, trustedLocalSfu, leadMemberId, leadMediaPeer, policy.audioEcho === true);
+			const checkReceipt = () => validateLocalReceipt(grant, binding, caller, ts, trustedLocalSfu, leadMemberId, leadMediaPeer, policy.audioEcho === true, policy.conversation === true);
 			if (!checkReceipt()) return stage("receipt_filtered");
 			seen.set(member.eventId, member.createdTs() + RING_WINDOW_MS);
 			proof.addEventListener("abort", invalidate, { once: true });
@@ -474,6 +523,18 @@ export function attachMatrixRtcRingAdmission(
 					signal,
 				);
 				if (!call.lead || !valid() || !checkReceipt() || !("receipt" in grant) || grant.liveUntil === undefined) return stage("lead_join_failed");
+				if (policy.conversation) {
+					const seats = new Map<string, Seat>();
+					for (const seat of [member, call.lead]) {
+						const until = seat.getAbsoluteExpiry();
+						if (!until || !Number.isSafeInteger(until) || until <= Date.now()) return;
+						seats.set(seat.userId, { id: seat.eventId, created: seat.createdTs(), until });
+					}
+					call.seats = seats;
+					call.liveUntil = grant.liveUntil;
+					recheck();
+					if (active !== call) return;
+				}
 				call.liveTimer = setTimeout(invalidate, grant.liveUntil - Date.now()).unref();
 			}
 			const handle = voice.accept(caller, grant.join, invalidate, readyBy, target?.sfuRoom);
@@ -514,18 +575,24 @@ export function attachMatrixRtcRingAdmission(
 	};
 	const remoteMembershipEvent = (e: MatrixEvent) =>
 		e.getSender() !== botMxid && (e.getType() === EventType.RTCMembership || e.getType() === EventType.GroupCallMemberPrefix);
-	const stateChanged = (e: MatrixEvent, state: { roomId: string }) => {
+	const stateChanged = (e: MatrixEvent, state: { roomId: string }, previous?: MatrixEvent | null) => {
 		if (state.roomId !== roomId) return;
 		batchOpen = true;
+		if (active?.seats && e.getType() === EventType.GroupCallMemberPrefix) {
+			try { if (!refresh(e, previous)) revoke(); } catch { revoke(); }
+			return;
+		}
+		if (active?.seats && e.getType() === EventType.RTCMembership) return revoke();
 		if (remoteMembershipEvent(e)) revoke(); else recheck();
 	};
 	const stickyChanged = (added: StickyMatrixEvent[], updated: { current: StickyMatrixEvent; previous: StickyMatrixEvent }[], removed: StickyMatrixEvent[]) => {
 		const changes = [...added, ...removed, ...updated.map((e) => e.current)];
 		if (changes.some((e) => e.getType() === EventType.RTCMembership)) batchOpen = true;
-		if (changes.some(remoteMembershipEvent)) revoke();
+		if (changes.some(remoteMembershipEvent) || (active?.seats && changes.some(e => e.getType() === EventType.RTCMembership))) revoke();
 	};
 	const redacted = (e: MatrixEvent) => {
-		if (active && (e.getId() === active.caller.ringEventId || e.getId() === active.caller.membershipEventId || e.getId() === active.lead?.eventId)) revoke();
+		if (active && (e.getId() === active.caller.ringEventId || e.getId() === active.caller.membershipEventId || e.getId() === active.lead?.eventId ||
+			Array.from(active.seats?.values() ?? []).some(seat => seat.id === e.getId()))) revoke();
 	};
 	const timelineReset = (source: Room | undefined) => {
 		if (source !== room) return;
@@ -566,6 +633,11 @@ export function attachMatrixRtcRingAdmission(
 
 	return {
 		async drained() { await processingBatch; await released; },
+		canForward() {
+			const now = Date.now();
+			return !!active?.seats && !!active.liveUntil && now < active.liveUntil && !active.abort.signal.aborted &&
+				Array.from(active.seats.values()).every(seat => now < seat.until) && privateRoom();
+		},
 		isReady: () => !batchOpen && !processing && !retiring && !active && tokenOk() && privateRoom()
 			&& !session.isJoined() && !session.memberships.some((m) => m.userId === botMxid),
 		close() {

@@ -1,11 +1,12 @@
 // Adapted from 0afaecd7 matrix-rtc/participant.ts. Inject pinned rtc-node; no process, pipe or global SDK disposal.
 import { setTimeout as delay } from "node:timers/promises";
+import { openConversation, type Conversation } from "./live-conversation.js";
 import { joinFrame, type Join } from "./echo-protocol.js";
 
 interface Frame { sampleRate: number; channels: number; samplesPerChannel: number; data: Int16Array }
 interface Track { sid?: string; kind: number }
 interface Output { sid?: string; close(closeSource: boolean): Promise<void> }
-interface Source { captureFrame(frame: Frame): Promise<void>; clearQueue(): void; close(): Promise<void> }
+interface Source { captureFrame(frame: Frame): Promise<void>; waitForPlayout(): Promise<void>; clearQueue(): void; close(): Promise<void> }
 interface Publication { sid: string; kind: number; source: number; track?: Track; subscribed: boolean; setSubscribed(on: boolean): void }
 interface Peer { sid?: string; identity: string; trackPublications: Map<string, Publication> }
 interface Published { sid: string; track?: Output; waitForSubscription(): Promise<void> }
@@ -57,7 +58,7 @@ function gap(list: Stat[], other: Stat[], direction: "inboundRtp" | "outboundRtp
 
 export async function echoParticipant(input: Join, lk: EchoSdk, dtlsConnected: number, signal: AbortSignal,
     readyBy: number, ready?: () => void, timeout?: (phase: Wait) => void,
-    evidence?: (stage: Drop | "mic_reconciled", remoteEnd?: true) => void) {
+    evidence?: (stage: Drop | "mic_reconciled", remoteEnd?: true) => void, live?: Conversation) {
   const join = joinFrame(JSON.stringify(input));
   requireThat(!signal.aborted && Number.isSafeInteger(dtlsConnected) && dtlsConnected > 0 && readyBy > Date.now());
   const { RoomEvent: E, TrackKind: K, TrackSource: S, ConnectionState: C } = lk;
@@ -70,6 +71,7 @@ export async function echoParticipant(input: Join, lk: EchoSdk, dtlsConnected: n
     abort.abort();
     finish(ok);
   }
+  let conversation: ReturnType<typeof openConversation> | undefined;
   let streaming = false;
   const report = (stage: Drop | "mic_reconciled", remoteEnd = false) => {
     try { if (remoteEnd) evidence?.(stage, true); else evidence?.(stage); } catch { /* Never let diagnostics affect audio or teardown. */ }
@@ -230,6 +232,28 @@ export async function echoParticipant(input: Join, lk: EchoSdk, dtlsConnected: n
     }
     verify();
     requireThat(mic && source);
+    if (live) {
+      // Do not open the microphone during admission, authorization, setup or the readiness cue.
+      clearTimeout(startup);
+      const target = source;
+      let listen!: () => void;
+      const audible = new Promise<void>(resolve => { listen = resolve; });
+      conversation = openConversation(live, join.generation, {
+        signal: abort.signal, verify,
+        capture(samples) {
+          verify();
+          return target.captureFrame(new lk.AudioFrame(samples, 48000, 1, 960));
+        },
+        clear: () => target.clearQueue(),
+        drainAudio: () => target.waitForPlayout(),
+        ready: listen,
+        failed: () => fail(),
+      });
+      await Promise.race([audible, done]);
+      verify();
+      streaming = true;
+      ready?.();
+    }
     reader = new lk.AudioStream(mic, { sampleRate: 16000, numChannels: 1, frameSizeMs: 20 }).getReader();
     while (!abort.signal.aborted) {
       phase = "wait_frame";
@@ -239,6 +263,10 @@ export async function echoParticipant(input: Join, lk: EchoSdk, dtlsConnected: n
       verify();
       requireThat(frame && frame.sampleRate === 16000 && frame.channels === 1 &&
         frame.samplesPerChannel === 320 && frame.data.length === 320);
+      if (conversation) {
+        conversation.input(frame.data);
+        continue;
+      }
       const samples = new Int16Array(960);
       for (let i = 0; i < samples.length; i++) samples[i] = frame.data[Math.floor(i / 3)]!;
       phase = "wait_capture";
@@ -291,6 +319,7 @@ export async function echoParticipant(input: Join, lk: EchoSdk, dtlsConnected: n
   await clean(() => connecting);
   await clean(() => room.disconnect());
   await clean(() => preparing);
+  await clean(() => conversation?.drain());
   await clean(() => output?.close(false));
   await clean(() => source?.close());
   if (!cleaned) throw new Error("Unconfirmed media teardown");

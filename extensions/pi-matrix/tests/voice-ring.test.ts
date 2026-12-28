@@ -660,7 +660,7 @@ it.each(["prior-call receipt", "wrong authenticated device", "expired receipt", 
 	expect(f.issueGrant).not.toHaveBeenCalled();
 });
 
-it.each(["two calls", "missing state", "stale state", "catching up", "wrong device", "video", "wrong slot", "rate limited", "bad token", "expired", "no join", "leave failed", "later hydration", "startup timeout", "stalled connect", "remote end", "remote end missing", "remote end wrong device", "remote end redial", "remote end reused", "remote end stale", "remote end lookup", "local error"])(
+it.each(["two calls", "missing state", "stale state", "catching up", "wrong device", "video", "wrong slot", "rate limited", "bad token", "expired", "no join", "leave failed", "later hydration", "startup timeout", "stalled connect", "remote end", "remote end missing", "remote end wrong device", "remote end redial", "remote end reused", "remote end stale", "remote end lookup", "local error", "live caller first", "live lead first", "live replacement", "live expired", "live short"])(
 	"sole synced owner echo: %s", async scenario => {
 		const f = fixture({ trustedLocalSfu: LOCAL_SFU }, null);
 		f.adapter?.close();
@@ -696,6 +696,7 @@ it.each(["two calls", "missing state", "stale state", "catching up", "wrong devi
 		const config = { homeserver: "https://pilot.example.invalid", userId: BOT, roomId: ROOM,
 			accessToken: "offline", privateBinding: { backend: "new", deviceId: "VOICE" },
 			allowAnySender: false, trustedSenders: [JIM] } as MatrixConfig;
+		const liveCase = scenario.startsWith("live ");
 		const requests: unknown[] = [];
 		vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
 			expect(new Headers(init.headers).get("X-CoAS-Matrix-Backend")).toBe("new");
@@ -706,7 +707,7 @@ it.each(["two calls", "missing state", "stale state", "catching up", "wrong devi
 			if (scenario === "rate limited") return Response.json({ retry_after_ms: 10 }, { status: 429 });
 			const claims = { sub: scenario === "bad token" ? "wrong" : msc4195MediaPeer(BOT, BOT + ":VOICE"),
 				video: { room: LOCAL_SFU.sfuRoom, roomJoin: scenario !== "no join" },
-				exp: Math.floor(Date.now() / 1000) + (scenario === "expired" ? -1 : 90) };
+				exp: Math.floor(Date.now() / 1000) + (scenario === "expired" ? -1 : scenario === "live short" ? 40 : liveCase ? 800 : 90) };
 			return Response.json({ jwt: "offline." + Buffer.from(JSON.stringify(claims)).toString("base64url") + ".fixture" });
 		});
 		cleanups.push(() => { vi.unstubAllGlobals(); });
@@ -743,7 +744,8 @@ it.each(["two calls", "missing state", "stale state", "catching up", "wrong devi
 		const status = vi.fn();
 		const close = attachPrivateEcho(f.client, config, { bot: BOT, phone: scenario === "wrong device" ? PHONE : undefined, operator: JIM, roomId: ROOM,
 			sfuUrl: LOCAL_SFU.sfuUrl, serverName: "pilot.example.invalid", endpoint: "v1", signal: auth.signal,
-			sessionId: "fixture", dtlsConnected: 3, sdk, status, trust: "private-synapse-account" });
+			sessionId: "fixture", dtlsConnected: 3, sdk, status,
+			live: liveCase ? { authorize: vi.fn(), WebSocket: vi.fn() as never } : undefined, trust: "private-synapse-account" });
 		cleanups.push(close);
 		await flush();
 		expect(f.client.store.getSyncToken()).toBe("saved");
@@ -762,7 +764,7 @@ it.each(["two calls", "missing state", "stale state", "catching up", "wrong devi
 		expect(started).not.toHaveBeenCalled();
 		expect(stopped).not.toHaveBeenCalled();
 		if (scenario === "rate limited") await waitFor(() => expect(requests).toHaveLength(2));
-		if (scenario !== "two calls" && scenario !== "leave failed" && scenario !== "later hydration" && !timeoutCase && !endCase) {
+		if (scenario !== "two calls" && scenario !== "leave failed" && scenario !== "later hydration" && !timeoutCase && !endCase && !liveCase) {
 			expect(requests).toHaveLength(scenario === "rate limited" ? 2 : ["bad token", "expired", "no join"].includes(scenario) ? 1 : 0);
 			expect(publish).not.toHaveBeenCalled();
 			expect(media).not.toHaveBeenCalled();
@@ -777,6 +779,51 @@ it.each(["two calls", "missing state", "stale state", "catching up", "wrong devi
 			expect(media).toHaveBeenCalledTimes(n - 1);
 			f.completeSync("join" + n);
 			await waitFor(() => expect(media).toHaveBeenCalledTimes(n));
+			if (liveCase) {
+				const signal = media.mock.calls[0]?.[3];
+				const admitted = media.mock.calls[0]?.[8]?.admitted;
+				expect(admitted?.()).toBe(true);
+				expect(signal?.aborted).toBe(false);
+				f.client.reEmitter.reEmit(f.room.currentState, [RoomStateEvent.Events]);
+				if (scenario === "live expired" || scenario === "live short") {
+					if (scenario === "live short") expect(status).toHaveBeenCalledWith("grant_short");
+					const before = Date.now();
+					vi.setSystemTime(before + (scenario === "live short" ? 41000 : 90000));
+					expect(admitted?.()).toBe(false);
+					vi.setSystemTime(before);
+					await vi.advanceTimersByTimeAsync(scenario === "live short" ? 41000 : 90000);
+					expect(signal?.aborted).toBe(true);
+					break;
+				}
+				const order = scenario === "live lead first" ? [BOT, JIM] : [JIM, BOT];
+				for (let i = 1; i <= 10; i++) {
+					await vi.advanceTimersByTimeAsync(61000);
+					for (const sender of order) {
+						const state = f.room.currentState;
+						const old = state.getStateEvents(EventType.GroupCallMemberPrefix).find(e => e.getSender() === sender);
+						if (!old) throw new Error("missing seat");
+						const content = old.getContent();
+						state.setStateEvents([new MatrixEvent({ ...old.event, origin_server_ts: Date.now(), event_id: "$renew-" + sender + i,
+							unsigned: { replaces_state: old.getId() }, content: { ...content, expires: 90000 * (i + 1),
+								created_ts: content.created_ts ?? old.getTs(),
+								...(scenario === "live replacement" ? { device_id: "OTHER" } : {}) } })]);
+						if (scenario === "live replacement") break;
+						session.memberships = await MatrixRTCSession.sessionMembershipsForSlot(f.room, { application: "m.call", id: "ROOM" });
+						f.completeSync("refresh-" + sender + i);
+						expect(admitted?.()).toBe(true);
+						expect(signal?.aborted).toBe(false);
+					}
+					if (scenario === "live replacement") break;
+				}
+				if (scenario !== "live replacement") {
+					expect(media).toHaveBeenCalledOnce();
+					expect(requests).toHaveLength(1);
+					member(JIM, PHONE, "$hangup", true);
+				}
+				expect(signal?.aborted).toBe(true);
+				await waitFor(() => expect(status).toHaveBeenCalledWith("retired"));
+				break;
+			}
 			if (endCase) {
 				await vi.advanceTimersByTimeAsync(90);
 				expect(leave).toHaveBeenCalledOnce();

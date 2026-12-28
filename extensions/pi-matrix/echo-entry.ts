@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import { join, sep } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { installMatrixExtension } from "./index.js";
+import type { AuthorizeLive } from "./live-conversation.js";
 import type { EchoOptions } from "./private-echo.js";
 
 export interface EchoPins extends Pick<EchoOptions, "bot" | "operator" | "phone" | "roomId" | "sfuUrl" | "endpoint" | "trust"> {
@@ -38,6 +39,15 @@ function native(root: string) {
 }
 
 export function installPrivateEcho(pi: ExtensionAPI, pins: EchoPins, status?: (stage: string) => void) {
+	install(pi, pins, status);
+}
+
+export function installPrivateLive(pi: ExtensionAPI, pins: EchoPins, authorize: AuthorizeLive, status?: (stage: string) => void) {
+	if (typeof authorize !== "function") return installMatrixExtension(pi);
+	install(pi, pins, status, authorize);
+}
+
+function install(pi: ExtensionAPI, pins: EchoPins, status?: (stage: string) => void, authorize?: AuthorizeLive) {
 	const lifetime = new AbortController();
 	const owner = Object.freeze({ ...pins });
 	pi.on("session_shutdown", () => lifetime.abort());
@@ -48,8 +58,16 @@ export function installPrivateEcho(pi: ExtensionAPI, pins: EchoPins, status?: (s
 				config.privateBinding.deviceId !== owner.deviceId || config.roomId !== owner.roomId || config.userId !== owner.bot ||
 				config.trustedSenders.length !== 1 || config.trustedSenders[0] !== owner.operator ||
 				owner.sfuUrl !== `wss://${new URL(config.homeserver).hostname}:8443`) return;
-			return { ...owner, ...native(owner.rtcRoot), status(stage) {
-				if (stage === "armed") ctx.ui.notify("Private audio echo armed", "info");
+			const media = native(owner.rtcRoot);
+			let live: EchoOptions["live"];
+			if (authorize) {
+				const load = createRequire(join(owner.rtcRoot, "package.json"));
+				const dir = join(owner.rtcRoot, "node_modules/ws");
+				if (!realpathSync(load.resolve("ws")).startsWith(dir + sep) || load("ws/package.json").version !== "8.23.2") return;
+				live = { authorize, WebSocket: load("ws").WebSocket, status };
+			}
+			return { ...owner, ...media, live, status(stage) {
+				if (stage === "armed") ctx.ui.notify(live ? "Private conversation armed" : "Private audio echo armed", "info");
 				status?.(stage);
 			}, sessionId: ctx.sessionManager.getSessionId(),
 				serverName: new URL(config.homeserver).hostname, signal: lifetime.signal };
