@@ -3,9 +3,9 @@ import { createHash } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, sep } from "node:path";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { installMatrixExtension } from "./index.js";
-import { bindConsult, type ConsultOwner } from "./live-consult.js";
+import { bindConsult, type Consultation, type ConsultOwner } from "./live-consult.js";
 import type { AuthorizeLive } from "./live-conversation.js";
 import type { EchoOptions } from "./private-echo.js";
 
@@ -51,14 +51,22 @@ export function installPrivateLive(pi: ExtensionAPI, pins: EchoPins, authorize: 
 export function installPrivateConsult(pi: ExtensionAPI, pins: EchoPins, authorize: AuthorizeLive,
 	status: (stage: string) => void, origin: ConsultOwner) {
 	if (!origin || typeof origin.current !== "function" || typeof authorize !== "function") return installMatrixExtension(pi);
-	install(pi, pins, status, authorize, origin);
+	installBoundConversation(pi, pins, authorize, status, (ctx, signal) => bindConsult(ctx, pins.workspace, origin, signal));
 }
 
-function install(pi: ExtensionAPI, pins: EchoPins, status?: (stage: string) => void, authorize?: AuthorizeLive, origin?: ConsultOwner) {
+/** Trusted wrapper only. The factory may refuse a session, never override validated media pins. */
+export function installBoundConversation(pi: ExtensionAPI, pins: EchoPins, authorize: AuthorizeLive,
+	status: (stage: string) => void, factory: (ctx: ExtensionContext, signal: AbortSignal) => Consultation | undefined) {
+	if (typeof factory !== "function" || typeof authorize !== "function") return installMatrixExtension(pi);
+	install(pi, pins, status, authorize, factory);
+}
+
+function install(pi: ExtensionAPI, pins: EchoPins, status?: (stage: string) => void, authorize?: AuthorizeLive,
+	factory?: (ctx: ExtensionContext, signal: AbortSignal) => Consultation | undefined) {
 	const lifetime = new AbortController();
 	const owner = Object.freeze({ ...pins });
 	pi.on("session_shutdown", () => lifetime.abort());
-	if (origin) {
+	if (factory) {
 		pi.on("session_tree", () => lifetime.abort());
 		pi.on("model_select", () => lifetime.abort());
 	}
@@ -75,8 +83,8 @@ function install(pi: ExtensionAPI, pins: EchoPins, status?: (stage: string) => v
 				const load = createRequire(join(owner.rtcRoot, "package.json"));
 				const dir = join(owner.rtcRoot, "node_modules/ws");
 				if (!realpathSync(load.resolve("ws")).startsWith(dir + sep) || load("ws/package.json").version !== "8.23.2") return;
-				const consult = origin && bindConsult(ctx, owner.workspace, origin, lifetime.signal);
-				if (origin && !consult) return;
+				const consult = factory?.(ctx, lifetime.signal);
+				if (factory && !consult) return;
 				live = { authorize, WebSocket: load("ws").WebSocket, status, consult };
 			}
 			return { ...owner, ...media, live, status(stage) {
