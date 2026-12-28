@@ -8,7 +8,7 @@ interface Output { sid?: string; close(closeSource: boolean): Promise<void> }
 interface Source { captureFrame(frame: Frame): Promise<void>; clearQueue(): void; close(): Promise<void> }
 interface Publication { sid: string; kind: number; source: number; track?: Track; subscribed: boolean; setSubscribed(on: boolean): void }
 interface Peer { sid?: string; identity: string; trackPublications: Map<string, Publication> }
-interface Published { sid: string; track?: Output }
+interface Published { sid: string; track?: Output; waitForSubscription(): Promise<void> }
 interface Local {
   sid?: string; identity: string; trackPublications: Map<string, Published>;
   publishTrack(track: Output, options: unknown): Promise<Published>;
@@ -41,7 +41,8 @@ const requireThat: (ok: unknown) => asserts ok = (ok) => {
 const sid = (value?: string): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]+$/.test(value);
 
 type Gap = "dtls" | "cipher" | "rtp" | "link" | "other_list";
-type Wait = "wait_connect" | "wait_room_sid" | "wait_peer" | "wait_mic" | "wait_subscribe" | "wait_publish" |
+type Drop = "drop_peer" | "drop_track" | "drop_connection" | "drop_reconnect" | "drop_read" | "drop_capture" | "drop_guard";
+type Wait = "wait_listener" | "wait_frame" | "wait_capture" | "wait_connect" | "wait_room_sid" | "wait_peer" | "wait_mic" | "wait_subscribe" | "wait_publish" |
   "wait_silence" | "wait_stats" | "wait_both" | "wait_both_dtls" | `wait_${"tx" | "rx"}_${Gap}`;
 
 // Diagnostic only: the other list is never accepted as transport proof.
@@ -55,7 +56,8 @@ function gap(list: Stat[], other: Stat[], direction: "inboundRtp" | "outboundRtp
 }
 
 export async function echoParticipant(input: Join, lk: EchoSdk, dtlsConnected: number, signal: AbortSignal,
-    readyBy: number, ready?: () => void, timeout?: (phase: Wait) => void) {
+    readyBy: number, ready?: () => void, timeout?: (phase: Wait) => void,
+    evidence?: (stage: Drop | "mic_reconciled") => void) {
   const join = joinFrame(JSON.stringify(input));
   requireThat(!signal.aborted && Number.isSafeInteger(dtlsConnected) && dtlsConnected > 0 && readyBy > Date.now());
   const { RoomEvent: E, TrackKind: K, TrackSource: S, ConnectionState: C } = lk;
@@ -68,7 +70,15 @@ export async function echoParticipant(input: Join, lk: EchoSdk, dtlsConnected: n
     abort.abort();
     finish(ok);
   }
-  const fail = () => stop(false);
+  let streaming = false;
+  const report = (stage: Drop | "mic_reconciled") => {
+    try { evidence?.(stage); } catch { /* Never let diagnostics affect audio or teardown. */ }
+  };
+  function fail(reason: Drop = "drop_guard") {
+    if (abort.signal.aborted) return;
+    stop(false);
+    if (streaming) report(reason);
+  }
   const run = (fn: () => void) => {
     if (!abort.signal.aborted) try { fn(); } catch { fail(); }
   };
@@ -83,6 +93,11 @@ export async function echoParticipant(input: Join, lk: EchoSdk, dtlsConnected: n
     try { timeout?.(phase); } catch { /* Diagnostic sinks cannot prevent teardown. */ }
   }, Math.min(12000, readyBy - Date.now()));
   let subscribing = false;
+  let micAttached!: () => void;
+  const microphone = new Promise<void>(resolve => { micAttached = resolve; });
+  let announced: Publication | undefined;
+  let awaitedMic = false;
+  let reconcile: ReturnType<typeof setInterval> | undefined;
   let preparing: Promise<void> | undefined;
   let local: Local | undefined, localSid: string, roomSid: string | undefined;
   let observedRoomSid: string | undefined;
@@ -122,18 +137,27 @@ export async function echoParticipant(input: Join, lk: EchoSdk, dtlsConnected: n
   function discover() {
     if (!local) return;
     verify();
-    if (roomSid && !subscribing) phase = !peer ? "wait_peer" : !pub ? "wait_mic" : "wait_subscribe";
-    if (roomSid && pub && !subscribing) {
+    if (!roomSid || subscribing) return;
+    if (!peer) { phase = "wait_peer"; return; }
+    if (pub) {
+      requireThat(!announced || announced === pub);
+      if (awaitedMic && !announced) report("mic_reconciled");
       subscribing = true;
+      clearInterval(reconcile);
+      if (phase === "wait_mic") phase = "wait_subscribe";
       pub.setSubscribed(true);
-    }
+    } else awaitedMic = true;
+    // Some callers wait for a return publication before offering a microphone.
+    // Until both tracks and transport proofs exist, only generated silence can leave.
+    if (!preparing) preparing = Promise.resolve().then(prepare).catch(() => fail());
   }
 
-  for (const event of [E.ParticipantDisconnected, E.TrackUnpublished, E.TrackUnsubscribed, E.TrackSubscriptionFailed,
-    E.LocalTrackUnpublished, E.LocalTrackRepublished, E.Moved, E.Disconnected, E.Reconnecting, E.Reconnected] as const) {
-    room.on(event, fail);
-  }
-  room.on(E.ConnectionStateChanged, state => { if (state !== C.CONN_CONNECTED) fail(); });
+  room.on(E.ParticipantDisconnected, () => fail("drop_peer"));
+  for (const event of [E.TrackUnpublished, E.TrackUnsubscribed, E.TrackSubscriptionFailed,
+    E.LocalTrackUnpublished, E.LocalTrackRepublished] as const) room.on(event, () => fail("drop_track"));
+  for (const event of [E.Moved, E.Disconnected] as const) room.on(event, () => fail("drop_connection"));
+  for (const event of [E.Reconnecting, E.Reconnected] as const) room.on(event, () => fail("drop_reconnect"));
+  room.on(E.ConnectionStateChanged, state => { if (state !== C.CONN_CONNECTED) fail("drop_connection"); });
   room.on(E.RoomSidChanged, (value: string) => run(() => {
     requireThat(sid(value) && (!observedRoomSid || value === observedRoomSid) && (!roomSid || value === roomSid));
     observedRoomSid = value;
@@ -144,8 +168,9 @@ export async function echoParticipant(input: Join, lk: EchoSdk, dtlsConnected: n
     discover();
   }));
   room.on(E.TrackPublished, (publication: Publication, pt: Peer) => run(() => {
-    requireThat(join && pt?.identity === join.peer && !pub && publication.kind === K.KIND_AUDIO &&
-      publication.source === S.SOURCE_MICROPHONE);
+    requireThat(pt?.identity === join.peer && (!peer || pt === peer) && (!pub || pub === publication) &&
+      (!announced || announced === publication) && publication.kind === K.KIND_AUDIO && publication.source === S.SOURCE_MICROPHONE);
+    announced = publication;
     discover();
   }));
   room.on(E.LocalTrackPublished, (publication: Published) => run(() => {
@@ -156,7 +181,7 @@ export async function echoParticipant(input: Join, lk: EchoSdk, dtlsConnected: n
     requireThat(subscribing && !mic && pt === peer && publication === pub && pub?.subscribed &&
       pub.track === track && track instanceof lk.RemoteAudioTrack && track.sid === publicationSid && track.kind === K.KIND_AUDIO);
     mic = track;
-    preparing = prepare().catch(fail);
+    micAttached();
   }));
 
   async function prepare() {
@@ -170,6 +195,12 @@ export async function echoParticipant(input: Join, lk: EchoSdk, dtlsConnected: n
     verify();
     phase = "wait_silence";
     await source.captureFrame(new lk.AudioFrame(new Int16Array(960), 48000, 1, 960));
+    verify();
+    phase = pub ? "wait_subscribe" : "wait_mic";
+    await Promise.race([microphone, done]);
+    verify();
+    phase = "wait_listener";
+    await Promise.race([outPub.waitForSubscription(), done]);
     for (;;) {
       verify();
       phase = "wait_stats";
@@ -194,19 +225,27 @@ export async function echoParticipant(input: Join, lk: EchoSdk, dtlsConnected: n
       await delay(100, undefined, { signal: abort.signal });
     }
     verify();
-    clearTimeout(startup);
-
     requireThat(mic && source);
     reader = new lk.AudioStream(mic, { sampleRate: 16000, numChannels: 1, frameSizeMs: 20 }).getReader();
-    ready?.();
     while (!abort.signal.aborted) {
-      const { done, value: frame } = await reader.read();
+      phase = "wait_frame";
+      const result = await reader.read().catch(() => undefined);
+      if (!result || result.done) return fail("drop_read");
+      const frame = result.value;
       verify();
-      requireThat(!done && frame && frame.sampleRate === 16000 && frame.channels === 1 &&
+      requireThat(frame && frame.sampleRate === 16000 && frame.channels === 1 &&
         frame.samplesPerChannel === 320 && frame.data.length === 320);
       const samples = new Int16Array(960);
       for (let i = 0; i < samples.length; i++) samples[i] = frame.data[Math.floor(i / 3)]!;
-      await source.captureFrame(new lk.AudioFrame(samples, 48000, 1, 960));
+      phase = "wait_capture";
+      try { await source.captureFrame(new lk.AudioFrame(samples, 48000, 1, 960)); }
+      catch { return fail("drop_capture"); }
+      verify();
+      if (!streaming) {
+        clearTimeout(startup);
+        streaming = true;
+        ready?.();
+      }
     }
   }
 
@@ -224,11 +263,14 @@ export async function echoParticipant(input: Join, lk: EchoSdk, dtlsConnected: n
     const value = await room.getSid();
     requireThat(sid(value) && (!observedRoomSid || value === observedRoomSid));
     roomSid = value;
+    if (abort.signal.aborted) return;
+    if (!subscribing) reconcile = setInterval(() => run(discover), 100);
     discover();
   }
 
-  const connecting = connect().catch(fail);
+  const connecting = connect().catch(() => fail());
   const ok = await done;
+  clearInterval(reconcile);
   clearTimeout(startup);
   signal.removeEventListener("abort", hangup);
   let cleaned = true;

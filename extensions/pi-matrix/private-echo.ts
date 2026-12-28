@@ -156,7 +156,7 @@ export function attachPrivateEcho(client: MatrixClient, config: MatrixConfig, op
 					let timedOut = false;
 					media = echoParticipant({ ...join, lead, generation: randomUUID() }, options.sdk, options.dtlsConnected,
 						AbortSignal.any([signal, stop.signal]), readyBy, () => report("media_ready"),
-						phase => { timedOut = true; report(phase); });
+						phase => { timedOut = true; report(phase); }, report);
 					void media.then(ok => { if (!ok) report("media_failed"); disconnect?.(); }, () => {
 						fenced = true;
 						if (timedOut) report("media_failed");
