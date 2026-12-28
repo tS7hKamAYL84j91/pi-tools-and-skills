@@ -93,7 +93,11 @@ export function installMatrixExtension(pi: ExtensionAPI, voice?: MatrixVoiceBoot
 		activeTransport = new MatrixTransport(
 			activeClient, activeLabel, loaded.ingress,
 			(msg) => { if (gen === generation) emitMessage(c, msg, "warning"); },
-			() => { if (gen === generation) updateStatus(); },
+			() => {
+				if (gen !== generation) return;
+				updateStatus();
+				if (activeTransport?.pendingCount("")) notifyChannel();
+			},
 		);
 		client = activeClient;
 		transport = activeTransport;

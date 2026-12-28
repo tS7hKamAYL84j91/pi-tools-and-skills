@@ -9,7 +9,7 @@ import {
 	type MatrixMembershipEvent,
 	type SyncStateStore,
 } from "./adapter.js";
-import { pinnedFetch, verifyBackend, verifyPrivateRoom } from "./private-binding.js";
+import { pinnedFetch, verifyBackend, verifyBoundRoom } from "./private-binding.js";
 import { BoundedTaskSet } from "./resource-bounds.js";
 import type { MatrixConfig } from "./types.js";
 
@@ -129,10 +129,10 @@ export class MatrixJsSdkAdapter implements MatrixClientAdapter {
 				if (this.bindingFailed) throw new Error("Matrix private binding suspended");
 				const path = new URL(url).pathname;
 				if (path.includes("/send/")) {
-					if (!path.startsWith(`/_matrix/client/v3/rooms/${encodeURIComponent(config.roomId!)}/send/m.room.message/`)) {
-						throw new Error("Matrix private destination refused");
-					}
-					await verifyPrivateRoom(config);
+					const room = [config.roomId, config.sharedRoomId].find(id =>
+						id && path.startsWith(`/_matrix/client/v3/rooms/${encodeURIComponent(id)}/send/m.room.message/`));
+					if (!room) throw new Error("Matrix private destination refused");
+					await verifyBoundRoom(config, room);
 				}
 				return pinnedFetch(config, url, init);
 			} } : {}),
@@ -142,7 +142,10 @@ export class MatrixJsSdkAdapter implements MatrixClientAdapter {
 		this.bindMembership(sdk, config, callbacks);
 		this.bindTimeline(sdk, config, callbacks);
 		if (config.verifyIdentity || config.privateBinding) await this.verifyCredentialIdentity(config);
-		if (config.privateBinding) await verifyPrivateRoom(config);
+		if (config.privateBinding) {
+			await verifyBoundRoom(config, config.roomId!);
+			if (config.sharedRoomId) await verifyBoundRoom(config, config.sharedRoomId);
+		}
 		await this.client.startClient({ initialSyncLimit: 1 });
 		await this.waitForPrepared(sdk, SYNC_TIMEOUT_MS);
 	}

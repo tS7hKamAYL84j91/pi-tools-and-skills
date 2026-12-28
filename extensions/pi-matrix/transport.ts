@@ -22,7 +22,8 @@ export class MatrixTransport implements MessageTransport {
 	private readonly onDiagnostic?: (message: string) => void;
 	private readonly onDrain?: () => void;
 	private readonly buffer: Array<{ roomId: string; message: InboundMessage }> = [];
-	private pendingReplyTo?: { roomId: string; eventId: string };
+	// null: overlapping room reads leave no safe implicit reply destination.
+	private pendingReplyTo?: { roomId: string; eventId: string } | null;
 	private accepted = 0;
 	private droppedGlobal = 0;
 	private droppedSender = 0;
@@ -84,7 +85,8 @@ export class MatrixTransport implements MessageTransport {
 			roomId: msg.roomId,
 			message: {
 				id: msg.eventId,
-				from: `${this.channelLabel}:${mxidLocalpart(msg.senderMxid)}`,
+				from: `${this.channelLabel}:${mxidLocalpart(msg.senderMxid)}`
+					+ (this.client.boundGroup ? (msg.roomId === this.client.replyRoomId() ? " (matrix-private)" : " (matrix-group)") : ""),
 				text: msg.body,
 				ts: msg.timestampMs,
 				attachments: msg.attachments,
@@ -96,6 +98,7 @@ export class MatrixTransport implements MessageTransport {
 		try {
 			const replyTo = this.pendingReplyTo;
 			this.pendingReplyTo = undefined;
+			if (replyTo === null) throw new Error("Matrix reply refused: multiple rooms read. Request a fresh mention; do not retry.");
 			const { eventId } = replyTo
 				? await this.client.reply(message, replyTo.roomId, replyTo.eventId)
 				: await this.client.send(message);
@@ -120,10 +123,13 @@ export class MatrixTransport implements MessageTransport {
 			this.pendingDiagnostic = null;
 			this.onDiagnostic?.(diag);
 		}
-		const buffered = this.buffer.splice(0);
+		// Never make a private message part of a batch whose reply could go to the group.
+		const boundary = this.client.boundGroup ? this.buffer.findIndex(item => item.roomId !== this.buffer[0]?.roomId) : -1;
+		const buffered = this.buffer.splice(0, boundary < 0 ? this.buffer.length : boundary);
 		const latest = buffered.at(-1);
 		if (latest) {
-			this.pendingReplyTo = { roomId: latest.roomId, eventId: latest.message.id };
+			this.pendingReplyTo = this.client.boundGroup && this.pendingReplyTo !== undefined && this.pendingReplyTo?.roomId !== latest.roomId
+				? null : { roomId: latest.roomId, eventId: latest.message.id };
 			this.client.noteInboundConsumed?.(latest.roomId, buffered.map(({ message }) => message.id));
 			this.onDrain?.();
 		}

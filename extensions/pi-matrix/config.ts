@@ -120,8 +120,10 @@ export function loadMatrixConfig(projectSettingsPath?: string): MatrixConfig | n
 
 	const trustedSenders = stringArray(raw.trustedSenders) ?? [];
 	const allowAnySender = requireBool(raw.allowAnySender, "matrix.allowAnySender", false);
-	const privateBinding = raw.privateBinding === undefined ? undefined : privatePin(raw.privateBinding, homeserver, userId, roomId, trustedSenders);
-	if (privateBinding && (!expected || !tokenSecret || raw.accessTokenEnv !== undefined || allowAnySender || sharedRoomId ||
+	const privateBinding = raw.privateBinding === undefined ? undefined : privatePin(raw.privateBinding, homeserver, userId, roomId, trustedSenders, sharedRoomId);
+	if (privateBinding && (!expected || !tokenSecret || raw.accessTokenEnv !== undefined || allowAnySender ||
+		(sharedRoomId && (typeof raw.mentionAll !== "boolean" || mentionNames.includes("all") ||
+			(raw.mentionUserIds !== undefined && (!Array.isArray(raw.mentionUserIds) || raw.mentionUserIds.some(id => id !== userId))))) ||
 		!Array.isArray(raw.trustedSenders) || raw.trustedSenders.length !== 1)) {
 		throw new Error("Matrix private binding requires a dedicated tokenSecret and one private room");
 	}
@@ -142,7 +144,7 @@ export function loadMatrixConfig(projectSettingsPath?: string): MatrixConfig | n
 	}
 
 	const channelLabel = optionalString(raw.channelLabel) ?? "matrix";
-	const scope = privateBinding ? createHash("sha256").update(JSON.stringify([privateBinding, homeserver, userId, roomId, trustedSenders])).digest("hex") : "";
+	const scope = privateBinding ? createHash("sha256").update(JSON.stringify([privateBinding, homeserver, userId, roomId, trustedSenders, ...(sharedRoomId ? [sharedRoomId] : [])])).digest("hex") : "";
 	const storagePath = expandHome(optionalString(raw.storagePath) ?? defaultStoragePath(roomId, channelLabel));
 	const attachmentCachePath = expandHome(optionalString(raw.attachmentCachePath) ?? DEFAULT_ATTACHMENT_CACHE_PATH);
 	return {

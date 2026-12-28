@@ -1,6 +1,6 @@
 /** Matrix bridge client: room/sender policy, invite handling, dedup, mentions, and attachments. */
 
-import { verifyPrivateRoom } from "./private-binding.js";
+import { verifyBoundRoom } from "./private-binding.js";
 import type { InboundAttachment } from "../../lib/message-transport.js";
 import type { MatrixClientAdapter, MatrixInboundEvent, MatrixMembershipEvent } from "./adapter.js";
 import { createAttachmentDownloadResources, extractMatrixAttachment, isMatrixMediaMsgtype } from "./attachments.js";
@@ -47,6 +47,8 @@ export class MatrixBridgeClient {
 	private connected = false;
 	private onInbound?: InboundHandler;
 	private notifyFn?: NotifyFn;
+	get boundGroup(): boolean { return !!this.config.privateBinding?.sharedMembers; }
+	private lastReadEventId?: string;
 	private lastReadRoomId: string | null = null;
 	private lifecycleController = new AbortController();
 	private sendingAttachment = false;
@@ -109,9 +111,9 @@ export class MatrixBridgeClient {
 		if (this.seenEventIds.has(event.eventId)) return;
 		this.seenEventIds.add(event.eventId);
 
-		if (this.config.privateBinding) await verifyPrivateRoom(this.config);
+		if (this.config.privateBinding) await verifyBoundRoom(this.config, event.roomId);
 		const msg = await this.buildInboundMessage(event);
-		if (msg?.attachments && this.config.privateBinding) await verifyPrivateRoom(this.config);
+		if (msg?.attachments && this.config.privateBinding) await verifyBoundRoom(this.config, event.roomId);
 		if (msg) await Promise.resolve(this.onInbound?.(msg)).catch(() => {});
 	}
 
@@ -125,10 +127,12 @@ export class MatrixBridgeClient {
 		if (!isText && !isMedia) return null;
 
 		const rawBody = typeof content.body === "string" ? content.body : "";
+		// Quoted reply fallbacks and foreign MXIDs are not logical EO mentions.
+		const mentionBody = this.boundGroup ? rawBody.replace(/^[ \t]*>.*$/gm, "").replace(/@[^\s@:]+:[^\s]+/g, "") : rawBody;
 		// Shared-room mention gate runs BEFORE any attachment download or cache write.
 		if (
 			this.config.sharedRoomId === event.roomId
-			&& !mentionsAgent(rawBody, this.config.mentionNames ?? [], { all: this.config.mentionAll !== false })
+			&& !mentionsAgent(mentionBody, this.config.mentionNames ?? [], { all: this.config.mentionAll !== false })
 			&& !addressesOwnUserIds(mentionedUserIds(content), this.config.mentionUserIds ?? [])
 		) {
 			return null;
@@ -161,6 +165,10 @@ export class MatrixBridgeClient {
 	}
 
 	reply(text: string, roomId: string, inReplyTo: string): Promise<{ eventId: string }> {
+		if (this.boundGroup && (!inReplyTo || roomId !== this.lastReadRoomId || inReplyTo !== this.lastReadEventId)) {
+			throw new Error("Matrix reply does not match the consumed event");
+		}
+		this.lastReadEventId = undefined;
 		return this.adapter.sendMessage(roomId, markdownToMatrixContent(text, { inReplyTo }));
 	}
 
@@ -170,6 +178,7 @@ export class MatrixBridgeClient {
 
 	noteInboundConsumed(roomId: string, eventIds?: readonly string[]): void {
 		this.lastReadRoomId = roomId;
+		this.lastReadEventId = eventIds?.at(-1);
 		void this.adapter.flushCursor?.(eventIds);
 	}
 
@@ -196,6 +205,7 @@ export class MatrixBridgeClient {
 	}
 
 	sendTo(roomId: string, text: string): Promise<{ eventId: string }> {
+		if (this.config.privateBinding && roomId !== this.config.roomId) throw new Error("Matrix direct sends require the private room");
 		return this.adapter.sendMessage(roomId, markdownToMatrixContent(text));
 	}
 

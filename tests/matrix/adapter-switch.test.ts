@@ -85,3 +85,79 @@ test("old → pinned new → old: no crossed cursors, replay, redirected credent
 		} finally { await client.stop(); }
 	}
 }, 15000);
+
+test("bound EO: Jim-only mentions, room-separated reads and rechecked reply destinations", async () => {
+	const roomId = "!dm:fixture.invalid", sharedRoomId = "!eo:fixture.invalid", other = "@other:fixture.invalid";
+	const sharedMembers = [peer, userId, other];
+	const config: MatrixConfig = { homeserver: origin, userId, roomId, sharedRoomId, trustedSenders: [peer], allowAnySender: false,
+		mentionNames: ["bot"], mentionAll: false, mentionUserIds: [userId], verifyIdentity: true, accessToken: "synthetic",
+		storagePath: root, attachmentCachePath: join(root, "media"), maxAttachmentBytes: 1024, allowedMimePrefixes: ["image/"],
+		channelLabel: "matrix", ingress: DEFAULT_INGRESS, privateBinding: { backend: "new", deviceId: "BOT", sharedMembers } };
+	const state = (members: string[]) => [
+		{ type: "m.room.join_rules", state_key: "", content: { join_rule: "invite" } },
+		...members.map(state_key => ({ type: "m.room.member", state_key, content: { membership: "join" } })),
+	];
+	const dm = state([peer, userId]), group = state(sharedMembers);
+	let groupState: unknown = group, privateState = dm, synced = false;
+	const sent: string[][] = [];
+	const event = (event_id: string, sender: string, body: string) => ({ event_id, sender, type: "m.room.message",
+		origin_server_ts: Date.now(), content: { msgtype: "m.text", body } });
+	vi.stubGlobal("fetch", async (url: string | URL, init: RequestInit = {}) => {
+		const path = new URL(url).pathname;
+		if (path.endsWith("/versions")) return Response.json({ versions: ["v1.11"] }, { headers: { [header]: "new" } });
+		if (new Headers(init.headers).get(header) !== "new") throw Error("unbound");
+		if (path.endsWith("/whoami")) return Response.json({ user_id: userId, device_id: "BOT" });
+		if (path.includes("/filter")) return Response.json({ filter_id: "1" });
+		const room = decodeURIComponent(path.split("/rooms/")[1]?.split("/")[0] ?? "");
+		if (path.endsWith("/state")) return Response.json(room === sharedRoomId ? groupState : room === roomId ? privateState : []);
+		if (path.includes("/send/")) {
+			sent.push([room, JSON.parse(String(init.body))["m.relates_to"]?.["m.in_reply_to"]?.event_id]);
+			return Response.json({ event_id: "$ack" + sent.length });
+		}
+		if (path.endsWith("/sync")) {
+			if (synced) return new Promise<Response>((_, reject) => init.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))));
+			synced = true;
+			return Response.json({ next_batch: "one", rooms: { join: {
+				[roomId]: { timeline: { events: [event("$private", peer, "dm")] } },
+				[sharedRoomId]: { timeline: { events: [event("$unauthorized", other, "@bot"), event("$ignored", peer, "@all"),
+					event("$quote", peer, "> @bot hi\n\nnot directed"), event("$foreign", peer, "@bot:elsewhere.invalid"),
+					event("$group", peer, "@bot hi")] } },
+				"!outside:test": { timeline: { events: [event("$outside", peer, "@bot")] } },
+			} } });
+		}
+		return Response.json({});
+	});
+	const adapter = new MatrixJsSdkAdapter(new FileSyncStateStore({ storagePath: root, binding: [origin, userId, roomId, sharedRoomId] }));
+	const client = new MatrixBridgeClient(config, adapter);
+	const channel = new MatrixTransport(client);
+	try {
+		await client.start(msg => channel.pushInbound(msg));
+		await vi.waitFor(() => expect(channel.pendingCount("")).toBe(2));
+		for (let i = 0; i < 2; i++) {
+			const batch = channel.receive("");
+			expect(batch).toHaveLength(1);
+			const isGroup = batch[0]!.id === "$group";
+			expect(batch[0]!.from).toContain(isGroup ? "(matrix-group)" : "(matrix-private)");
+			expect(() => client.reply("wrong", isGroup ? roomId : sharedRoomId, batch[0]!.id)).toThrow();
+			expect((await channel.send({} as never, "", "ok")).accepted).toBe(true);
+		}
+		expect(sent).toEqual(expect.arrayContaining([[roomId, "$private"], [sharedRoomId, "$group"]]));
+		expect(() => client.sendTo(sharedRoomId, "direct")).toThrow();
+		await client.send("default");
+		expect(sent.at(-1)).toEqual([roomId, undefined]);
+		for (const id of [roomId, sharedRoomId]) {
+			channel.pushInbound({ roomId: id, eventId: "$" + id, senderMxid: peer, timestampMs: Date.now(), body: "fixture" });
+			expect(channel.receive("")).toHaveLength(1);
+		}
+		expect((await channel.send({} as never, "", "delayed private reply")).accepted).toBe(false);
+		expect(sent).toHaveLength(3);
+		for (groupState of [dm, state([peer, userId, "@swap:test"]), state([...sharedMembers, "@extra:test"]),
+			[...group, { type: "m.room.encryption", state_key: "", content: {} }]]) {
+			await expect(adapter.sendMessage(sharedRoomId, { msgtype: "m.text", body: "blocked" })).rejects.toThrow();
+		}
+		privateState = group;
+		await expect(client.send("blocked")).rejects.toThrow();
+		await expect(adapter.sendMessage("!outside:test", { msgtype: "m.text", body: "blocked" })).rejects.toThrow();
+		expect(sent).toHaveLength(3);
+	} finally { await client.stop(); }
+}, 15000);

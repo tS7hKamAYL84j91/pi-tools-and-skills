@@ -33,7 +33,7 @@ export async function readResponse(response: Response): Promise<unknown> {
 	}
 }
 
-export function verifyRoomState(state: unknown, userId: string, recipient: string) {
+export function verifyRoomState(state: unknown, userId: string, recipient: string, members = [userId, recipient]) {
 	requireVerified(Array.isArray(state));
 	let inviteOnly = false;
 	const joined = new Set<string>();
@@ -51,16 +51,24 @@ export function verifyRoomState(state: unknown, userId: string, recipient: strin
 			requireVerified(membership !== "invite");
 		}
 	}
-	requireVerified(inviteOnly && joined.size === 2 && joined.has(userId) && joined.has(recipient));
+	requireVerified(inviteOnly && joined.size === members.length && members.every(id => joined.has(id)) && joined.has(userId) && joined.has(recipient));
 }
 
 const header = "X-CoAS-Matrix-Backend";
-export function privatePin(raw: unknown, homeserver: string, userId: string, roomId: string | undefined, trusted: string[]) {
+export function privatePin(raw: unknown, homeserver: string, userId: string, roomId: string | undefined, trusted: string[], sharedRoomId?: string) {
 	requireVerified(isPlainObject(raw) && typeof raw.backend === "string" && /^[a-z0-9][a-z0-9-]{0,63}$/.test(raw.backend));
 	requireVerified(typeof raw.deviceId === "string" && /^[A-Za-z0-9._-]{1,128}$/.test(raw.deviceId));
 	requireVerified(parseStrictHttpsOrigin(homeserver)?.origin === homeserver && roomId && /^![^\s/?#]{1,255}$/.test(roomId));
 	requireVerified(isMxid(userId) && trusted.length === 1 && isMxid(trusted[0]) && trusted[0] !== userId);
-	return { backend: raw.backend, deviceId: raw.deviceId };
+	const { backend, deviceId, sharedMembers } = raw;
+	if (!sharedRoomId) {
+		requireVerified(sharedMembers === undefined);
+		return { backend, deviceId };
+	}
+	requireVerified(sharedRoomId !== roomId && /^![^\s/?#]{1,255}$/.test(sharedRoomId));
+	requireVerified(Array.isArray(sharedMembers) && sharedMembers.length >= 3 && sharedMembers.every(isMxid)
+		&& new Set(sharedMembers).size === sharedMembers.length && sharedMembers.includes(userId) && sharedMembers.includes(trusted[0]));
+	return { backend, deviceId, sharedMembers };
 }
 
 export function pinnedFetch(config: MatrixConfig, url: string | URL | Request, init?: RequestInit) {
@@ -73,11 +81,13 @@ export function pinnedFetch(config: MatrixConfig, url: string | URL | Request, i
 	return fetch(url, { ...init, headers, redirect: "error", credentials: "omit" });
 }
 
-export async function verifyPrivateRoom(config: MatrixConfig) {
-	const response = await pinnedFetch(config, config.homeserver + "/_matrix/client/v3/rooms/" + encodeURIComponent(config.roomId!) + "/state", {
+export async function verifyBoundRoom(config: MatrixConfig, roomId: string) {
+	const members = roomId === config.sharedRoomId ? config.privateBinding?.sharedMembers : undefined;
+	requireVerified(roomId === config.roomId || members);
+	const response = await pinnedFetch(config, config.homeserver + "/_matrix/client/v3/rooms/" + encodeURIComponent(roomId) + "/state", {
 		headers: { Authorization: "Bearer " + config.accessToken }, signal: AbortSignal.timeout(10000), cache: "no-store",
 	});
-	verifyRoomState(await readResponse(response), config.userId, config.trustedSenders[0]!);
+	verifyRoomState(await readResponse(response), config.userId, config.trustedSenders[0]!, members);
 }
 
 export async function verifyBackend(origin: string, backend: string) {

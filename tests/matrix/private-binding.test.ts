@@ -34,6 +34,23 @@ test("pinned launcher cannot inherit global or alternate settings", () => {
 	expect(resolveSecretToken).not.toHaveBeenCalled();
 });
 
+test("group settings require an exact roster, separate room and own mentions before token resolution", () => {
+	const members = [userId, peer, "@other:example.invalid"];
+	const group = { ...raw, sharedRoomId: "!eo:example.invalid", mentionNames: ["bot"], mentionAll: false,
+		privateBinding: { ...raw.privateBinding, sharedMembers: members } };
+	for (const override of [
+		{ sharedRoomId: raw.roomId }, { sharedRoomId: undefined }, { sharedRoomId: "!eo/path" },
+		{ mentionAll: undefined }, { mentionUserIds: [peer] }, { mentionNames: ["all"] }, { trustedSenders: [peer, members[2]] },
+		...[undefined, members.slice(0, 2), [...members, peer], [peer, userId, null], [peer, members[2], "@x:test"], [userId, members[2], "@x:test"]]
+			.map(sharedMembers => ({ privateBinding: { ...raw.privateBinding, sharedMembers } })),
+	]) expect(() => load({ ...group, ...override })).toThrow();
+	expect(resolveSecretToken).not.toHaveBeenCalled();
+	const config = load(group);
+	expect(config.privateBinding?.sharedMembers).toEqual(members);
+	expect(config.storagePath).not.toBe(load().storagePath);
+	expect(config.storagePath).not.toBe(load({ ...group, sharedRoomId: "!other:test" }).storagePath);
+});
+
 test("distinct binding state, no direct third-party fetch or query token", () => {
 	const a = load(), b = load({ ...raw, privateBinding: { deviceId: "BOT", backend: "other" } });
 	expect(a.storagePath).not.toBe(b.storagePath);
