@@ -1,0 +1,202 @@
+import { EventEmitter } from "node:events";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { bindConsult } from "../live-consult.js";
+import { openConversation } from "../live-conversation.js";
+import { GRAVITAS_PILOT_MODEL } from "../voice-gravitas-pilot.js";
+
+beforeEach(() => vi.useFakeTimers());
+afterEach(() => vi.useRealTimers());
+const tick = () => vi.advanceTimersByTimeAsync(0);
+const background = "The owners agreed on the winter timetable at the last meeting.";
+const question = "Ask Gravitas which time should we use?";
+const clarify = "Which city are you in?";
+const answer = "Use the afternoon slot in London.";
+const spoken = (text: string, finished = true) => ({ serverContent: { inputTranscription: { text, finished } } });
+const tool = (id: string, name = "consult", args = {}) => ({ toolCall: { functionCalls: [{ id, name, args }] } });
+const result = (kind: string, text: string) => ({ stopReason: "stop", content: [{ type: "text", text: JSON.stringify({ kind, text }) }] });
+
+function ownerFixture() {
+	const lifetime = new AbortController();
+	const stream = vi.fn(async () => result("answer", answer));
+	const streamSimple = vi.fn((_model, _input, _options) => ({ result: stream }));
+	const state = { session: "original", leaf: "first", current: true, idle: true };
+	const ctx = {
+		mode: "tui", hasUI: true, cwd: "/workspace", isProjectTrusted: () => true,
+		model: { ...GRAVITAS_PILOT_MODEL }, modelRegistry: { streamSimple },
+		isIdle: () => state.idle, hasPendingMessages: () => false,
+		sessionManager: {
+			getSessionId: () => state.session, getLeafId: () => state.leaf,
+			buildSessionProjection: () => ({ messages: [
+				{ role: "user", content: background },
+				{ role: "user", content: "short private" },
+				{ role: "assistant", stopReason: "stop", content: [{ type: "thinking", thinking: "hidden deliberation" }] },
+				{ role: "toolResult", content: "hidden tool output" },
+				{ role: "user", content: "API key: synthetic-private" },
+			] }),
+		},
+	};
+	const pin = { sessionId: "original", model: { ...GRAVITAS_PILOT_MODEL }, current: () => state.current };
+	const bind = () => bindConsult(ctx as unknown as ExtensionContext, "/workspace", pin, lifetime.signal);
+	const consult = bind();
+	if (!consult) throw Error("missing fixture binding");
+	return { state, ctx, lifetime, pin, bind, consult, streamSimple, stream };
+}
+
+async function call(owner = ownerFixture()) {
+	const stop = new AbortController();
+	const status = vi.fn();
+	const sent: string[] = [];
+	class Fake extends EventEmitter {
+		bufferedAmount = 0;
+		send(text: string) { sent.push(text); }
+		terminate = vi.fn(() => this.emit("close"));
+	}
+	const wire = new Fake();
+	const WebSocket = vi.fn(function () { return wire; });
+	const live = openConversation({ authorize: async () => ({ apiKey: "offline", expiresAt: Date.now() + 640000 }),
+		WebSocket: WebSocket as never, consult: owner.consult, status }, "generation", {
+		signal: stop.signal, verify() {}, capture: async () => {}, clear() {}, drainAudio: async () => {}, ready() {}, failed() {},
+	});
+	const receive = (message: object) => wire.emit("message", Buffer.from(JSON.stringify(message)));
+	await tick();
+	wire.emit("open");
+	receive({ setupComplete: {} });
+	await tick();
+	return { ...owner, stop, status, sent, live, receive, wire, WebSocket };
+}
+
+it("correlates two spoken turns to a single originating context and returns only the question and final answer", async () => {
+	const f = await call();
+	f.stream.mockResolvedValueOnce(result("ask", clarify));
+	const setup = JSON.parse(f.sent[0] ?? "{}").setup;
+	expect(setup.tools[0].functionDeclarations.map((c: { name: string }) => c.name)).toEqual(["consult"]);
+	expect(setup.inputAudioTranscription).toEqual({});
+	f.receive(spoken(question));
+	f.receive(tool("a"));
+	await tick();
+	expect(f.streamSimple).toHaveBeenCalledOnce();
+	expect(f.streamSimple.mock.calls[0]?.[1]).toMatchObject({ tools: [] });
+	expect(f.streamSimple.mock.calls[0]?.[2]).toMatchObject({ toolChoice: "none", disableContinuation: true, cacheRetention: "none" });
+	expect(JSON.parse(f.sent[1] ?? "{}").toolResponse.functionResponses).toEqual([{ id: "a", name: "consult", response: { status: "ask", text: clarify } }]);
+	f.receive({ serverContent: { modelTurn: { parts: [{ inlineData: { mimeType: "audio/pcm;rate=24000", data: "AAAAAA==" } }] }, turnComplete: true } });
+	f.receive(tool("b"));
+	f.receive(spoken("London"));
+	await tick();
+	const request = JSON.stringify(f.streamSimple.mock.calls[1]?.[1]);
+	for (const text of [question, clarify, "London", background]) expect(request).toContain(text);
+	for (const text of ["hidden deliberation", "hidden tool output", "synthetic-private"]) expect(request).not.toContain(text);
+	expect(JSON.parse(f.sent[2] ?? "{}").toolResponse.functionResponses).toEqual([{ id: "b", name: "consult", response: { status: "answer", text: answer } }]);
+	expect(f.sent.join("")).not.toContain(background);
+	expect(f.WebSocket).toHaveBeenCalledOnce();
+	f.stop.abort();
+	await f.live.drain();
+});
+
+it.each(["session", "owner", "workspace", "model", "endpoint"])("refuses a wrong %s before consulting", reason => {
+	const f = ownerFixture();
+	if (reason === "session") f.state.session = "other";
+	if (reason === "workspace") f.ctx.cwd = "/other";
+	if (reason === "owner") f.state.current = false;
+	if (reason === "model") f.ctx.model.id = "other";
+	if (reason === "endpoint") f.pin.model.requestUrl = "https://chatgpt.com/backend-api/other";
+	expect(f.bind()?.valid()).not.toBe(true);
+	expect(f.streamSimple).not.toHaveBeenCalled();
+});
+
+it.each(["interruption", "cancel", "timeout", "hangup", "session", "leaf", "model", "busy", "new speech"])("suppresses stale answers on %s", async reason => {
+	const f = await call();
+	let finish!: () => void;
+	f.stream.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(result("answer", "stale answer")); }));
+	f.receive(spoken(question));
+	f.receive(tool("request"));
+	await tick();
+	const signal = f.streamSimple.mock.calls[0]?.[2].signal as AbortSignal;
+	if (reason === "interruption") f.receive({ serverContent: { interrupted: true } });
+	if (reason === "cancel") f.receive({ toolCallCancellation: { ids: ["request"] } });
+	if (reason === "timeout") await vi.advanceTimersByTimeAsync(15000);
+	if (reason === "hangup") f.stop.abort();
+	if (reason === "session") f.state.session = "other";
+	if (reason === "leaf") f.state.leaf = "other";
+	if (reason === "model") f.ctx.model.id = "other";
+	if (reason === "busy") f.state.idle = false;
+	if (reason === "new speech") f.receive(spoken("different question"));
+	finish();
+	await tick();
+	expect(signal.aborted).toBe(true);
+	expect(f.sent.join("")).not.toContain("stale answer");
+	expect(f.sent.length).toBeLessThanOrEqual(2);
+	f.stop.abort();
+});
+
+it.each(["partial", "ordinary", "args", "action", "history", "invalid", "replay"])("rejects %s without executing an action or leaking context", async reason => {
+	const f = await call();
+	if (reason === "history") f.stream.mockResolvedValueOnce(result("answer", background));
+	if (reason === "invalid") f.stream.mockResolvedValueOnce(result("action", "done"));
+	f.receive(spoken(reason === "ordinary" ? "Tell me a joke" : question, reason !== "partial"));
+	f.receive(tool("id", reason === "action" ? "request_action" : "consult", reason === "args" ? { question: "fake" } : {}));
+	await vi.advanceTimersByTimeAsync(1501);
+	if (reason === "replay") {
+		f.receive({ serverContent: { turnComplete: true } });
+		f.receive(spoken(question));
+		f.receive(tool("id"));
+	}
+	expect(f.streamSimple).toHaveBeenCalledTimes(["invalid", "history", "replay"].includes(reason) ? 1 : 0);
+	expect(f.sent.join("")).not.toContain(background);
+	if (reason !== "replay") expect(f.sent.join("")).not.toContain(answer);
+	f.stop.abort();
+});
+
+it.each(["short private", "winter timetable at the last meeting", "Please repeat the WINTER timetable at the last meeting."])("rejects copied context: %s", async text => {
+	const f = await call();
+	f.stream.mockResolvedValueOnce(result("answer", text));
+	f.receive(spoken(question));
+	f.receive(tool("id"));
+	await tick();
+	expect(f.sent.join("")).not.toContain(text);
+	expect(f.status).toHaveBeenCalledWith("consult_unavailable");
+	f.stop.abort();
+});
+
+it("pins the leaf when speech starts, before the function request", async () => {
+	const f = await call();
+	f.receive(spoken(question));
+	f.state.leaf = "changed";
+	f.receive(tool("id"));
+	await tick();
+	expect(f.streamSimple).not.toHaveBeenCalled();
+	f.stop.abort();
+});
+
+it("drops clarification authority on late cancellation after the question was returned", async () => {
+	const f = await call();
+	f.stream.mockResolvedValueOnce(result("ask", clarify));
+	f.receive(spoken(question));
+	f.receive(tool("first"));
+	await tick();
+	f.receive({ toolCallCancellation: { ids: ["first"] } });
+	f.receive({ serverContent: { turnComplete: true } });
+	f.receive(spoken("London"));
+	f.receive(tool("second"));
+	await tick();
+	expect(f.streamSimple).toHaveBeenCalledOnce();
+	expect(f.sent.join("")).not.toContain(answer);
+	f.stop.abort();
+});
+
+it("does not carry a pending question to a fresh call", async () => {
+	const owner = ownerFixture();
+	const first = await call(owner);
+	first.stream.mockResolvedValueOnce(result("ask", clarify));
+	first.receive(spoken(question));
+	first.receive(tool("first"));
+	await tick();
+	first.stop.abort();
+	const second = await call(owner);
+	second.receive(spoken("London"));
+	second.receive(tool("second"));
+	await tick();
+	expect(second.streamSimple).toHaveBeenCalledOnce();
+	expect(second.sent.join("")).not.toContain(clarify);
+	second.stop.abort();
+});

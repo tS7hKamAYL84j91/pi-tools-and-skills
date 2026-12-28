@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import { join, sep } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { installMatrixExtension } from "./index.js";
+import { bindConsult, type ConsultOwner } from "./live-consult.js";
 import type { AuthorizeLive } from "./live-conversation.js";
 import type { EchoOptions } from "./private-echo.js";
 
@@ -47,10 +48,20 @@ export function installPrivateLive(pi: ExtensionAPI, pins: EchoPins, authorize: 
 	install(pi, pins, status, authorize);
 }
 
-function install(pi: ExtensionAPI, pins: EchoPins, status?: (stage: string) => void, authorize?: AuthorizeLive) {
+export function installPrivateConsult(pi: ExtensionAPI, pins: EchoPins, authorize: AuthorizeLive,
+	status: (stage: string) => void, origin: ConsultOwner) {
+	if (!origin || typeof origin.current !== "function" || typeof authorize !== "function") return installMatrixExtension(pi);
+	install(pi, pins, status, authorize, origin);
+}
+
+function install(pi: ExtensionAPI, pins: EchoPins, status?: (stage: string) => void, authorize?: AuthorizeLive, origin?: ConsultOwner) {
 	const lifetime = new AbortController();
 	const owner = Object.freeze({ ...pins });
 	pi.on("session_shutdown", () => lifetime.abort());
+	if (origin) {
+		pi.on("session_tree", () => lifetime.abort());
+		pi.on("model_select", () => lifetime.abort());
+	}
 	installMatrixExtension(pi, undefined, (ctx, config) => {
 		try {
 			if (lifetime.signal.aborted || ctx.cwd !== owner.workspace || ctx.mode !== "tui" || !ctx.hasUI ||
@@ -64,7 +75,9 @@ function install(pi: ExtensionAPI, pins: EchoPins, status?: (stage: string) => v
 				const load = createRequire(join(owner.rtcRoot, "package.json"));
 				const dir = join(owner.rtcRoot, "node_modules/ws");
 				if (!realpathSync(load.resolve("ws")).startsWith(dir + sep) || load("ws/package.json").version !== "8.23.2") return;
-				live = { authorize, WebSocket: load("ws").WebSocket, status };
+				const consult = origin && bindConsult(ctx, owner.workspace, origin, lifetime.signal);
+				if (origin && !consult) return;
+				live = { authorize, WebSocket: load("ws").WebSocket, status, consult };
 			}
 			return { ...owner, ...media, live, status(stage) {
 				if (stage === "armed") ctx.ui.notify(live ? "Private conversation armed" : "Private audio echo armed", "info");

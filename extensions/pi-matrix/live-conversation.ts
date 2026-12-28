@@ -1,4 +1,6 @@
 /** One audio-only Gemini Live socket per admitted Matrix call. No reconnect, transcript or tool channel. */
+import { consultInstruction, consultSetup, consultTurn } from "./consult-turn.js";
+import type { Consultation } from "./live-consult.js";
 import { isPlainObject } from "./primitives.js";
 
 const URL = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
@@ -25,6 +27,7 @@ export interface Conversation {
 	WebSocket: new (url: string, options: object) => Socket;
 	status?: (stage: string) => void;
 	admitted?: () => boolean;
+	consult?: Consultation;
 }
 interface Port {
 	signal: AbortSignal;
@@ -54,6 +57,7 @@ export function openConversation(live: Conversation, generation: string, port: P
 	const life = new AbortController();
 	const status = (stage: string) => { try { live.status?.(stage); } catch { /* diagnostics only */ } };
 	let timer = setTimeout(() => fail("setup"), 10000);
+	const consultation = live.consult && consultTurn(live.consult, life.signal, send, status, () => fail("send"));
 	function requireLive(ok: unknown, reason: Failure): asserts ok {
 		if (!ok) {
 			fail(reason);
@@ -162,7 +166,10 @@ export function openConversation(live: Conversation, generation: string, port: P
 			const message: unknown = JSON.parse(bytes.toString("utf8"));
 			check(isPlainObject(message));
 			if ("error" in message) return fail("provider");
-			if ("toolCall" in message || "toolCallCancellation" in message) return fail("tool");
+			if ("toolCall" in message || "toolCallCancellation" in message) {
+				if (!listening || !consultation?.tool(message)) fail("tool");
+				return;
+			}
 			if ("goAway" in message) return fail("goaway");
 			if (!established) {
 				requireLive(isPlainObject(message.setupComplete) && !("serverContent" in message), "setup");
@@ -183,11 +190,13 @@ export function openConversation(live: Conversation, generation: string, port: P
 			const content = message.serverContent;
 			check(isPlainObject(content) && listening);
 			if (content.interrupted === true) {
+				consultation?.cancel();
 				trimming = false;
 				try { flush(); } catch { return fail("clear"); }
 				status("live_interrupted");
 				return;
 			}
+			if (consultation && !consultation.content(content)) return fail("protocol");
 			if (content.modelTurn !== undefined) {
 				check(isPlainObject(content.modelTurn) && Array.isArray(content.modelTurn.parts));
 				for (const part of content.modelTurn.parts) {
@@ -208,12 +217,14 @@ export function openConversation(live: Conversation, generation: string, port: P
 	}
 	async function connect() {
 		current();
+		requireLive(!live.consult || live.consult.valid(), "admission");
 		let grant: Awaited<ReturnType<AuthorizeLive>>;
 		try { grant = await live.authorize({ generation, signal: life.signal, model: MODEL, maxSeconds: 640 }); }
 		catch { return fail("auth"); }
 		current();
 		requireLive(grant && typeof grant.apiKey === "string" && /^[!-~]{1,256}$/.test(grant.apiKey) &&
 			Number.isSafeInteger(grant.expiresAt) && grant.expiresAt > Date.now(), "auth");
+		requireLive(!live.consult || live.consult.valid(), "admission");
 		const setupDeadline = expiresAt;
 		expiresAt = Math.min(grant.expiresAt, setupDeadline + TALK_MS);
 		if (grant.expiresAt < setupDeadline + TALK_MS) status("live_cap_short");
@@ -231,7 +242,9 @@ export function openConversation(live: Conversation, generation: string, port: P
 					model: "models/" + MODEL,
 					generationConfig: { responseModalities: ["AUDIO"] },
 					realtimeInputConfig: { automaticActivityDetection: { disabled: false }, activityHandling: "START_OF_ACTIVITY_INTERRUPTS" },
-					systemInstruction: { parts: [{ text: "You are Gravitas, Jim's thinking partner, speaking with Jim. Conversation only. You cannot use tools or take actions. Never claim to have acted." }] },
+					...(consultation ? consultSetup : {}),
+					systemInstruction: { parts: [{ text: "You are Gravitas, Jim's thinking partner, speaking with Jim. Conversation only. Never claim to have acted." +
+						(consultation ? consultInstruction : " You cannot use tools or take actions.") }] },
 				} });
 			} catch { fail("send"); }
 		});
