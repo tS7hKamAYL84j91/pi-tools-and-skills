@@ -40,7 +40,22 @@ const requireThat: (ok: unknown) => asserts ok = (ok) => {
 };
 const sid = (value?: string): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]+$/.test(value);
 
-export async function echoParticipant(input: Join, lk: EchoSdk, dtlsConnected: number, signal: AbortSignal, readyBy: number, ready?: () => void) {
+type Gap = "dtls" | "cipher" | "rtp" | "link" | "other_list";
+type Wait = "wait_connect" | "wait_room_sid" | "wait_peer" | "wait_mic" | "wait_subscribe" | "wait_publish" |
+  "wait_silence" | "wait_stats" | "wait_both" | "wait_both_dtls" | `wait_${"tx" | "rx"}_${Gap}`;
+
+// Diagnostic only: the other list is never accepted as transport proof.
+function gap(list: Stat[], other: Stat[], direction: "inboundRtp" | "outboundRtp", connected: number): Gap {
+  const rtp = (item: Stat) => item.stats.case === direction;
+  if (!list.some(rtp) && other.some(rtp)) return "other_list";
+  const transports = list.filter(({stats}) => stats.case === "transport" && stats.value?.transport?.dtlsState === connected);
+  if (!transports.length) return "dtls";
+  if (!transports.some(({stats}) => stats.value?.transport?.srtpCipher)) return "cipher";
+  return list.some(rtp) ? "link" : "rtp";
+}
+
+export async function echoParticipant(input: Join, lk: EchoSdk, dtlsConnected: number, signal: AbortSignal,
+    readyBy: number, ready?: () => void, timeout?: (phase: Wait) => void) {
   const join = joinFrame(JSON.stringify(input));
   requireThat(!signal.aborted && Number.isSafeInteger(dtlsConnected) && dtlsConnected > 0 && readyBy > Date.now());
   const { RoomEvent: E, TrackKind: K, TrackSource: S, ConnectionState: C } = lk;
@@ -61,7 +76,12 @@ export async function echoParticipant(input: Join, lk: EchoSdk, dtlsConnected: n
 
   const hangup = () => stop(true);
   signal.addEventListener("abort", hangup, { once: true });
-  const startup = setTimeout(fail, Math.min(12000, readyBy - Date.now()));
+  let phase: Wait = "wait_connect";
+  const startup = setTimeout(() => {
+    if (abort.signal.aborted) return;
+    fail();
+    try { timeout?.(phase); } catch { /* Diagnostic sinks cannot prevent teardown. */ }
+  }, Math.min(12000, readyBy - Date.now()));
   let subscribing = false;
   let preparing: Promise<void> | undefined;
   let local: Local | undefined, localSid: string, roomSid: string | undefined;
@@ -102,6 +122,7 @@ export async function echoParticipant(input: Join, lk: EchoSdk, dtlsConnected: n
   function discover() {
     if (!local) return;
     verify();
+    if (roomSid && !subscribing) phase = !peer ? "wait_peer" : !pub ? "wait_mic" : "wait_subscribe";
     if (roomSid && pub && !subscribing) {
       subscribing = true;
       pub.setSubscribed(true);
@@ -142,13 +163,16 @@ export async function echoParticipant(input: Join, lk: EchoSdk, dtlsConnected: n
     verify();
     source = new lk.AudioSource(48000, 1, 40);
     output = lk.LocalAudioTrack.createAudioTrack('participant-audio', source);
+    phase = "wait_publish";
     outPub = await local!.publishTrack(output, new lk.TrackPublishOptions({ source: S.SOURCE_MICROPHONE }));
     requireThat(sid(outPub.sid));
     outSid = outPub.sid;
     verify();
+    phase = "wait_silence";
     await source.captureFrame(new lk.AudioFrame(new Int16Array(960), 48000, 1, 960));
     for (;;) {
       verify();
+      phase = "wait_stats";
       const stats = await room.getRtcStats();
       const secure = (list:typeof stats.publisherStats, direction:'inboundRtp'|'outboundRtp') =>
         list.some(({stats:t})=>t.case==='transport' && t.value?.transport?.dtlsState===dtlsConnected &&
@@ -157,6 +181,16 @@ export async function echoParticipant(input: Join, lk: EchoSdk, dtlsConnected: n
       const tx=secure(stats.publisherStats,'outboundRtp');
       const rx=secure(stats.subscriberStats.length?stats.subscriberStats:stats.publisherStats,'inboundRtp');
       if(tx&&rx) break;
+      if (timeout) {
+        try {
+          const { publisherStats: pubStats, subscriberStats: subStats } = stats;
+          const txGap = !tx && gap(pubStats, subStats, "outboundRtp", dtlsConnected);
+          const rxGap = !rx && gap(subStats.length ? subStats : pubStats, pubStats, "inboundRtp", dtlsConnected);
+          if (txGap && rxGap) phase = txGap === "dtls" && rxGap === "dtls" ? "wait_both_dtls" : "wait_both";
+          else if (txGap) phase = `wait_tx_${txGap}`;
+          else if (rxGap) phase = `wait_rx_${rxGap}`;
+        } catch { phase = "wait_stats"; }
+      }
       await delay(100, undefined, { signal: abort.signal });
     }
     verify();
@@ -186,6 +220,7 @@ export async function echoParticipant(input: Join, lk: EchoSdk, dtlsConnected: n
     requireThat(local && sid(local.sid) && local.trackPublications.size === 0);
     localSid = local.sid;
     discover();
+    phase = "wait_room_sid";
     const value = await room.getSid();
     requireThat(sid(value) && (!observedRoomSid || value === observedRoomSid));
     roomSid = value;

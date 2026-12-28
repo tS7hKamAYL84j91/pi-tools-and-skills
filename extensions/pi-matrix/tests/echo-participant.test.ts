@@ -58,12 +58,13 @@ function fixture() {
 			}
 		},
 	} as unknown as EchoSdk;
-	return { sdk, calls, frames, room, pub, stats };
+	return { sdk, calls, frames, room, pub, stats, peer };
 }
 
 it("echoes a bounded 20ms mono frame after DTLS/SRTP; stops on peer drift and closes native resources", async () => {
 	const f = fixture();
-	const done = echoParticipant(join, f.sdk, 3, new AbortController().signal, Date.now() + 2000);
+	const timeout = vi.fn();
+	const done = echoParticipant(join, f.sdk, 3, new AbortController().signal, Date.now() + 2000, undefined, timeout);
 	await vi.waitFor(() => expect(f.frames).toHaveLength(2));
 	expect(f.frames[0]?.every(sample => sample === 0)).toBe(true);
 	expect(f.frames[1]).toHaveLength(960);
@@ -71,6 +72,55 @@ it("echoes a bounded 20ms mono frame after DTLS/SRTP; stops on peer drift and cl
 	f.room.emit("ParticipantConnected", { identity: "other" });
 	expect(await done).toBe(false);
 	expect(f.calls).toEqual(["clear", "disconnect", "track", "source"]);
+	expect(timeout).not.toHaveBeenCalled();
+});
+
+it.each([
+	"wait_connect", "wait_room_sid", "wait_peer", "wait_mic", "wait_subscribe", "wait_publish", "wait_silence", "wait_stats",
+	"wait_both", "wait_both_dtls", ...["tx", "rx"].flatMap(side => ["dtls", "cipher", "rtp", "link", "other_list"].map(gap => `wait_${side}_${gap}`)),
+])("reports only %s at the unchanged deadline", async phase => {
+	const f = fixture();
+	vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+	let release!: () => void;
+	const held = new Promise<void>(resolve => { release = resolve; });
+	const timeout = vi.fn(() => { throw new Error("sink failed"); });
+	const ready = vi.fn();
+	try {
+		switch (phase) {
+			case "wait_connect": f.room.connect = () => held; break;
+			case "wait_room_sid": f.room.getSid = async () => { await held; return "room"; }; break;
+			case "wait_peer": f.room.remoteParticipants.clear(); break;
+			case "wait_mic": f.peer.trackPublications.clear(); break;
+			case "wait_subscribe": f.pub.setSubscribed = () => {}; break;
+			case "wait_publish": f.room.localParticipant.publishTrack = async () => { await held; throw new Error(); }; break;
+			case "wait_silence": f.sdk.AudioSource.prototype.captureFrame = () => held; break;
+			case "wait_stats": f.room.getRtcStats = async () => { await held; throw new Error(); }; break;
+			case "wait_both": f.stats.splice(1); break;
+			case "wait_both_dtls": f.stats.length = 0; break;
+			default: {
+				const tx = phase.startsWith("wait_tx_");
+				const selected = structuredClone(f.stats);
+				const other = f.stats.filter(item => item.stats.case !== (tx ? "outboundRtp" : "inboundRtp"));
+				const value = selected[0]?.stats.value;
+				if (!value || !("transport" in value)) throw new Error("Missing fixture transport");
+				if (phase.endsWith("_dtls")) selected.shift();
+				if (phase.endsWith("_cipher")) value.transport.srtpCipher = "";
+				if (phase.endsWith("_link")) value.rtc.id = "unlinked";
+				if (phase.endsWith("_rtp") || phase.endsWith("_other_list")) selected.splice(tx ? 2 : 1, 1);
+				const opposite = phase.endsWith("_other_list") ? f.stats : other;
+				f.room.getRtcStats = async () => ({ publisherStats: tx ? selected : opposite, subscriberStats: tx ? opposite : selected });
+			}
+		}
+		const done = echoParticipant(join, f.sdk, 3, new AbortController().signal, Date.now() + 15000, ready, timeout);
+		await vi.advanceTimersByTimeAsync(11999);
+		expect(timeout).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(1);
+		release();
+		expect(await done).toBe(false);
+		expect(timeout).toHaveBeenCalledExactlyOnceWith(phase);
+		expect(ready).not.toHaveBeenCalled();
+		expect(f.calls).toContain("disconnect");
+	} finally { release(); vi.useRealTimers(); }
 });
 
 it("disconnects again when a stalled native connection completes after cancellation", async () => {
