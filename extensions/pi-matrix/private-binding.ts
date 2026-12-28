@@ -87,7 +87,9 @@ export async function verifyBoundRoom(config: MatrixConfig, roomId: string) {
 	const response = await pinnedFetch(config, config.homeserver + "/_matrix/client/v3/rooms/" + encodeURIComponent(roomId) + "/state", {
 		headers: { Authorization: "Bearer " + config.accessToken }, signal: AbortSignal.timeout(10000), cache: "no-store",
 	});
-	verifyRoomState(await readResponse(response), config.userId, config.trustedSenders[0]!, members);
+	const state = await readResponse(response);
+	verifyRoomState(state, config.userId, config.trustedSenders[0]!, members);
+	return state;
 }
 
 export async function verifyBackend(origin: string, backend: string) {

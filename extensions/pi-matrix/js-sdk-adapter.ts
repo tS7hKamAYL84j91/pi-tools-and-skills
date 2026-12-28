@@ -11,6 +11,7 @@ import {
 } from "./adapter.js";
 import { pinnedFetch, verifyBackend, verifyBoundRoom } from "./private-binding.js";
 import { BoundedTaskSet } from "./resource-bounds.js";
+import type { EchoOptions } from "./private-echo.js";
 import type { MatrixConfig } from "./types.js";
 
 // biome-ignore lint/suspicious/noExplicitAny: matrix-js-sdk is dynamically imported
@@ -91,7 +92,11 @@ export class MatrixJsSdkAdapter implements MatrixClientAdapter {
 	private resumedFromSavedToken = false;
 	crypto = null;
 
-	constructor(syncState: SyncStateStore, options: { canPersistCursor?: () => boolean } = {}) {
+	private readonly echo?: EchoOptions;
+	private closeEcho?: () => Promise<void>;
+
+	constructor(syncState: SyncStateStore, options: { canPersistCursor?: () => boolean; echo?: EchoOptions } = {}) {
+		this.echo = options.echo;
 		this.syncState = syncState;
 		this.canPersistCursor = options.canPersistCursor;
 	}
@@ -122,12 +127,22 @@ export class MatrixJsSdkAdapter implements MatrixClientAdapter {
 			store.getSavedSyncToken = async () => savedToken;
 		}
 
+		let hydrate = Boolean(this.echo && savedToken);
 		this.client = sdk.createClient({
 			baseUrl: config.homeserver, accessToken: config.accessToken, userId: config.userId,
+			...(config.privateBinding && this.echo ? { deviceId: config.privateBinding.deviceId } : {}),
 			store, logger: createSdkLogger(callbacks.onLog),
 			...(config.privateBinding ? { fetchFn: async (url: string | URL, init?: RequestInit) => {
 				if (this.bindingFailed) throw new Error("Matrix private binding suspended");
-				const path = new URL(url).pathname;
+				const target = new URL(url);
+				const path = target.pathname;
+				if (hydrate && path.endsWith("/sync") && target.searchParams.get("since") === savedToken) {
+					// Ask for room state on this existing sync; preserve since, filter and text replay guards.
+					target.searchParams.set("full_state", "true");
+					const response = await pinnedFetch(config, target, init);
+					if (response.ok) hydrate = false;
+					return response;
+				}
 				if (path.includes("/send/")) {
 					const room = [config.roomId, config.sharedRoomId].find(id =>
 						id && path.startsWith(`/_matrix/client/v3/rooms/${encodeURIComponent(id)}/send/m.room.message/`));
@@ -148,12 +163,20 @@ export class MatrixJsSdkAdapter implements MatrixClientAdapter {
 		}
 		await this.client.startClient({ initialSyncLimit: 1 });
 		await this.waitForPrepared(sdk, SYNC_TIMEOUT_MS);
+		if (config.privateBinding && this.echo && !this.stopping) {
+			try {
+				const { attachPrivateEcho } = await import("./private-echo.js");
+				if (!this.stopping && !this.bindingFailed) this.closeEcho = attachPrivateEcho(this.client, config, this.echo);
+			} catch { callbacks.onLog?.("Matrix echo unavailable", "warning"); }
+		}
 	}
 
 	async stop(): Promise<void> {
 		this.stopping = true;
 		this.cancelPrepared?.();
 		this.cancelPrepared = undefined;
+		await this.closeEcho?.().catch(() => {});
+		this.closeEcho = undefined;
 		const drain = this.callbackTasks.closeAndDrain();
 		if (this.client) await Promise.resolve(this.client.stopClient()).catch(() => {});
 		await drain;
@@ -245,6 +268,7 @@ export class MatrixJsSdkAdapter implements MatrixClientAdapter {
 						this.bindingFailed = true;
 						this.connected = false;
 						callbacks.onConnectionChange?.(false);
+						void this.closeEcho?.().catch(() => {});
 						this.client?.stopClient();
 					}
 					throw error;

@@ -16,6 +16,9 @@ import { bindPiMatrixVoice } from "../voice-host.js";
 import { prepareOwnedLocalMatrixVoice } from "../voice-owned-sdk.js";
 import { registerMatrixVoice, type MatrixVoiceBootstrap } from "../voice-runtime.js";
 import { attachMatrixRtcRingAdmission, msc4195MediaPeer, type EncryptedRingBroker, type RingPolicy, type TrustedLocalRingBroker } from "../voice-ring.js";
+import * as echo from "../echo-participant.js";
+import { attachPrivateEcho, type EchoOptions } from "../private-echo.js";
+import type { MatrixConfig } from "../types.js";
 import { fixtureJoin } from "../../../tests/matrix/voice-fixture.js";
 
 vi.mock("node:child_process", async (actual) => ({ ...await actual<typeof import("node:child_process")>(), spawn: vi.fn() }));
@@ -656,6 +659,115 @@ it.each(["prior-call receipt", "wrong authenticated device", "expired receipt", 
 	expect(f.accept).not.toHaveBeenCalled();
 	expect(f.issueGrant).not.toHaveBeenCalled();
 });
+
+it.each(["two calls", "missing state", "stale state", "catching up", "wrong device", "video", "wrong slot", "rate limited", "bad token", "expired", "no join", "leave failed", "later hydration"])(
+	"sole synced owner echo: %s", async scenario => {
+		const f = fixture({ trustedLocalSfu: LOCAL_SFU }, null);
+		f.adapter?.close();
+		const session = f.client.matrixRTC.getRoomSession(f.room);
+		const started = vi.spyOn(f.client, "startClient");
+		const stopped = vi.spyOn(f.client, "stopClient");
+		const publish = vi.spyOn(session, "joinRoomSession").mockImplementation(() => {});
+		const leave = vi.spyOn(session, "leaveRoomSession").mockImplementation(async () => {
+			member(BOT, "VOICE", "$left", true);
+			f.completeSync("left-" + leave.mock.calls.length);
+			return scenario !== "leave failed";
+		});
+		const raw = [
+			[EventType.RoomCreate, "", { creator: BOT }],
+			[EventType.RoomJoinRules, "", { join_rule: "invite" }],
+			[EventType.RoomHistoryVisibility, "", { history_visibility: "joined" }],
+			...[JIM, BOT].map(id => [EventType.RoomMember, id, { membership: "join" }] as const),
+		].map(([type, state_key, content], n) => ({ type, state_key, content, event_id: "$state" + n, room_id: ROOM, sender: BOT }));
+		if (scenario !== "missing state" && scenario !== "later hydration") f.room.currentState.setStateEvents(raw.map(item => new MatrixEvent({ ...item } as never)));
+		if (scenario === "stale state") raw[1]!.event_id = "$different";
+		f.completeSync("saved");
+		if (scenario === "catching up") f.syncData.mockReturnValue({ catchingUp: true });
+		const publisher = { type: "m.livekit", url: LOCAL_SFU.sfuUrl };
+		function member(sender: string, device: string, id: string, left = false) {
+			const event = new MatrixEvent({ type: EventType.GroupCallMemberPrefix, room_id: ROOM, sender,
+				state_key: `_${sender}_${device}_m.call`, event_id: id, origin_server_ts: Date.now(),
+				content: left ? {} : { "m.call.intent": "audio", application: "m.call", call_id: "", device_id: device,
+					membershipID: `${sender}:${device}`, scope: "m.room", expires: 90000,
+					focus_active: { type: "livekit", focus_selection: "multi_sfu" }, foci_preferred: [publisher] } });
+			f.room.currentState.setStateEvents([event]);
+		}
+		const config = { homeserver: "https://pilot.example.invalid", userId: BOT, roomId: ROOM,
+			accessToken: "offline", privateBinding: { backend: "new", deviceId: "VOICE" },
+			allowAnySender: false, trustedSenders: [JIM] } as MatrixConfig;
+		const requests: unknown[] = [];
+		vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+			expect(new Headers(init.headers).get("X-CoAS-Matrix-Backend")).toBe("new");
+			expect(init.redirect).toBe("error");
+			if (url.endsWith("/state")) return Response.json([...raw, ...f.room.currentState.getStateEvents(EventType.GroupCallMemberPrefix).map(e => e.event)]);
+			expect(url).toBe(config.homeserver + "/_matrix/client/v1/rtc/livekit/get_token");
+			requests.push(JSON.parse(String(init.body)));
+			if (scenario === "rate limited") return Response.json({ retry_after_ms: 10 }, { status: 429 });
+			const claims = { sub: scenario === "bad token" ? "wrong" : msc4195MediaPeer(BOT, BOT + ":VOICE"),
+				video: { room: LOCAL_SFU.sfuRoom, roomJoin: scenario !== "no join" },
+				exp: Math.floor(Date.now() / 1000) + (scenario === "expired" ? -1 : 90) };
+			return Response.json({ jwt: "offline." + Buffer.from(JSON.stringify(claims)).toString("base64url") + ".fixture" });
+		});
+		cleanups.push(() => { vi.unstubAllGlobals(); });
+		const auth = new AbortController();
+		const media = vi.spyOn(echo, "echoParticipant").mockImplementation(async (_join, _sdk, _dtls, signal) =>
+			new Promise(resolve => signal.addEventListener("abort", () => resolve(true), { once: true })));
+		const status = vi.fn();
+		const close = attachPrivateEcho(f.client, config, { bot: BOT, phone: scenario === "wrong device" ? PHONE : undefined, operator: JIM, roomId: ROOM,
+			sfuUrl: LOCAL_SFU.sfuUrl, serverName: "pilot.example.invalid", endpoint: "v1", signal: auth.signal,
+			sessionId: "fixture", dtlsConnected: 3, sdk: {} as EchoOptions["sdk"], status, trust: "private-synapse-account" });
+		cleanups.push(close);
+		await flush();
+		expect(f.client.store.getSyncToken()).toBe("saved");
+		if (scenario === "later hydration") {
+			f.room.currentState.setStateEvents(raw.map(item => new MatrixEvent({ ...item } as never)));
+			f.completeSync("hydrated");
+			await flush();
+		}
+		const ring = (n: number) => {
+			member(JIM, scenario === "wrong device" ? "wrong" : n === 1 ? PHONE : "SECOND", "$phone" + n);
+			f.deliver(f.ring({ id: "$audio" + n, parent: "$phone" + n, content: { "m.call.intent": scenario === "video" ? "video" : "audio",
+				slot_id: scenario === "wrong slot" ? "m.call#OTHER" : n === 1 ? "m.call#ROOM" : undefined, lifetime: 90000, "m.mentions": { room: true } } }));
+		};
+		ring(1);
+		await flush();
+		expect(started).not.toHaveBeenCalled();
+		expect(stopped).not.toHaveBeenCalled();
+		if (scenario === "rate limited") await waitFor(() => expect(requests).toHaveLength(2));
+		if (scenario !== "two calls" && scenario !== "leave failed" && scenario !== "later hydration") {
+			expect(requests).toHaveLength(scenario === "rate limited" ? 2 : ["bad token", "expired", "no join"].includes(scenario) ? 1 : 0);
+			expect(publish).not.toHaveBeenCalled();
+			expect(media).not.toHaveBeenCalled();
+			return;
+		}
+		for (const n of [1, 2]) {
+			expect(requests[n-1]).toEqual({ room_id: ROOM, slot_id: "m.call#ROOM", member_id: BOT + ":VOICE", url: LOCAL_SFU.sfuUrl, server_name: "pilot.example.invalid" });
+			expect(publish).toHaveBeenCalledTimes(n);
+			expect(publish).toHaveBeenCalledWith([], publisher, { callIntent: "audio", manageMediaKeys: false, membershipEventExpiryMs: 90000 });
+			member(BOT, "VOICE", "$own" + n);
+			session.memberships = await MatrixRTCSession.sessionMembershipsForSlot(f.room, { application: "m.call", id: "ROOM" });
+			expect(media).toHaveBeenCalledTimes(n - 1);
+			f.completeSync("join" + n);
+			await waitFor(() => expect(media).toHaveBeenCalledTimes(n));
+			member(JIM, n === 1 ? PHONE : "SECOND", "$gone" + n, true);
+			session.memberships = await MatrixRTCSession.sessionMembershipsForSlot(f.room, { application: "m.call", id: "ROOM" });
+			f.completeSync("hangup" + n);
+			await waitFor(() => expect(leave).toHaveBeenCalledTimes(n));
+			await flush();
+			expect(status).toHaveBeenCalledWith(scenario === "leave failed" ? "fenced" : "retired");
+			if (scenario === "leave failed") expect(status).not.toHaveBeenCalledWith("retired");
+			if (n === 1) {
+				ring(2);
+				await flush();
+				if (scenario === "leave failed") {
+					expect(requests).toHaveLength(1);
+					break;
+				}
+			}
+		}
+		await close();
+		expect(stopped).not.toHaveBeenCalled();
+	});
 
 // Golden results from the independent isolated MSC4195 C-S issuer (no JWTs).
 const CS_JIM = "@jim-fixture:pilot-issuer.invalid";

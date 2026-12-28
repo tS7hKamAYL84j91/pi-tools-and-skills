@@ -26,9 +26,11 @@ test("old → pinned new → old: no crossed cursors, replay, redirected credent
 		expect(!!saved).toBe(resume);
 		const state = [
 			{ type: "m.room.create", state_key: "", content: { creator: userId } },
+			{ type: "m.room.history_visibility", state_key: "", content: { history_visibility: "joined" } },
 			{ type: "m.room.join_rules", state_key: "", content: { join_rule: "invite" } },
 			...[userId, peer].map(state_key => ({ type: "m.room.member", state_key, content: { membership: "join" } })),
 		];
+		const stateEvents = state.map((e, i) => ({ ...e, event_id: `$state${i}`, sender: userId, origin_server_ts: Date.now() }));
 		const media = [Buffer.from("89504e470d0a1a0a", "hex"), Buffer.from("OggS-fixture")];
 		const messages = ["m.text", "m.image", "m.audio"].map((msgtype, i) => ({ type: "m.room.message", sender: peer,
 			event_id: `$${backend}${i}`, content: { msgtype, body: `sample-${i}`, ...(i && { url: `mxc://fixture.invalid/${i}`,
@@ -41,7 +43,7 @@ test("old → pinned new → old: no crossed cursors, replay, redirected credent
 			if (headers.has("authorization") && config.privateBinding && (headers.get(header) !== backend || init.redirect !== "error")) violations.push("unfenced");
 			if (path.endsWith("/versions")) return Response.json({ versions: ["v1.11"] }, { headers: { [header]: backend } });
 			if (path.endsWith("/whoami")) return Response.json({ user_id: userId, device_id: "BOT" });
-			if (path.endsWith("/state")) return Response.json(encrypted ? [...state, { type: "m.room.encryption" }] : state);
+			if (path.endsWith("/state")) return Response.json(encrypted ? [...stateEvents, { type: "m.room.encryption" }] : stateEvents);
 			if (path.includes("/join/")) return Response.json({ room_id: roomId });
 			if (path.includes("/filter")) return Response.json({ filter_id: "1" });
 			if (path.includes("/download/")) { downloads++; return new Response(media[Number(path.at(-1))-1], { headers: { "Content-Type": path.endsWith("1") ? "image/png" : "audio/ogg" } }); }
@@ -52,20 +54,30 @@ test("old → pinned new → old: no crossed cursors, replay, redirected credent
 			if (path.endsWith("/sync")) {
 				if (syncs++ > 0) return new Promise<Response>((_, reject) => init.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true }));
 				if (target.searchParams.get("since") !== (saved?.nextBatch ?? null)) violations.push("cursor");
+				if (target.searchParams.get("full_state") !== (echo ? "true" : null)) violations.push("hydration");
 				const timeline = resume ? [...messages, { ...messages[0], event_id: `$${backend}fresh` }] : messages;
 				return Response.json({ next_batch: `${backend}-${resume}`, rooms: { join: { [roomId]: {
-					state: { events: state.map((e, i) => ({ ...e, event_id: `$state${i}`, sender: userId, origin_server_ts: Date.now() })) },
+					state: { events: stateEvents },
 					timeline: { events: timeline.map(e => ({ ...e, origin_server_ts: Date.now() })), limited: false, prev_batch: "prev" },
 				} } } });
 			}
 			return Response.json({});
 		});
-		const adapter = new MatrixJsSdkAdapter(store, { canPersistCursor: () => !channel.pendingCount("") });
+		// One resumed text sync carries full room state and arms the same client.
+		const status = vi.fn();
+		const echo = resume && config.privateBinding ? {
+			roomId, bot: userId, operator: peer, phone: "PHONE", sessionId: "fixture",
+			sfuUrl: "wss://fixture.invalid:8443", serverName: "fixture.invalid", endpoint: "v1" as const,
+			signal: new AbortController().signal, sdk: {} as import("../../extensions/pi-matrix/echo-participant.js").EchoSdk,
+			dtlsConnected: 3, trust: "private-synapse-account" as const, status,
+		} : undefined;
+		const adapter = new MatrixJsSdkAdapter(store, { canPersistCursor: () => !channel.pendingCount(""), echo });
 		const client: MatrixBridgeClient = new MatrixBridgeClient(config, adapter);
 		const channel: MatrixTransport = new MatrixTransport(client);
 		try {
 			await client.start(msg => channel.pushInbound(msg));
 			await vi.waitFor(() => expect(channel.pendingCount("")).toBe(resume ? 1 : 3), { timeout: 2000 });
+			if (echo) await vi.waitFor(() => expect(status).toHaveBeenCalledWith("armed"));
 			const batch = channel.receive("");
 			expect(batch.map(m => m.id).sort()).toEqual(resume ? [`$${backend}fresh`] : messages.map(m => m.event_id));
 			expect(downloads).toBe(resume ? 0 : 2);
@@ -81,6 +93,7 @@ test("old → pinned new → old: no crossed cursors, replay, redirected credent
 				expect(replies).toHaveLength(1);
 			}
 			await adapter.flushCursor();
+			expect(syncs).toBeLessThanOrEqual(2);
 			expect(violations).toEqual([]);
 		} finally { await client.stop(); }
 	}

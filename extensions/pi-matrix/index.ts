@@ -30,7 +30,7 @@ export async function loadMatrixVoice() {
 }
 
 /** Compose with an independently authenticated voice device; the default extension is text-only. */
-export function installMatrixExtension(pi: ExtensionAPI, voice?: MatrixVoiceBootstrap): void {
+export function installMatrixExtension(pi: ExtensionAPI, voice?: MatrixVoiceBootstrap, echo?: (ctx: ExtensionContext, config: MatrixConfig) => import("./private-echo.js").EchoOptions | undefined): void {
 	if (voice) registerMatrixVoice(pi, voice);
 
 	let config: MatrixConfig | null = null;
@@ -87,7 +87,8 @@ export function installMatrixExtension(pi: ExtensionAPI, voice?: MatrixVoiceBoot
 					storagePath: loaded.storagePath,
 					binding: [loaded.homeserver, loaded.userId, loaded.roomId ?? "", loaded.sharedRoomId ?? ""],
 				}),
-				{ canPersistCursor: () => (activeTransport?.pendingCount("") ?? 0) === 0 },
+				{ canPersistCursor: () => (activeTransport?.pendingCount("") ?? 0) === 0,
+					echo: !voice && echo && c.isProjectTrusted?.() ? echo(c, loaded) : undefined },
 			),
 		);
 		activeTransport = new MatrixTransport(
