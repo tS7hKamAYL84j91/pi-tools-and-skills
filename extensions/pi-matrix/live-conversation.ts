@@ -4,10 +4,11 @@ import { isPlainObject } from "./primitives.js";
 const URL = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent";
 const MODEL = "gemini-3.1-flash-live-preview";
 const TALK_MS = 630_000;
-const MAX_QUEUE = 48000 * 10; // ten seconds of 24 kHz mono PCM
+const MAX_QUEUE = 48000 * 30; // 30 seconds of waiting 24 kHz mono PCM
+const MAX_CHUNKS = 3072;
 
 type Failure = "auth" | "setup" | "limit" | "admission" | "media" | "socket" | "close" | "provider" | "goaway" |
-	"tool" | "protocol" | "audio" | "chunk_size" | "queue_bytes" | "queue_count" | "capture" | "clear" | "cue" | "send" | "backlog";
+	"tool" | "protocol" | "audio" | "chunk_size" | "capture" | "clear" | "cue" | "send" | "backlog";
 
 interface Socket {
 	readonly bufferedAmount: number;
@@ -49,7 +50,7 @@ export function openConversation(live: Conversation, generation: string, port: P
 	let socketClosed = Promise.resolve();
 	let cueing = Promise.resolve();
 	const chunks: { bytes: Buffer; complete: boolean }[] = [];
-	let playing = false;
+	let playing = false, trimming = false;
 	const life = new AbortController();
 	const status = (stage: string) => { try { live.status?.(stage); } catch { /* diagnostics only */ } };
 	let timer = setTimeout(() => fail("setup"), 10000);
@@ -135,9 +136,21 @@ export function openConversation(live: Conversation, generation: string, port: P
 		} finally { playing = false; }
 	}
 	function enqueue(bytes: Buffer, complete: boolean) {
+		if (trimming) return;
+		const last = chunks.at(-1);
+		if (complete && last) {
+			last.complete = true;
+			return;
+		}
+		const overBytes = queued + bytes.length > MAX_QUEUE;
+		if (overBytes || chunks.length >= MAX_CHUNKS) {
+			// Discard through the next turn boundary, never resume partway through stale speech.
+			trimming = true;
+			try { flush(); } catch { return fail("clear"); }
+			status(overBytes ? "live_trim_bytes" : "live_trim_count");
+			return;
+		}
 		queued += bytes.length;
-		requireLive(queued <= MAX_QUEUE, "queue_bytes");
-		requireLive(chunks.length < 1024, "queue_count");
 		chunks.push({ bytes, complete });
 		if (!playing) playback = play().catch(() => fail("capture"));
 	}
@@ -170,6 +183,7 @@ export function openConversation(live: Conversation, generation: string, port: P
 			const content = message.serverContent;
 			check(isPlainObject(content) && listening);
 			if (content.interrupted === true) {
+				trimming = false;
 				try { flush(); } catch { return fail("clear"); }
 				status("live_interrupted");
 				return;
@@ -186,7 +200,10 @@ export function openConversation(live: Conversation, generation: string, port: P
 					enqueue(pcm, false);
 				}
 			}
-			if (content.turnComplete === true) enqueue(Buffer.alloc(0), true);
+			if (content.turnComplete === true) {
+				if (!trimming) enqueue(Buffer.alloc(0), true);
+				trimming = false;
+			}
 		} catch { fail("protocol"); }
 	}
 	async function connect() {

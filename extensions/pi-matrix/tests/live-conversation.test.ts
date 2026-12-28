@@ -68,7 +68,7 @@ it("keeps one conversation, interrupts queued playback and retains no prior turn
 	f.port.capture.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
 	wire.receive(audio(1600, 1));
 	await tick();
-	for (let n = 0; n < 10; n++) wire.receive(audio(24000, 2));
+	for (let n = 0; n < 30; n++) wire.receive(audio(24000, 2));
 	wire.receive({ serverContent: { interrupted: true } });
 	expect(f.port.clear).toHaveBeenCalledOnce();
 	release();
@@ -189,36 +189,79 @@ it.each([50, 100])("paces 100ms provider chunks every %ims against 20ms native c
 	expect(wire.terminate).not.toHaveBeenCalled();
 	expect(played).toBe(Math.floor(201 * interval / 20));
 	wire.receive(chunk);
-	if (interval === 50) {
-		expect(f.status.mock.calls).toEqual([["live_ready"], ["live_fail_queue_bytes"], ["live_failed"]]);
-		expect(wire.terminate).toHaveBeenCalledOnce();
-		await vi.advanceTimersByTimeAsync(1000);
-		expect(f.port.failed).toHaveBeenCalledOnce();
-	} else {
-		await vi.advanceTimersByTimeAsync(100);
-		expect(played).toBe(1010);
-		expect(f.status.mock.calls).toEqual([["live_ready"]]);
-		f.stop.abort();
-	}
+	wire.receive({ serverContent: { turnComplete: true } });
+	await vi.advanceTimersByTimeAsync(20200 - 201 * interval);
+	expect(played).toBe(1010);
+	expect(f.status.mock.calls).toEqual([["live_ready"]]);
+	expect(wire.terminate).not.toHaveBeenCalled();
+	f.stop.abort();
 	await f.live.drain();
 });
 
-it.each(["queue_bytes", "queue_count"])("reports exactly one %s marker at the first excess chunk", async cause => {
+it.each(["bytes", "count"])("trims on first excess %s without losing the socket or replaying the reply", async cause => {
+	const f = fixture();
+	const wire = await f.boot();
+	let release!: () => void;
+	f.port.capture.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+	wire.receive(audio(960, 1));
+	const chunk = audio(cause === "bytes" ? 24000 : 1, 3);
+	for (let i = 0; i < (cause === "bytes" ? 30 : 3072); i++) wire.receive(chunk);
+	expect(f.status.mock.calls).toEqual([["live_ready"]]);
+	wire.receive(audio(1, 7));
+	expect(f.port.clear).toHaveBeenCalledOnce();
+	wire.receive(audio(480, 4));
+	expect(f.status.mock.calls).toEqual([["live_ready"], ["live_trim_" + cause]]);
+	if (cause === "bytes") wire.receive({ serverContent: { turnComplete: true } });
+	else wire.receive({ serverContent: { interrupted: true } });
+	f.mic();
+	wire.receive(audio(240, 5));
+	wire.receive({ serverContent: { turnComplete: true } });
+	release();
+	await tick();
+	expect(f.frames).toHaveLength(7);
+	expect(f.frames[6]?.[0]).toBe(1285);
+	expect(f.frames[6]?.[480]).toBe(0);
+	expect(f.sent).toHaveLength(2);
+	expect(f.sockets).toHaveLength(1);
+	expect(wire.terminate).not.toHaveBeenCalled();
+	expect(f.port.failed).not.toHaveBeenCalled();
+	f.stop.abort();
+	await f.live.drain();
+});
+
+it("keeps interruption and trimming fail-closed when the native queue cannot be cleared", async () => {
 	const f = fixture();
 	const wire = await f.boot();
 	let release!: () => void;
 	f.port.capture.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
 	wire.receive(audio(480, 1));
-	const chunk = audio(cause === "queue_bytes" ? 24000 : 1, 3);
-	for (let i = 0; i < (cause === "queue_bytes" ? 10 : 1024); i++) wire.receive(chunk);
-	expect(wire.terminate).not.toHaveBeenCalled();
-	wire.receive(audio(1, 7));
-	wire.emit("error", new Error("must not appear"));
+	const part = audio(24000, 2);
+	for (let i = 0; i < 30; i++) wire.receive(part);
+	f.port.clear.mockImplementationOnce(() => { throw new Error("private fixture"); });
+	wire.receive(audio(1, 3));
 	release();
 	await tick();
-	expect(f.status.mock.calls).toEqual([["live_ready"], ["live_fail_" + cause], ["live_failed"]]);
+	expect(f.status.mock.calls).toEqual([["live_ready"], ["live_fail_clear"], ["live_failed"]]);
 	expect(wire.terminate).toHaveBeenCalledOnce();
+	expect(f.reserve).toHaveBeenCalledOnce();
 	expect(f.port.failed).toHaveBeenCalledOnce();
+});
+
+it("drains exactly 3072 waiting fragments with a turn boundary and no trim", async () => {
+	const f = fixture();
+	const wire = await f.boot();
+	let release!: () => void;
+	f.port.capture.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+	wire.receive(audio(480, 1));
+	const chunk = audio(1, 2);
+	for (let i = 0; i < 3072; i++) wire.receive(chunk);
+	wire.receive({ serverContent: { turnComplete: true } });
+	release();
+	await tick();
+	expect(f.frames).toHaveLength(13);
+	expect(f.status.mock.calls).toEqual([["live_ready"]]);
+	f.stop.abort();
+	await f.live.drain();
 });
 
 it.each(["provider", "goaway", "tool", "protocol", "audio", "chunk_size", "capture", "clear", "socket",
