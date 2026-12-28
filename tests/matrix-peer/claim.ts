@@ -31,15 +31,22 @@ export function verifyClaim(directory: string, binding: Binding, kind: "text" | 
 	} finally { closeSync(old); }
 }
 
-export function verifyBefore(directory: string, route: Omit<Binding, "phase" | "eventId">, prior: Record<typeof kinds[number], string>) {
-	assert(readdirSync(directory).filter(name => name.endsWith(".claim")).length === kinds.length);
-	assert(prior && Object.keys(prior).length === kinds.length && new Set(Object.values(prior)).size === kinds.length);
-	return kinds.map(kind => {
-		const eventId = prior[kind];
-		assert(typeof eventId === "string" && /^\$[A-Za-z0-9_+-]{1,254}$/.test(eventId));
-		const phase = "before" as const;
-		verifyClaim(directory, { ...route, eventId, phase }, kind);
-		return { phase, kind, eventId };
+type Triplet = Record<typeof kinds[number], string>;
+export function verifyPrior(directory: string, route: Omit<Binding, "phase" | "eventId">, prior: { before: Triplet; video?: Triplet }, count: 1 | 2) {
+	const total = count * kinds.length;
+	assert(readdirSync(directory).filter(name => name.endsWith(".claim")).length === total);
+	assert(prior && Object.keys(prior).length === count);
+	const seen = new Set<string>();
+	return (["before", "video"] as const).slice(0, count).flatMap(phase => {
+		const triplet = prior[phase];
+		assert(triplet && Object.keys(triplet).length === kinds.length);
+		return kinds.map(kind => {
+			const eventId = triplet[kind];
+			assert(typeof eventId === "string" && /^\$[A-Za-z0-9_+-]{1,254}$/.test(eventId) && !seen.has(eventId));
+			seen.add(eventId);
+			verifyClaim(directory, { ...route, eventId, phase }, kind);
+			return { phase, kind, eventId };
+		});
 	});
 }
 

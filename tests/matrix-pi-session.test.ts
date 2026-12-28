@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { claim, verifyClaim, verifyBefore, phases, kinds } from "./matrix-peer/claim.ts";
+import { claim, verifyClaim, verifyPrior, phases, kinds } from "./matrix-peer/claim.ts";
 import { acceptsObservation, openCheckSession } from "./matrix-peer/pi-session.ts";
 
 const HEX = "0123456789abcdef0123456789abcdef";
@@ -122,6 +122,7 @@ describe("pi check session", () => {
 		const pi = await openCheckSession("coexist-resume");
 		const route = { roomId: "!pair:offline.invalid", self: "pinned", peer: "WEB" };
 		const prior = { text: "$first", image: "$second", voice: "$third" };
+		const verifyBefore = (dir: string, binding: typeof route, before: typeof prior) => verifyPrior(dir, binding, { before }, 1);
 		try {
 			assert.throws(() => verifyBefore(directory, route, prior));
 			for (const kind of kinds) assert(claim(directory, { ...route, eventId: prior[kind], phase: "before" }, kind));
@@ -140,6 +141,35 @@ describe("pi check session", () => {
 			assert.equal(pi.count(), 18);
 			assert(claim(directory, { ...route, eventId: "$extra", phase: "video" }));
 			assert.throws(() => verifyBefore(directory, route, prior));
+		} finally { pi.close(); rmSync(directory, { recursive: true, force: true }); }
+	});
+
+	it("resumes only audio and after when all six earlier events match the original room and phase", async () => {
+		const directory = mkdtempSync(join(tmpdir(), "pi-audio-"));
+		const pi = await openCheckSession("coexist-audio");
+		const route = { roomId: "!pair:offline.invalid", self: "pinned", peer: "WEB" };
+		const before = { text: "$t1", image: "$i1", voice: "$v1" };
+		const video = { text: "$t2", image: "$i2", voice: "$v2" };
+		try {
+			for (const phase of ["before", "video"] as const) {
+				for (const kind of kinds) assert(claim(directory, { ...route, eventId: { before, video }[phase][kind], phase }, kind));
+			}
+			assert.throws(() => verifyPrior(directory, route, { before }, 2));
+			assert.throws(() => verifyPrior(directory, route, { before, video: before }, 2));
+			assert.throws(() => verifyPrior(directory, route, { before: video, video: before }, 2));
+			assert.throws(() => verifyPrior(directory, { ...route, roomId: "!other:offline.invalid" }, { before, video }, 2));
+			assert.equal(verifyPrior(directory, route, { before, video }, 2).length, 6);
+			assert.equal(pi.count(), 0);
+			for (const digit of ["3", "4"]) {
+				const nonce = digit.repeat(32);
+				assert.equal(await pi.deliver(pi.sessionId, `PI-CHECK ${nonce}`), `PI-ACK ${nonce}`);
+				assert.equal(await pi.deliver(pi.sessionId, "RGB 0 255 0"), "PI-IMAGE green");
+				assert.equal(await pi.deliver(pi.sessionId, "twenty four"), "PI-VOICE 24");
+			}
+			assert.equal(await pi.deliver(pi.sessionId, `PI-CHECK ${HEX}`), "");
+			assert.equal(pi.count(), 12);
+			assert(claim(directory, { ...route, eventId: "$priorAudio", phase: "audio" }));
+			assert.throws(() => verifyPrior(directory, route, { before, video }, 2));
 		} finally { pi.close(); rmSync(directory, { recursive: true, force: true }); }
 	});
 

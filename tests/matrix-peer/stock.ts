@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { existsSync, readdirSync } from "node:fs";
 import { createInterface } from "node:readline";
-import { claim, verifyClaim, verifyBefore, phases, kinds } from "./claim.ts";
+import { claim, verifyClaim, verifyPrior, phases, kinds } from "./claim.ts";
 import { fixtureBrowser, homeserver } from "./host.ts";
 import { recognize } from "./speech.ts";
 import { acceptsObservation, openCheckSession } from "./pi-session.ts";
@@ -24,11 +24,12 @@ async function read(type: string) {
 
 async function run() {
 	const { baseUrl, serverName, roomId, user, peerUserId, mode = "enroll", pin, prior } = await read("start");
-	const resume = mode === "coexist-resume";
+	const completed = mode === "coexist-audio" ? 2 : mode === "coexist-resume" ? 1 : 0;
+	const resume = completed !== 0;
 	const coexist = mode === "coexist" || resume;
 	const fresh = mode === "enroll" || mode === "coexist";
 	if (coexist) { clearTimeout(timeout); timeout = setTimeout(expired, 1200000); }
-	assert(fresh ? pin === undefined : ["verify", "media", "voice", "coexist-resume"].includes(mode) && typeof pin === "string" && /^[a-f0-9]{64}$/.test(pin));
+	assert(fresh ? pin === undefined : ["verify", "media", "voice", "coexist-resume", "coexist-audio"].includes(mode) && typeof pin === "string" && /^[a-f0-9]{64}$/.test(pin));
 	assert(baseUrl === homeserver && roomId.startsWith("!") && peerUserId !== user.userId &&
 		[user.userId, peerUserId].every(id => id.endsWith(":" + serverName)) && user.deviceId && user.accessToken &&
 		Array.isArray(user.storageKey) && user.storageKey.length === 32 && user.storageKey.every((b: number) => Number.isInteger(b) && b >= 0 && b <= 255));
@@ -39,7 +40,7 @@ async function run() {
 	assert((mode === "media" || voiceOnly) === existsSync("/profiles/pi-check.claim"));
 	assert(voiceOnly === existsSync("/profiles/pi-image.claim") && !existsSync("/profiles/pi-voice.claim"));
 	gate = "pi-session";
-	const pi = await openCheckSession(resume ? "coexist-resume" : coexist ? "coexist" : voiceOnly ? "voice" : mode === "media");
+	const pi = await openCheckSession(coexist ? mode : voiceOnly ? "voice" : mode === "media");
 	const sessionId = pi.sessionId;
 	try {
 		gate = "browser";
@@ -116,17 +117,19 @@ async function run() {
 		if (coexist) {
 			const accepted: { phase: typeof phases[number]; kind: typeof kinds[number]; eventId: string }[] = [];
 			const route = { roomId, self: self.pin, peer: identity.deviceId };
-			let priorText: string | undefined;
-			if (resume) {
+			const priorText = new Set<string>();
+			if (completed) {
 				gate = "prior-claims";
-				accepted.push(...verifyBefore("/profiles", route, prior));
-				for (const { eventId, kind } of accepted) assert(await first.call("replayCheck", eventId, kind) === eventId);
-				priorText = (await first.call("checkMessage", prior.text)).text;
-				assert(pi.count() === 0 && host.sends() === 0);
+				accepted.push(...verifyPrior("/profiles", route, completed === 1 ? { before: prior } : prior, completed));
+				for (const { eventId, kind } of accepted) {
+					assert(await first.call("replayCheck", eventId, kind) === eventId);
+					if (kind === "text") priorText.add((await first.call("checkMessage", eventId)).text);
+				}
+				assert(priorText.size === completed && pi.count() === 0 && host.sends() === 0);
 			}
 			const initial = accepted.length;
 			emit({ type: "phase-ready" });
-			for (const phase of resume ? phases.slice(1) : phases) {
+			for (const phase of phases.slice(completed)) {
 				gate = `${phase}-begin`;
 				assert((await read("begin")).phase === phase);
 				for (const kind of kinds) {
@@ -138,7 +141,7 @@ async function run() {
 					const observation = kind === "text" ? msg.text : kind === "image" ? `RGB ${msg.rgb.join(" ")}` : recognize(Buffer.from(Int16Array.from(msg.pcm).buffer));
 					gate = `${phase}-${kind}-off-vocabulary`;
 					assert(acceptsObservation(observation, kind));
-					if (kind === "text") { gate = `${phase}-text-fresh`; assert(observation !== priorText); }
+					if (kind === "text") { gate = `${phase}-text-fresh`; assert(!priorText.has(observation)); priorText.add(observation); }
 					gate = `${phase}-${kind}-claim`;
 					assert(typeof msg.id === "string" && msg.id.startsWith("$") && claim("/profiles", { ...route, eventId: msg.id, phase }, kind));
 					gate = `${phase}-${kind}-pi-delivery`;
