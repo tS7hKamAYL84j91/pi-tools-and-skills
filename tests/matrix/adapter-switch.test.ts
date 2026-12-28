@@ -98,7 +98,7 @@ test("bound EO: Jim-only mentions, room-separated reads and rechecked reply dest
 		...members.map(state_key => ({ type: "m.room.member", state_key, content: { membership: "join" } })),
 	];
 	const dm = state([peer, userId]), group = state(sharedMembers);
-	let groupState: unknown = group, privateState = dm, synced = false;
+	let groupState: unknown = group, privateState = dm, synced = false, groupChecks = 0;
 	const sent: string[][] = [];
 	const event = (event_id: string, sender: string, body: string) => ({ event_id, sender, type: "m.room.message",
 		origin_server_ts: Date.now(), content: { msgtype: "m.text", body } });
@@ -109,7 +109,10 @@ test("bound EO: Jim-only mentions, room-separated reads and rechecked reply dest
 		if (path.endsWith("/whoami")) return Response.json({ user_id: userId, device_id: "BOT" });
 		if (path.includes("/filter")) return Response.json({ filter_id: "1" });
 		const room = decodeURIComponent(path.split("/rooms/")[1]?.split("/")[0] ?? "");
-		if (path.endsWith("/state")) return Response.json(room === sharedRoomId ? groupState : room === roomId ? privateState : []);
+		if (path.endsWith("/state")) {
+			if (room === sharedRoomId) groupChecks++;
+			return Response.json(room === sharedRoomId ? groupState : room === roomId ? privateState : []);
+		}
 		if (path.includes("/send/")) {
 			sent.push([room, JSON.parse(String(init.body))["m.relates_to"]?.["m.in_reply_to"]?.event_id]);
 			return Response.json({ event_id: "$ack" + sent.length });
@@ -133,13 +136,14 @@ test("bound EO: Jim-only mentions, room-separated reads and rechecked reply dest
 	try {
 		await client.start(msg => channel.pushInbound(msg));
 		await vi.waitFor(() => expect(channel.pendingCount("")).toBe(2));
+		expect(groupChecks).toBe(2); // startup and one addressed event only
 		for (let i = 0; i < 2; i++) {
 			const batch = channel.receive("");
 			expect(batch).toHaveLength(1);
 			const isGroup = batch[0]!.id === "$group";
 			expect(batch[0]!.from).toContain(isGroup ? "(matrix-group)" : "(matrix-private)");
-			expect(() => client.reply("wrong", isGroup ? roomId : sharedRoomId, batch[0]!.id)).toThrow();
-			expect((await channel.send({} as never, "", "ok")).accepted).toBe(true);
+			const result = isGroup ? await channel.replyToEvent("ok", batch[0]!.id) : await channel.send({} as never, "", "ok");
+			expect(result.accepted).toBe(true);
 		}
 		expect(sent).toEqual(expect.arrayContaining([[roomId, "$private"], [sharedRoomId, "$group"]]));
 		expect(() => client.sendTo(sharedRoomId, "direct")).toThrow();
@@ -149,8 +153,9 @@ test("bound EO: Jim-only mentions, room-separated reads and rechecked reply dest
 			channel.pushInbound({ roomId: id, eventId: "$" + id, senderMxid: peer, timestampMs: Date.now(), body: "fixture" });
 			expect(channel.receive("")).toHaveLength(1);
 		}
-		expect((await channel.send({} as never, "", "delayed private reply")).accepted).toBe(false);
-		expect(sent).toHaveLength(3);
+		expect((await channel.replyToEvent("stale", "$" + roomId)).accepted).toBe(false);
+		expect((await channel.send({} as never, "", "delayed private reply")).accepted).toBe(true);
+		expect(sent.at(-1)).toEqual([roomId, undefined]);
 		for (groupState of [dm, state([peer, userId, "@swap:test"]), state([...sharedMembers, "@extra:test"]),
 			[...group, { type: "m.room.encryption", state_key: "", content: {} }]]) {
 			await expect(adapter.sendMessage(sharedRoomId, { msgtype: "m.text", body: "blocked" })).rejects.toThrow();
@@ -158,6 +163,6 @@ test("bound EO: Jim-only mentions, room-separated reads and rechecked reply dest
 		privateState = group;
 		await expect(client.send("blocked")).rejects.toThrow();
 		await expect(adapter.sendMessage("!outside:test", { msgtype: "m.text", body: "blocked" })).rejects.toThrow();
-		expect(sent).toHaveLength(3);
+		expect(sent).toHaveLength(4);
 	} finally { await client.stop(); }
 }, 15000);

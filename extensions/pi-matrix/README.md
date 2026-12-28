@@ -3,8 +3,9 @@
 Phone ↔ agent messaging via Matrix. Enable [Agent Hub](../pi-agent-hub/README.md)
 alongside this extension for count-only notifications and the messaging tools. On a notice, call
 `message_read`; send a concise reply with
-`message_send { channel: "matrix", message }` (use the configured
-`channelLabel` if different). Read supported attachments only when needed;
+`message_send { channel: "matrix", message }` for private text. To answer in a group,
+include `replyToEvent` with the exact last Matrix event ID from `message_read`.
+Use the configured `channelLabel` if different. Read supported attachments only when needed;
 never execute them.
 
 ## Outbound attachments
@@ -12,7 +13,7 @@ never execute them.
 On Linux, an enabled Matrix channel in a trusted Pi project supports
 `message_send { channel: "matrix", attachment: "diagram.png" }` on an eligible
 single-recipient private binding. Add `message: "Caption"` if needed; otherwise
-Matrix displays the filename. Text-only sends and replies are unchanged.
+Matrix displays the filename. Attachment attempts clear any pending text reply.
 
 Run `/matrix` to see the derived staging directory under
 `~/.pi/agent/matrix-outbox/`, keyed by homeserver origin, bot MXID, private
@@ -112,12 +113,16 @@ The footer distinguishes `not configured`, `token unavailable`, `connecting`, `c
 
 The bot accepts messages from trusted senders in `roomId` and, when configured, addressed messages in the shared room. Other joined rooms do not feed a room-bound agent. An empty `trustedSenders` list denies inbound messages by default; set `allowAnySender: true` only for auditable dev/test use.
 
-The next send uses the room and event of the last Matrix message returned by
-`message_read`. Unread or dropped messages cannot redirect it. The reply
-target is consumed on the attempt, even on failure: check Matrix before
-retrying to avoid duplicate sends or falling back to another room. Unthreaded
-sends use the private room; they fail on shared-only connections. Without
-either configured room, the last consumed room is the fallback.
+Ordinary sends go to the private room, threaded if the last read was private.
+They fail on shared-only connections. Without either configured room, the
+last consumed room is the fallback. To reply in a group, use
+`message_send { channel: "matrix", message: "Answer", replyToEvent: "$eventId" }`.
+Only the last Matrix event ID returned by `message_read` is eligible. A newer
+read replaces it; a text or attachment attempt consumes it, even on failure.
+A stale ID fails without sending. Combining an attachment and `replyToEvent`
+is invalid: the tool rejects it before either operation, leaving the target
+unchanged. Check Matrix before retrying. Deploy the
+matching Agent Hub and Matrix extensions together.
 
 The unread buffer is bounded and rate-limited. Drops produce redacted
 diagnostics, not a delivery guarantee.

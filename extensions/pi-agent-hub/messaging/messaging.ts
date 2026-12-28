@@ -17,7 +17,7 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { onAgentCleanup } from "../../../lib/agent-registry.js";
-import type { InboundAttachment, MessageType } from "../../../lib/message-transport.js";
+import type { DeliveryResult, InboundAttachment, MessageType } from "../../../lib/message-transport.js";
 import { MESSAGE_TYPES, getChannel, getChannels, normalizeMessageMetadata, onChannelNotify } from "../../../lib/message-transport.js";
 import type { Registry } from "../types.js";
 import { ok, fail, truncate } from "../types.js";
@@ -146,11 +146,13 @@ export function createMessaging(config: MessagingConfig) {
 			label: "Send Message",
 			description:
 				"Send a message via a named channel (e.g. 'matrix' or 'agentmail'). " +
+				"Matrix group replies require replyToEvent with the last read event ID; ordinary Matrix sends are private. " +
 				"For agent-to-agent messages, use agent_send instead.",
 			promptSnippet: "Send a message via a named channel",
 			parameters: Type.Object({
 				channel: Type.String({ description: 'Channel name (e.g. "matrix")' }),
 				message: Type.Optional(Type.String({ description: "Message body; optional caption when sending an attachment" })),
+				replyToEvent: Type.Optional(Type.String({ minLength: 1, maxLength: 512, description: "Matrix text only: exact last read event ID; required for group replies" })),
 				attachment: Type.Optional(Type.String({ minLength: 1, maxLength: 120, description: "Matrix only: one private outbox filename, not a path or URL" })),
 			}),
 			async execute(_id, params, signal) {
@@ -162,10 +164,16 @@ export function createMessaging(config: MessagingConfig) {
 				const stub = { id: "", name: "", pid: 0, cwd: "", model: "", startedAt: 0, heartbeat: 0, status: "running" as const };
 				if (params.message === undefined && params.attachment === undefined) return fail("Provide a message or an attachment.");
 				const message = params.message ?? "";
-				const d = params.attachment === undefined
-					? await transport.send(stub, getSelfName(registry), message)
-					: await transport.sendAttachment?.(message, params.attachment, signal);
-				if (!d) return fail("This channel does not support outbound attachments.");
+				let d: DeliveryResult;
+				if (params.replyToEvent !== undefined) {
+					if (!transport.replyToEvent || params.attachment !== undefined) return fail("Explicit replies require a supported text channel and no attachment.");
+					d = await transport.replyToEvent(message, params.replyToEvent);
+				} else if (params.attachment !== undefined) {
+					if (!transport.sendAttachment) return fail("This channel does not support outbound attachments.");
+					d = await transport.sendAttachment(message, params.attachment, signal);
+				} else {
+					d = await transport.send(stub, getSelfName(registry), message);
+				}
 				if (!d.accepted) return fail(`Send failed: ${d.error}`);
 				return ok(d.immediate ? `Sent via ${params.channel}.` : `Accepted via ${params.channel}; delivery not verified.`, { channel: params.channel, reference: d.reference });
 			},

@@ -8,7 +8,8 @@
 		"agent-hub-pane/*.mjs",
 		"fleet-mcp/index.ts",
 		"voice-app/index.ts",
-		"tests/**/*.mjs"
+		"tests/**/*.mjs",
+		"tests/matrix/private-switch-runner.ts"
 	],
 	"project": [
 		"extensions/**/*.ts",

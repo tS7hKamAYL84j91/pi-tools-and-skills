@@ -136,10 +136,11 @@ describe("matrix reply correlation", () => {
 		const transport = await start(adapter);
 		await adapter.emit({ roomId: SHARED, eventId: "$question", content: { msgtype: "m.text", body: "@gm-one question" } });
 		expect(transport.receive("gm-one").map((m) => m.id)).toEqual(["$question"]);
-		const first = transport.send(PEER, "gm-one", "shared answer");
+		const first = transport.replyToEvent("shared answer", "$question");
 		const second = transport.send(PEER, "gm-one", "private update");
 		release();
 		expect((await Promise.all([first, second])).every((receipt) => receipt.accepted)).toBe(true);
+		expect((await transport.replyToEvent("duplicate", "$question")).accepted).toBe(false);
 		expect(adapter.sent.find(({ roomId }) => roomId === ROOM)?.content).toMatchObject({ body: "private update" });
 		expect(adapter.sent.find(({ roomId }) => roomId === SHARED)?.content).toMatchObject({
 			body: "shared answer", "m.relates_to": { "m.in_reply_to": { event_id: "$question" } },
@@ -151,9 +152,69 @@ describe("matrix reply correlation", () => {
 		const transport = await start(adapter, { ...makeConfig(), roomId: undefined });
 		await adapter.emit({ roomId: SHARED, eventId: "$question", content: { msgtype: "m.text", body: "@gm-one question" } });
 		expect(transport.receive("gm-one").map((m) => m.id)).toEqual(["$question"]);
-		expect(await transport.send(PEER, "gm-one", "shared answer")).toMatchObject({ accepted: true });
+		expect(await transport.replyToEvent("shared answer", "$question")).toMatchObject({ accepted: true });
 		expect(await transport.send(PEER, "gm-one", "private update")).toMatchObject({ accepted: false, error: expect.stringContaining("private Matrix room") });
 		expect(adapter.sent.map(({ roomId }) => roomId)).toEqual([SHARED]);
+	});
+
+	it("does not redirect unrelated sends and rejects stale or replayed group replies", async () => {
+		const adapter = makeAdapter();
+		const transport = await start(adapter);
+		for (const eventId of ["$first", "$second"]) {
+			await adapter.emit({ roomId: SHARED, eventId, content: { msgtype: "m.text", body: "@gm-one hello" } });
+			transport.receive("");
+		}
+		expect((await transport.send(PEER, "gm-one", "private update")).accepted).toBe(true);
+		expect((await transport.replyToEvent("late", "$second")).accepted).toBe(false);
+		expect(adapter.sent.map(m => m.roomId)).toEqual([ROOM]);
+		expect(adapter.sent[0]?.content).not.toHaveProperty("m.relates_to");
+	});
+
+	it.each([true, false])("clears group target before attachment attempt (success=%s)", async success => {
+		const adapter = makeAdapter();
+		const transport = await start(adapter);
+		await adapter.emit({ roomId: SHARED, eventId: "$group", content: { msgtype: "m.text", body: "@gm-one hello" } });
+		transport.receive("");
+		const outbound = await import("../outbound.js");
+		const upload = vi.spyOn(outbound, "sendMatrixAttachment");
+		try {
+			if (success) upload.mockResolvedValue({ eventId: "$private-file" });
+			else upload.mockRejectedValue(new Error("failed"));
+			expect((await transport.sendAttachment("", "file.png")).accepted).toBe(success);
+			expect((await transport.replyToEvent("stale", "$group")).accepted).toBe(false);
+			expect((await transport.send(PEER, "gm-one", "private caption")).accepted).toBe(true);
+			expect(adapter.sent.map(m => m.roomId)).toEqual([ROOM]);
+		} finally { upload.mockRestore(); }
+	});
+
+	it("orders bound delivery and ignores unaddressed group drift without an admission request", async () => {
+		const adapter = makeAdapter();
+		const sharedMembers = [BOT, JIM, "@third:test"];
+		const client = new MatrixBridgeClient({ ...makeConfig(), mentionUserIds: [BOT], privateBinding: { backend: "test", deviceId: "BOT", sharedMembers } }, adapter);
+		const seen: string[] = [];
+		await client.start(msg => { seen.push(msg.eventId); });
+		const state = [
+			{ type: "m.room.join_rules", state_key: "", content: { join_rule: "invite" } },
+			...[BOT, JIM].map(state_key => ({ type: "m.room.member", state_key, content: { membership: "join" } })),
+		];
+		let release!: (response: Response) => void;
+		const slow = new Promise<Response>(resolve => { release = resolve; });
+		const request = vi.fn().mockReturnValueOnce(slow).mockImplementation(() => Promise.resolve(Response.json(state)));
+		vi.stubGlobal("fetch", request);
+		try {
+			await adapter.emit({ roomId: SHARED, eventId: "$ignored" });
+			await adapter.emit({ roomId: SHARED, eventId: "$empty", content: { msgtype: "m.text", body: "", "m.mentions": { user_ids: [BOT] } } });
+			expect(request).not.toHaveBeenCalled();
+			const first = adapter.emit({ roomId: ROOM, eventId: "$one" });
+			const second = adapter.emit({ roomId: ROOM, eventId: "$two" });
+			await new Promise(resolve => setImmediate(resolve));
+			expect(seen).toEqual([]);
+			release(Response.json(state));
+			await Promise.all([first, second]);
+			expect(seen).toEqual(["$one", "$two"]);
+			await expect(adapter.emit({ roomId: SHARED, eventId: "$drift", content: { msgtype: "m.text", body: "@gm-one hello" } })).rejects.toThrow();
+			expect(seen).toEqual(["$one", "$two"]);
+		} finally { vi.unstubAllGlobals(); }
 	});
 
 	it("keeps the plain text content intact alongside the relation", () => {

@@ -30,17 +30,6 @@ const LEAD_B = `@lead-b:${HOME}`;
 const SHARED = "!eo-leads:matrix.example.net";
 const PRIVATE_A = "!lead-a-room:matrix.example.net";
 
-const PEER = {
-	id: "p",
-	name: "jim",
-	pid: 1,
-	cwd: "/",
-	model: "x",
-	startedAt: 0,
-	heartbeat: 0,
-	status: "running" as const,
-};
-
 function makeConfig(options: {
 	roomId?: string;
 	mentionUserIds?: string[];
@@ -161,7 +150,7 @@ describe("shared-room native pills", () => {
 		});
 		expect(transport.receive("a").map((m) => m.id)).toEqual(["$pill:1"]);
 
-		await transport.send(PEER, "lead-a", "answered in shared room");
+		await transport.replyToEvent("answered in shared room", "$pill:1");
 		expect(adapter.sent).toHaveLength(1);
 		expect(adapter.sent[0]?.roomId).toBe(SHARED);
 		expect(adapter.sent[0]?.relatesTo).toBe("$pill:1");

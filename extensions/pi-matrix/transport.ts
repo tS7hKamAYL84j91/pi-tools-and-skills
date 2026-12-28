@@ -22,8 +22,6 @@ export class MatrixTransport implements MessageTransport {
 	private readonly onDiagnostic?: (message: string) => void;
 	private readonly onDrain?: () => void;
 	private readonly buffer: Array<{ roomId: string; message: InboundMessage }> = [];
-	// null: overlapping room reads leave no safe implicit reply destination.
-	private pendingReplyTo?: { roomId: string; eventId: string } | null;
 	private accepted = 0;
 	private droppedGlobal = 0;
 	private droppedSender = 0;
@@ -94,14 +92,17 @@ export class MatrixTransport implements MessageTransport {
 		});
 	}
 
-	async send(_peer: AgentRecord, _from: string, message: string): Promise<DeliveryResult> {
+	send(_peer: AgentRecord, _from: string, message: string): Promise<DeliveryResult> {
+		return this.sendText(message);
+	}
+
+	replyToEvent(message: string, eventId: string): Promise<DeliveryResult> {
+		return this.sendText(message, eventId);
+	}
+
+	private async sendText(message: string, replyTo?: string): Promise<DeliveryResult> {
 		try {
-			const replyTo = this.pendingReplyTo;
-			this.pendingReplyTo = undefined;
-			if (replyTo === null) throw new Error("Matrix reply refused: multiple rooms read. Request a fresh mention; do not retry.");
-			const { eventId } = replyTo
-				? await this.client.reply(message, replyTo.roomId, replyTo.eventId)
-				: await this.client.send(message);
+			const { eventId } = await this.client.send(message, replyTo);
 			return { accepted: true, immediate: true, reference: eventId };
 		} catch (err) {
 			return { accepted: false, immediate: false, error: err instanceof Error ? err.message : String(err) };
@@ -128,8 +129,6 @@ export class MatrixTransport implements MessageTransport {
 		const buffered = this.buffer.splice(0, boundary < 0 ? this.buffer.length : boundary);
 		const latest = buffered.at(-1);
 		if (latest) {
-			this.pendingReplyTo = this.client.boundGroup && this.pendingReplyTo !== undefined && this.pendingReplyTo?.roomId !== latest.roomId
-				? null : { roomId: latest.roomId, eventId: latest.message.id };
 			this.client.noteInboundConsumed?.(latest.roomId, buffered.map(({ message }) => message.id));
 			this.onDrain?.();
 		}

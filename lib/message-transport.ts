@@ -129,6 +129,9 @@ export interface MessageTransport {
 		meta?: MessageMetadata,
 	): Promise<DeliveryResult>;
 
+	/** Explicit one-shot reply to an event just read; never fall back to a plain send. */
+	replyToEvent?(message: string, eventId: string): Promise<DeliveryResult>;
+
 	/** Optional: send one file from the private outbox to the channel's fixed route. */
 	sendAttachment?(message: string, name: string, signal?: AbortSignal): Promise<DeliveryResult>;
 

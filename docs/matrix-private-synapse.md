@@ -14,7 +14,9 @@ For a new, explicitly approved **unencrypted** two-person room (optionally plus 
 
 Keep the private room exactly two people and `trustedSenders` exactly Jim. Add a distinct top-level `sharedRoomId`, per-agent `mentionNames`, explicit boolean `mentionAll` and optionally `mentionUserIds: [<own full MXID>]`. Inside `privateBinding`, add `sharedMembers`: all unique joined MXIDs (Jim, self and every other approved EO member; at least three). Re-pin the complete reviewed object. Both rooms must already be joined, invite-only, with no pending invitations or encryption state. Never downgrade an encrypted room. A group change starts a separate cursor/cache scope.
 
-Only Jim's addressed group messages pass. Read batches are room-specific (`matrix-group` or `matrix-private`); answer before the next read. Reading both rooms before replying blocks the next text send; request a fresh mention rather than retrying. The next text send replies to the last event read, then resets to private. Direct attachments are always private. Verify both routes independently, including drift refusal, before use.
+Only Jim's addressed group messages pass. Bound events are admitted in order. Unaddressed group traffic skips room-state requests; a failed admission check on addressed traffic still suspends both rooms until review. Read batches are room-specific (`matrix-group` or `matrix-private`).
+
+Load matching Agent Hub and Matrix revisions together. Use `message_send { channel: "matrix", message: "Answer", replyToEvent: "$eventId" }` with the exact last read Matrix event ID for a group reply. A newer read replaces that one-shot target. Ordinary text and direct attachments go only to the private room and consume the target even on failure. Verify both routes independently, including stale-ID and drift refusal, before use.
 
 ## Stop / revert
 

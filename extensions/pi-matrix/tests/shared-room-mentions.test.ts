@@ -135,7 +135,7 @@ describe("shared EO Leads room, mention-only", () => {
 		const read = a.transport.receive("a");
 		expect(read.map((m) => m.id)).toEqual(["$m:1"]);
 
-		await a.transport.send(PEER, "lead-a", "shared reply");
+		await a.transport.replyToEvent("shared reply", "$m:1");
 		expect(a.adapter.sent).toHaveLength(1);
 		expect(a.adapter.sent[0]?.roomId).toBe(SHARED);
 		expect(a.adapter.sent[0]?.relatesTo).toBe("$m:1");

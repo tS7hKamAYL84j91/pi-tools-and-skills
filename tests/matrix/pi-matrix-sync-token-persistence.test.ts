@@ -488,6 +488,12 @@ describe("Matrix unread across real shutdown handlers", () => {
 						});
 						const send = tools.get("message_send");
 						if (!send) throw new Error("message_send was not registered");
+						const explicit = { channel: "matrix", replyToEvent: "$unread", message: "reply" };
+						expect((await send("fixture", { ...explicit, attachment: "fixture.png" })).isError).toBe(true);
+						const reply = vi.spyOn(getChannel("matrix"), "replyToEvent").mockResolvedValueOnce({ accepted: true, immediate: true });
+						expect((await send("fixture", explicit)).isError).toBeFalsy();
+						expect(reply).toHaveBeenCalledExactlyOnceWith("reply", "$unread");
+						reply.mockRestore();
 						const result = await send("fixture", { channel: "matrix", attachment: "fixture.png" });
 						expect(result.isError).toBeFalsy();
 						expect(result.details.reference).toBe("$synthetic-outbound");
