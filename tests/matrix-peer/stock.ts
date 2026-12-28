@@ -5,7 +5,7 @@ import { createInterface } from "node:readline";
 import { claim, verifyClaim, phases, kinds } from "./claim.ts";
 import { fixtureBrowser, homeserver } from "./host.ts";
 import { recognize } from "./speech.ts";
-import { openCheckSession } from "./pi-session.ts";
+import { acceptsObservation, openCheckSession } from "./pi-session.ts";
 
 const contexts: Array<{ close(): Promise<void> }> = [];
 const lines = createInterface({ input: process.stdin });
@@ -125,9 +125,14 @@ async function run() {
 					const observation = kind === "text" ? msg.text : kind === "image" ? `RGB ${msg.rgb.join(" ")}` : recognize(Buffer.from(Int16Array.from(msg.pcm).buffer));
 					gate = `${phase}-${kind}-claim`;
 					assert(typeof msg.id === "string" && msg.id.startsWith("$") && claim("/profiles", { ...route, eventId: msg.id, phase }, kind));
-					gate = `${phase}-${kind}-reply`;
+					gate = `${phase}-${kind}-recognition`;
+					assert(acceptsObservation(observation, kind));
+					gate = `${phase}-${kind}-pi-delivery`;
 					const reply = await pi.deliver(sessionId, observation);
-					assert(reply && pi.count() === 2 * (accepted.length + 1));
+					assert(reply);
+					gate = `${phase}-${kind}-pi-count`;
+					assert(pi.count() === 2 * (accepted.length + 1));
+					gate = `${phase}-${kind}-reply-check`;
 					await first.call("replyCheck", reply);
 					accepted.push({ phase, kind, eventId: msg.id });
 					emit({ type: "media-delivered", phase, kind });

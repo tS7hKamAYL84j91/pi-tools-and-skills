@@ -68,6 +68,10 @@ function answer(text: string, step: "text" | "image" | "voice") {
 	return "";
 }
 
+export function acceptsObservation(text: string, kind: typeof kinds[number]): boolean {
+	return answer(text, kind) !== "";
+}
+
 export async function openCheckSession(media: boolean | "voice" | "coexist" = false): Promise<CheckSession> {
 	const steps: readonly (typeof kinds[number])[] = media === "coexist" ? phases.flatMap(() => kinds) :
 		media === "voice" ? ["voice"] : media ? ["image", "voice"] : ["text"];
@@ -124,7 +128,7 @@ export async function openCheckSession(media: boolean | "voice" | "coexist" = fa
 	const deliver = async (id: string, text: string): Promise<string> => {
 		if (id !== sessionId) throw new Error("session id mismatch");
 		const step = steps[next];
-		if (!step || !answer(text, step) || !session.isIdle || challenges.has(text)) return "";
+		if (!step || !acceptsObservation(text, step) || !session.isIdle || challenges.has(text)) return "";
 		if (step === "text") challenges.add(text);
 		next++;
 		const before = exchangeCount(session.messages);

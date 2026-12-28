@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { claim, verifyClaim, phases, kinds } from "./matrix-peer/claim.ts";
-import { openCheckSession } from "./matrix-peer/pi-session.ts";
+import { acceptsObservation, openCheckSession } from "./matrix-peer/pi-session.ts";
 
 const HEX = "0123456789abcdef0123456789abcdef";
 
@@ -75,6 +75,13 @@ describe("pi check session", () => {
 				assert.equal(session.count(), 4);
 			} finally { session.close(); }
 		});
+
+	it("distinguishes recognition refusal from Pi delivery without accepting near matches", () => {
+		for (const text of ["", "24", "twenty", "twenty five extra", "for two", "twenty four."]) {
+			assert.equal(acceptsObservation(text, "voice"), false);
+		}
+		for (const text of ["twenty four", "twenty five"]) assert.equal(acceptsObservation(text, "voice"), true);
+	});
 
 	it("voice-only continuation cannot deliver a duplicate image or second voice", async () => {
 		const session = await openCheckSession("voice");
