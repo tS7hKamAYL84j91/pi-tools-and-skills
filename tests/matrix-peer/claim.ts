@@ -4,10 +4,10 @@ import { join } from "node:path";
 import assert from "node:assert/strict";
 
 /** One challenge per disposable room. Reserve before Pi; an uncertain handoff is never retried. */
-export function claim(directory: string, binding: { roomId: string; self: string; peer: string; eventId: string }): boolean {
+export function claim(directory: string, binding: { roomId: string; self: string; peer: string; eventId: string }, kind: "text" | "image" | "voice" = "text"): boolean {
 	const dir = lstatSync(directory);
 	assert(dir.isDirectory() && dir.uid === process.getuid!() && !(dir.mode & 0o077));
-	const path = join(directory, "pi-check.claim");
+	const path = join(directory, kind === "text" ? "pi-check.claim" : `pi-${kind}.claim`);
 	const digest = createHash("sha256").update(JSON.stringify([binding.roomId, binding.self, binding.peer, binding.eventId])).digest("hex");
 	let fd: number;
 	try { fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600); }

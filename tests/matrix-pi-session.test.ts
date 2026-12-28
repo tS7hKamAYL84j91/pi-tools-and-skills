@@ -56,6 +56,22 @@ describe("pi check session", () => {
 		} finally { rmSync(directory, { recursive: true, force: true }); }
 	});
 
+	it.each([["255 0 0", "red", "twenty four", "24"], ["0 255 0", "green", "twenty five", "25"], ["0 0 255", "blue", "twenty four", "24"]])(
+		"derives the two fixture replies only from the decoded observations: %s", async (rgb, color, words, count) => {
+			const session = await openCheckSession(true);
+			try {
+				const send = (text: string) => session.deliver(session.sessionId, text);
+				assert.equal(await send("green.png"), "");
+				assert.equal(await send(words!), "");
+				assert.equal(await send(`RGB ${rgb}`), `PI-IMAGE ${color}`);
+				assert.equal(await send("for two"), "");
+				assert.equal(await send("25.ogg"), "");
+				assert.equal(await send(words!), `PI-VOICE ${count}`);
+				assert.equal(await send(words!), "");
+				assert.equal(session.count(), 4);
+			} finally { session.close(); }
+		});
+
 	it("allows independent sessions", async () => {
 		const a = await openCheckSession();
 		const b = await openCheckSession();

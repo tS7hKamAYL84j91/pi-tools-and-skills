@@ -6,8 +6,8 @@ import { CryptoEvent, DecryptionFailureCode, EventShieldColour, EventShieldReaso
 type Identity = { userId: string; deviceId: string; ed25519: string; curve25519: string };
 type Account = { userId: string; deviceId: string; accessToken: string; storageKey: number[] };
 function requireThat(ok: unknown): asserts ok { if (!ok) throw Error("fixture gate"); }
-async function wait<T>(check: () => T | Promise<T>): Promise<NonNullable<T>> {
-	const until = Date.now() + 30000;
+async function wait<T>(check: () => T | Promise<T>, timeout = 30000): Promise<NonNullable<T>> {
+	const until = Date.now() + timeout;
 	while (Date.now() < until) {
 		const value = await check();
 		if (value) return value;
@@ -102,6 +102,9 @@ async function start(account: Account, roomId: string, other: string, expected?:
 			await wait(async () => await crypto.isCrossSigningReady() &&
 				(await crypto.getDeviceVerificationStatus(userId, account.deviceId))?.signedByOwner === true);
 		},
+		async checkOwner() {
+			requireThat(await crypto.isCrossSigningReady() && (await crypto.getDeviceVerificationStatus(userId, account.deviceId))?.signedByOwner === true);
+		},
 		async waitSigned() {
 			await wait(async () => await crypto.userHasCrossSigningKeys(other, true) &&
 				(await crypto.getDeviceVerificationStatus(other, peer.deviceId))?.signedByOwner === true);
@@ -114,8 +117,10 @@ async function start(account: Account, roomId: string, other: string, expected?:
 			await channel.guard();
 		},
 		async initiate() {
+			requireThat(!request?.pending && !crypto.getVerificationRequestsToDeviceInProgress(other).some(r => r.pending) &&
+				!crypto.findVerificationRequestDMInProgress(roomId, other)?.pending);
 			request = await crypto.requestDeviceVerification(other, peer.deviceId);
-			requireThat(request.transactionId && request.otherUserId === other);
+			requireThat(request.initiatedByMe && request.transactionId && request.otherUserId === other && request.otherDeviceId === peer.deviceId);
 			return request.transactionId;
 		},
 		async accept(tx: string) {
@@ -154,8 +159,34 @@ async function start(account: Account, roomId: string, other: string, expected?:
 			requireThat(message.msgtype === "m.text" && /^PI-CHECK [0-9a-f]{32}$/.test(message.body));
 			return { id, text: message.body };
 		},
+		async checkMedia(kind: "image" | "voice") {
+			requireThat(baseline);
+			const event = await wait(() => room.getLiveTimeline().getEvents().find(e => !baseline!.has(e.getId()) &&
+				e.getSender() === other && e.isEncrypted() && e.getType() === EventType.RoomMessage &&
+				e.getContent().msgtype === (kind === "image" ? "m.image" : "m.audio")), 60000);
+			const id = event.getId();
+			requireThat(id && Math.abs(Date.now() - event.getTs()) < 60000);
+			const { bytes } = await channel.receive(id);
+			requireThat(bytes && bytes.length > 24);
+			if (kind === "image") {
+				const header = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+				requireThat(header.getUint32(0) === 0x89504e47 && header.getUint32(16) === 96 && header.getUint32(20) === 64);
+				const bitmap = await createImageBitmap(new Blob([bytes.slice()], { type: "image/png" }));
+				requireThat(bitmap.width === 96 && bitmap.height === 64);
+				const canvas = new OffscreenCanvas(96, 64).getContext("2d")!;
+				canvas.drawImage(bitmap, 0, 0); bitmap.close();
+				const pixels = canvas.getImageData(0, 0, 96, 64).data;
+				requireThat(pixels[3] === 255 && pixels.every((v, i) => v === pixels[i % 4]));
+				return { id, rgb: Array.from(pixels.slice(0, 3)) };
+			}
+			requireThat(bytes.length <= 256000 && new TextDecoder().decode(bytes.subarray(0, 4)) === "OggS");
+			const audio = await new OfflineAudioContext(1, 16000, 16000).decodeAudioData(bytes.slice().buffer);
+			requireThat(audio.sampleRate === 16000 && audio.numberOfChannels === 1 && audio.duration <= 10);
+			const pcm = Int16Array.from(audio.getChannelData(0), v => Math.round(Math.max(-1, Math.min(1, v)) * 32767));
+			return { id, pcm: Array.from(pcm) };
+		},
 		async replyCheck(text: string) {
-			requireThat(/^PI-ACK [0-9a-f]{32}$/.test(text));
+			requireThat(/^PI-(ACK [0-9a-f]{32}|IMAGE (red|green|blue)|VOICE (24|25))$/.test(text));
 			const event = await client.fetchRoomEvent(roomId, await channel.sendText(text));
 			requireThat(event.type === EventType.RoomMessageEncrypted && event.content?.algorithm === "m.megolm.v1.aes-sha2");
 		},

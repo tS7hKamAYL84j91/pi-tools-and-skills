@@ -4,6 +4,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { claim } from "./claim.ts";
 import { fixtureBrowser, homeserver } from "./host.ts";
+import { recognize } from "./speech.ts";
 import { openCheckSession } from "./pi-session.ts";
 
 const contexts: Array<{ close(): Promise<void> }> = [];
@@ -21,31 +22,56 @@ async function read(type: string) {
 }
 
 async function run() {
-	const { baseUrl, serverName, roomId, user, peerUserId } = await read("start");
+	const { baseUrl, serverName, roomId, user, peerUserId, mode = "enroll", pin } = await read("start");
+	assert(mode === "enroll" ? pin === undefined : ["verify", "media"].includes(mode) && typeof pin === "string" && /^[a-f0-9]{64}$/.test(pin));
 	assert(baseUrl === homeserver && roomId.startsWith("!") && peerUserId !== user.userId &&
 		[user.userId, peerUserId].every(id => id.endsWith(":" + serverName)) && user.deviceId && user.accessToken &&
 		Array.isArray(user.storageKey) && user.storageKey.length === 32 && user.storageKey.every((b: number) => Number.isInteger(b) && b >= 0 && b <= 255));
 	const profile = "/profiles/0";
-	assert(!existsSync(profile) || readdirSync(profile).length === 0);
-	assert(!existsSync("/profiles/pi-check.claim"));
+	assert((mode === "enroll") === (!existsSync(profile) || readdirSync(profile).length === 0));
+	assert((mode === "media") === existsSync("/profiles/pi-check.claim"));
 	gate = "pi-session";
-	const pi = await openCheckSession();
+	const pi = await openCheckSession(mode === "media");
 	const sessionId = pi.sessionId;
 	try {
 		gate = "browser";
 		const host = await fixtureBrowser(contexts);
 		const first = await host.launch(profile);
 		gate = "device";
-		const self = await first.start([user, roomId, peerUserId]);
+		const self = await first.start([user, roomId, peerUserId, pin]);
 		assert(await first.call("visibleDevice"));
-		gate = "first-bootstrap";
-		await first.call("bootstrap");
+		gate = mode === "enroll" ? "first-bootstrap" : "existing-identity";
+		if (mode === "enroll") await first.call("bootstrap");
+		else { assert(self.pin === pin); await first.call("checkOwner"); }
 		emit({ type: "identity", identity: self.identity, pin: self.pin });
 		gate = "peer";
 		const { identity } = await read("peer");
 		assert(identity.userId === peerUserId && identity.deviceId && identity.ed25519 && identity.curve25519);
-		assert(!await first.call("bind", identity));
+		const trusted = await first.call("bind", identity);
 		await first.call("waitSigned");
+		if (mode === "media") {
+			assert(trusted);
+			await first.call("strictTrust");
+			for (const kind of ["image", "voice"] as const) {
+				gate = `${kind}-receive`;
+				await first.call("armCheck");
+				emit({ type: "media-ready", kind });
+				const message = await first.call("checkMedia", kind);
+				gate = `${kind}-decode`;
+				const input = kind === "image" ? `RGB ${message.rgb.join(" ")}` : recognize(Buffer.from(Int16Array.from(message.pcm).buffer));
+				gate = `${kind}-delivery`;
+				assert(claim("/profiles", { roomId, self: self.pin, peer: identity.deviceId, eventId: message.id }, kind));
+				const reply = await pi.deliver(sessionId, input);
+				assert(reply && pi.count() === (kind === "image" ? 2 : 4));
+				await first.call("replyCheck", reply);
+				emit({ type: "media-delivered", kind });
+			}
+			gate = "stop";
+			await read("stop");
+			await first.close();
+			return;
+		}
+		assert(!trusted);
 		gate = "sas-request";
 		await first.call("initiate");
 		gate = "sas-compare";
