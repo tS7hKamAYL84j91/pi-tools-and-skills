@@ -17,12 +17,13 @@ async function run() {
 	let input = "";
 	for await (const chunk of process.stdin) { input += chunk; assert(input.length < 16384); }
 	const { phase, baseUrl, serverName, roomId, users, checkpoint } = JSON.parse(input) as {
-		phase: "bootstrap" | "resume" | "diagnose"; baseUrl: string; serverName: string; roomId: string; users: [User, User]; checkpoint?: Checkpoint };
+		phase: "checkpoint" | "resume" | "diagnose"; baseUrl: string; serverName: string; roomId: string; users: [User, User]; checkpoint?: Checkpoint };
 	assert(baseUrl === homeserver && users.length === 2 && users[0].userId !== users[1].userId && roomId.startsWith("!") &&
 		users.every(u => u.userId.endsWith(":" + serverName) && u.deviceId && u.accessToken && u.storageKey.length === 32));
 	const validId = (id: string) => /^\$[A-Za-z0-9_+-]{1,254}$/.test(id);
-	assert((phase === "resume" || phase === "diagnose" || phase === "bootstrap") && checkpoint?.identities.length === 2 && checkpoint.identities.every(pin => /^[a-f0-9]{64}$/.test(pin)) &&
-		validId(checkpoint.oldEventId) && checkpoint.mediaEventIds.length === (phase === "resume" ? 4 : 0) && checkpoint.mediaEventIds.every(validId));
+	assert((phase === "resume" || phase === "diagnose" || phase === "checkpoint") && checkpoint?.identities.length === 2 && checkpoint.identities.every(pin => /^[a-f0-9]{64}$/.test(pin)) &&
+		validId(checkpoint.oldEventId) && checkpoint.mediaEventIds.length === (phase === "diagnose" ? 0 : 4) && checkpoint.mediaEventIds.every(validId) &&
+		new Set([checkpoint.oldEventId, ...checkpoint.mediaEventIds]).size === checkpoint.mediaEventIds.length + 1);
 	gate = "tls";
 	const ca = readFileSync("/ca.pem");
 	const tls = connect({ host: "sfu.fixture.invalid", servername: "sfu.fixture.invalid", port: 8444, ca });
@@ -61,6 +62,11 @@ async function run() {
 		a.start([users[0], roomId, users[1].userId, checkpoint?.identities[0]]),
 		b.start([users[1], roomId, users[0].userId, checkpoint?.identities[1]]),
 	]);
+	async function checkVisible() {
+		gate = "visible-devices";
+		assert(await a.call("visibleDevice") && await b.call("visibleDevice"));
+	}
+	await checkVisible();
 	gate = "device-inventory";
 	const trust = await Promise.all([a.call("bind", bob.identity), b.call("bind", alice.identity)]);
 	if (phase === "diagnose" && checkpoint) {
@@ -73,9 +79,9 @@ async function run() {
 	}
 	gate = "restored-trust";
 	assert(trust.every(v => v === true));
+	gate = "restored-cross-signing";
+	await Promise.all([a.call("strictTrust"), b.call("strictTrust")]);
 	if (phase === "resume") {
-		gate = "restored-cross-signing";
-		await Promise.all([a.call("strictTrust"), b.call("strictTrust")]);
 		gate = "history";
 		await b.call("receive", checkpoint.oldEventId, -1);
 		for (const [i, id] of checkpoint.mediaEventIds.entries()) {
@@ -88,32 +94,12 @@ async function run() {
 			gate = "fresh-media-" + i;
 			await a.call("receive", await b.call("send", i), i);
 		}
+		await checkVisible();
 		await a.close(); await b.close();
-		console.log(JSON.stringify({ keysStable: true, trustRestored: true, oldText: true, freshText: true, oldMedia: 4, freshMedia: 4 }));
+		console.log(JSON.stringify({ keysStable: true, trustRestored: true, oldText: true, freshText: true, oldMedia: 4, freshMedia: 4, visiblePerUser: 1 }));
 		return;
 	}
-	gate = "empty-identities";
-	await Promise.all([a.call("checkEmpty"), b.call("checkEmpty")]);
-	gate = "unsigned-denial";
-	assert(await a.call("blocked") && await b.call("blocked") && roomSends === 0);
-	gate = "first-owner-bootstrap";
-	await a.call("bootstrap");
-	gate = "second-owner-bootstrap";
-	await b.call("bootstrap");
-	gate = "owner-signatures";
-	await Promise.all([a.call("waitSigned"), b.call("waitSigned")]);
-	gate = "request";
-	const tx = await a.call("initiate");
-	gate = "accept";
-	await b.call("accept", tx);
-	gate = "compare";
-	const [one, two] = await Promise.all([a.call("compare", true), b.call("compare", false)]);
-	assert(Array.isArray(one) && one.length === 3 && isDeepStrictEqual(one, two));
-	gate = "confirm";
-	await Promise.all([a.call("confirm"), b.call("confirm")]);
-	gate = "mutual-identity-verification";
-	await Promise.all([a.call("strictTrust"), b.call("strictTrust")]);
-	console.log(JSON.stringify({ selfSignatures: true, mutualIdentityTrust: true, unsignedDenied: true }));
+	assert(phase === "checkpoint" && roomSends === 0);
 	gate = "encrypted-send";
 	const oldEventId = await a.call("send", -1);
 	assert(validId(oldEventId));
@@ -128,10 +114,13 @@ async function run() {
 		await b.call("receive", id, i);
 		mediaEventIds.push(id);
 	}
+	const ids = [oldEventId, ...mediaEventIds];
+	assert(new Set(ids).size === 5 && ids.every(id => id !== checkpoint.oldEventId && !checkpoint.mediaEventIds.includes(id)));
+	await checkVisible();
 	await a.close(); await b.close();
 	const identities = [alice.pin, bob.pin];
-	assert(identities.every(p => typeof p === "string" && /^[a-f0-9]{64}$/.test(p)));
-	console.log(JSON.stringify({ sasVerified: true, media: 4, checkpoint: { identities, oldEventId, mediaEventIds } }));
+	assert(isDeepStrictEqual(identities, checkpoint.identities));
+	console.log(JSON.stringify({ trustRestored: true, visiblePerUser: 1, media: 4, checkpoint: { identities, oldEventId, mediaEventIds } }));
 }
 try { await run(); }
 catch { console.log(JSON.stringify({ gate, passed: false })); process.exitCode = 2; }

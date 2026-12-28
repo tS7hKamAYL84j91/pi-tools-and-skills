@@ -44,6 +44,11 @@ async function start(account: Account, roomId: string, other: string, expected?:
 		return (await crypto.getDeviceVerificationStatus(other, peer.deviceId))?.isVerified() === true;
 	}
 	const api = {
+		async visibleDevice() {
+			// The Client-Server devices endpoint excludes Synapse's reserved signing-key rows.
+			const { devices } = await client.getDevices();
+			return devices.length === 1 && devices[0]?.device_id === account.deviceId;
+		},
 		async bind(expected: Identity) {
 			requireThat(expected.userId === other);
 			peer = expected;
