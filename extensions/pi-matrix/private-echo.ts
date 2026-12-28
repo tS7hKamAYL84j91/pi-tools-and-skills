@@ -153,9 +153,15 @@ export function attachPrivateEcho(client: MatrixClient, config: MatrixConfig, op
 				accept(_caller, join, disconnect, readyBy) {
 					if (!("policy" in join) || !readyBy || closed || media || fenced) return;
 					const stop = new AbortController();
+					let timedOut = false;
 					media = echoParticipant({ ...join, lead, generation: randomUUID() }, options.sdk, options.dtlsConnected,
-						AbortSignal.any([signal, stop.signal]), readyBy, () => report("media_ready"), report);
-					void media.then(ok => { if (!ok) report("media_failed"); disconnect?.(); }, () => { fenced = true; disconnect?.(); });
+						AbortSignal.any([signal, stop.signal]), readyBy, () => report("media_ready"),
+						phase => { timedOut = true; report(phase); });
+					void media.then(ok => { if (!ok) report("media_failed"); disconnect?.(); }, () => {
+						fenced = true;
+						if (timedOut) report("media_failed");
+						disconnect?.();
+					});
 					return { hangup: () => stop.abort() };
 				},
 			}, report);
