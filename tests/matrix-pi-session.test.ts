@@ -173,6 +173,31 @@ describe("pi check session", () => {
 		} finally { pi.close(); rmSync(directory, { recursive: true, force: true }); }
 	});
 
+	it("teardown isolates four text/image/text2 sets with eight fresh challenges and twelve distinct claims", async () => {
+		const directory = mkdtempSync(join(tmpdir(), "pi-teardown-"));
+		const pi = await openCheckSession("teardown");
+		const send = (text: string) => pi.deliver(pi.sessionId, text);
+		const route = { roomId: "!pair:offline.invalid", self: "pinned", peer: "WEB" };
+		try {
+			for (const [index, phase] of phases.entries()) {
+				const first = String(index * 2).repeat(32), last = String(index * 2 + 1).repeat(32);
+				for (const kind of ["text", "image", "text2"] as const) {
+					const binding = { ...route, phase, eventId: `$${phase}-${kind}` };
+					assert(claim(directory, binding, kind));
+					assert.equal(claim(directory, binding, kind), false);
+					if (kind === "text2") assert.throws(() => verifyClaim(directory, binding, "text"));
+				}
+				if (index) assert.equal(await send(`PI-CHECK ${"1".repeat(32)}`), "");
+				assert.equal(await send(`PI-CHECK ${first}`), `PI-ACK ${first}`);
+				assert.equal(await send("RGB 0 0 255"), "PI-IMAGE blue");
+				assert.equal(await send("twenty four"), "");
+				assert.equal(await send(`PI-CHECK ${first}`), "");
+				assert.equal(await send(`PI-CHECK ${last}`), `PI-ACK ${last}`);
+			}
+			assert.equal(pi.count(), 24);
+		} finally { pi.close(); rmSync(directory, { recursive: true, force: true }); }
+	});
+
 	it("allows independent sessions", async () => {
 		const a = await openCheckSession();
 		const b = await openCheckSession();

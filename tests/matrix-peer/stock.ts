@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { existsSync, readdirSync } from "node:fs";
 import { createInterface } from "node:readline";
-import { claim, verifyClaim, verifyPrior, phases, kinds } from "./claim.ts";
+import { claim, verifyClaim, verifyPrior, phases, kinds, teardownKinds, observationKind, type Kind } from "./claim.ts";
 import { fixtureBrowser, homeserver } from "./host.ts";
 import { recognize } from "./speech.ts";
 import { acceptsObservation, openCheckSession } from "./pi-session.ts";
@@ -26,8 +26,9 @@ async function run() {
 	const { baseUrl, serverName, roomId, user, peerUserId, mode = "enroll", pin, prior } = await read("start");
 	const completed = mode === "coexist-audio" ? 2 : mode === "coexist-resume" ? 1 : 0;
 	const resume = completed !== 0;
-	const coexist = mode === "coexist" || resume;
-	const fresh = mode === "enroll" || mode === "coexist";
+	const triplet = mode === "teardown" ? teardownKinds : kinds;
+	const coexist = mode === "coexist" || mode === "teardown" || resume;
+	const fresh = mode === "enroll" || (coexist && !resume);
 	if (coexist) { clearTimeout(timeout); timeout = setTimeout(expired, 1200000); }
 	assert(fresh ? pin === undefined : ["verify", "media", "voice", "coexist-resume", "coexist-audio"].includes(mode) && typeof pin === "string" && /^[a-f0-9]{64}$/.test(pin));
 	assert(baseUrl === homeserver && roomId.startsWith("!") && peerUserId !== user.userId &&
@@ -115,7 +116,7 @@ async function run() {
 		gate = "mutual-trust";
 		await first.call("strictTrust");
 		if (coexist) {
-			const accepted: { phase: typeof phases[number]; kind: typeof kinds[number]; eventId: string }[] = [];
+			const accepted: { phase: typeof phases[number]; kind: Kind; eventId: string }[] = [];
 			const route = { roomId, self: self.pin, peer: identity.deviceId };
 			const priorText = new Set<string>();
 			if (completed) {
@@ -132,16 +133,17 @@ async function run() {
 			for (const phase of phases.slice(completed)) {
 				gate = `${phase}-begin`;
 				assert((await read("begin")).phase === phase);
-				for (const kind of kinds) {
+				for (const kind of triplet) {
+					const observed = observationKind(kind);
 					gate = `${phase}-${kind}-receive`;
 					await first.call("armCheck");
 					emit({ type: "media-ready", phase, kind });
-					const msg = kind === "text" ? await first.call("checkMessage") : await first.call("checkMedia", kind);
+					const msg = observed === "text" ? await first.call("checkMessage") : await first.call("checkMedia", kind);
 					gate = `${phase}-${kind}-decode`;
-					const observation = kind === "text" ? msg.text : kind === "image" ? `RGB ${msg.rgb.join(" ")}` : recognize(Buffer.from(Int16Array.from(msg.pcm).buffer));
+					const observation = observed === "text" ? msg.text : kind === "image" ? `RGB ${msg.rgb.join(" ")}` : recognize(Buffer.from(Int16Array.from(msg.pcm).buffer));
 					gate = `${phase}-${kind}-off-vocabulary`;
-					assert(acceptsObservation(observation, kind));
-					if (kind === "text") { gate = `${phase}-text-fresh`; assert(!priorText.has(observation)); priorText.add(observation); }
+					assert(acceptsObservation(observation, observed));
+					if (observed === "text") { gate = `${phase}-${kind}-fresh`; assert(!priorText.has(observation)); priorText.add(observation); }
 					gate = `${phase}-${kind}-claim`;
 					assert(typeof msg.id === "string" && msg.id.startsWith("$") && claim("/profiles", { ...route, eventId: msg.id, phase }, kind));
 					gate = `${phase}-${kind}-pi-delivery`;
@@ -164,7 +166,7 @@ async function run() {
 			await resumed.call("strictTrust");
 			gate = "coexist-replay";
 			for (const { phase, kind, eventId } of accepted) {
-				assert(await resumed.call("replayCheck", eventId, kind) === eventId);
+				assert(await resumed.call("replayCheck", eventId, observationKind(kind)) === eventId);
 				verifyClaim("/profiles", { ...route, eventId, phase }, kind);
 				assert(!claim("/profiles", { ...route, eventId, phase }, kind));
 			}

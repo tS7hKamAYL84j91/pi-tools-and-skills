@@ -5,10 +5,14 @@ import assert from "node:assert/strict";
 
 export const phases = ["before", "video", "audio", "after"] as const;
 export const kinds = ["text", "image", "voice"] as const;
+export const teardownKinds = ["text", "image", "text2"] as const;
+export type Kind = typeof kinds[number] | "text2";
+export const observationKind = (kind: Kind) => kind === "text2" ? "text" : kind;
 type Binding = { roomId: string; self: string; peer: string; eventId: string; phase?: typeof phases[number] };
-function claimInfo(directory: string, binding: Binding, kind: "text" | "image" | "voice") {
+function claimInfo(directory: string, binding: Binding, kind: Kind) {
 	const dir = lstatSync(directory);
 	assert(dir.isDirectory() && dir.uid === process.getuid!() && !(dir.mode & 0o077));
+	assert(kind !== "text2" || binding.phase);
 	const fields = [binding.roomId, binding.self, binding.peer, binding.eventId];
 	let name = kind === "text" ? "pi-check.claim" : `pi-${kind}.claim`;
 	if (binding.phase) {
@@ -21,7 +25,7 @@ function claimInfo(directory: string, binding: Binding, kind: "text" | "image" |
 	return { path, digest, uid: dir.uid };
 }
 
-export function verifyClaim(directory: string, binding: Binding, kind: "text" | "image" | "voice") {
+export function verifyClaim(directory: string, binding: Binding, kind: Kind) {
 	const { path, digest, uid } = claimInfo(directory, binding, kind);
 	const old = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
 	try {
@@ -51,7 +55,7 @@ export function verifyPrior(directory: string, route: Omit<Binding, "phase" | "e
 }
 
 /** Reserve before Pi; an uncertain handoff is never retried. */
-export function claim(directory: string, binding: Binding, kind: "text" | "image" | "voice" = "text"): boolean {
+export function claim(directory: string, binding: Binding, kind: Kind = "text"): boolean {
 	const { path, digest } = claimInfo(directory, binding, kind);
 	let fd: number;
 	try { fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600); }
