@@ -120,7 +120,7 @@ export function openLiveMedia(launch: LiveProvider, route: {
 		const decide = async () => {
 			let words = transcript;
 			if (missingFinal || (kind === "request_action" && route.finalize)) {
-				const denied = { status: "clarify", text: "Please repeat the full request." };
+				const denied = { status: "unverified", text: "I couldn’t verify the exact wording. Nothing was started. Please send the request in Matrix." };
 				if (!utterance || !route.finalize || !valid()) return denied;
 				const pcm = utterance;
 				utterance = undefined;

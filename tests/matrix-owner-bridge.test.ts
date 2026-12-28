@@ -13,7 +13,7 @@ vi.mock("../extensions/pi-matrix/voice-lease-client.ts", () => ({ hasPrivateVoic
 	getUnixTrustedLocalTarget: target, createUnixTrustedLocalBroker: broker }));
 
 // Exercise real owner, ring, stage and child pipes. Only custody, SDK and broker are synthetic.
-test.each(["normal", "startup", "coalesced", "reply", "pi", "refresh", "match", "mismatch", "absent"])("automatic bridge drains on stop: %s", async mode => {
+test.each(["normal", "startup", "coalesced", "reply", "pi", "refresh", "match", "mismatch", "punctuation", "absent"])("automatic bridge drains on stop: %s", async mode => {
 	const fixture = "./matrix-ring-fixture.mjs";
 	const f = await (await import(fixture)).ringFixture();
 	const root = mkdtempSync(join(tmpdir(), "voice-auto-"));
@@ -64,7 +64,7 @@ for await (const line of lines) {
  if(kind==='drain') mark('drained');
 }
 mark('closed');`);
-	const finalizing = ["match", "mismatch", "absent"].includes(mode);
+	const finalizing = ["match", "mismatch", "punctuation", "absent"].includes(mode);
 	const provider = child("provider", `
 assert.deepEqual(process.argv.slice(2),${mode === "pi" || finalizing ? "['--pi']" : "[]"});
 if(${mode === "coalesced"}) process.stdout.write('{"type":"ready"}\\n{"type":"invalid"}\\n');
@@ -82,7 +82,8 @@ for await (const line of lines) {
   if(${finalizing} && type==='end') {
    send({type:'finalize_action',turn,seq:1,kind:'request_action',transcript:'increment the lab counter once.',interpretation:'Not caller words'});
    const result=await read();
-   assert.equal(result.status,${mode === "match" ? "'completed'" : "'clarify'"});
+   assert.equal(result.status,${mode === "match" ? "'completed'" : "'unverified'"});
+   if(result.status==='unverified') assert.equal(result.text, 'I couldn’t verify the exact wording. Nothing was started. Please send the request in Matrix.');
    assert.equal(result.turn,turn);
   }
   if(${mode === "reply"}) { send({type:'error',turn}); continue; }
@@ -112,6 +113,7 @@ for await (const line of lines) {
 	let captured = false;
 	const finalizeAction = vi.fn<import("../voice-app/matrix-requests.ts").ActionFinalizer>(async ({ pcm }) => {
 		captured = pcm.equals(Buffer.concat([Buffer.alloc(640 * 18, 10), Buffer.alloc(640 * 42)]));
+		if (mode === "punctuation") return "Increment the lab counter once";
 		return mode === "match" ? "Increment the lab counter once." : "Increment the lab counter twice.";
 	});
 	const owner = installMatrixVoiceOwner(pi, { workspace: root, sessionId: "fixture", model, autoListen: true,

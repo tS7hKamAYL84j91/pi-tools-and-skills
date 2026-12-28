@@ -56,6 +56,8 @@ An action with nonempty transcription but an omitted final flag emits `finalize_
 
 When configured, the finalizer must independently confirm **every** action. Compare exact NFC text ignoring letter case, leading/trailing spaces and repeated internal ASCII spaces; punctuation and numbers matter. Only the independently derived words reach the ordinary transcript authorization and task approval gates. Production must never use the synthetic fixture, an expected phrase or a provider flag as the verifier. A cancellation, hold, route loss or interruption during verification invalidates the result.
 
+On disagreement, including punctuation alone, the bridge returns `unverified` and starts no task. The provider retires the tool session and requests this verbatim refusal on a tool-free voice connection: “I couldn’t verify the exact wording. Nothing was started. Please send the request in Matrix.” Nothing is pending for chat to approve. A later Matrix message is a fresh instruction subject to its normal permissions. Neither an outbound ACK nor a room message establishes the sending device.
+
 ### Speak owner progress while idle
 
 In `--pi` mode the authenticated upstream owner can push one standalone voice turn:
