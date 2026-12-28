@@ -4,7 +4,8 @@ import { readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, sep } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { installMatrixExtension } from "./index.js";
+import { sessionConsult } from "./session-consult.js";
+import { createMatrixInstaller, installMatrixExtension } from "./index.js";
 import { bindConsult, type Consultation, type ConsultOwner } from "./live-consult.js";
 import type { AuthorizeLive } from "./live-conversation.js";
 import type { EchoOptions } from "./private-echo.js";
@@ -70,7 +71,13 @@ function install(pi: ExtensionAPI, pins: EchoPins, status?: (stage: string) => v
 		pi.on("session_tree", () => lifetime.abort());
 		pi.on("model_select", () => lifetime.abort());
 	}
-	installMatrixExtension(pi, undefined, (ctx, config) => {
+	installMatrixExtension(pi, undefined, mediaOptions(owner, lifetime, status, authorize, factory));
+}
+
+function mediaOptions(owner: EchoPins, lifetime: AbortController, status?: (stage: string) => void,
+	authorize?: AuthorizeLive, factory?: (ctx: ExtensionContext, signal: AbortSignal) => Consultation | undefined,
+	persistent = false): NonNullable<Parameters<typeof installMatrixExtension>[2]> {
+	return (ctx, config) => {
 		try {
 			if (lifetime.signal.aborted || ctx.cwd !== owner.workspace || ctx.mode !== "tui" || !ctx.hasUI ||
 				owner.trust !== "private-synapse-account" || !config.privateBinding || config.privateBinding.backend !== owner.backend ||
@@ -88,7 +95,7 @@ function install(pi: ExtensionAPI, pins: EchoPins, status?: (stage: string) => v
 				live = { authorize, WebSocket: load("ws").WebSocket, status, consult };
 			}
 			return { ...owner, ...media, live, status(stage) {
-				if (stage === "armed") ctx.ui.notify(live ? "Private conversation armed" : "Private audio echo armed", "info");
+				if (!persistent && stage === "armed") ctx.ui.notify(live ? "Private conversation armed" : "Private audio echo armed", "info");
 				status?.(stage);
 			}, sessionId: ctx.sessionManager.getSessionId(),
 				serverName: new URL(config.homeserver).hostname, signal: lifetime.signal };
@@ -96,5 +103,47 @@ function install(pi: ExtensionAPI, pins: EchoPins, status?: (stage: string) => v
 			ctx.ui.notify("Echo unavailable: verify pinned native dependencies", "warning");
 			return;
 		}
-	});
+	};
+}
+
+/** Retain exactly one installer in the trusted launcher's module scope, never in project settings. */
+export function createPrivateCallHost(pins: EchoPins, authorize: AuthorizeLive, status: (stage: string) => void,
+	owner: Pick<ConsultOwner, "model" | "onCall"> & { current(id: string): boolean }) {
+	const fixed = Object.freeze({ ...pins });
+	const route = sessionConsult();
+	const trusted = (c: ExtensionContext) => c.cwd === fixed.workspace && c.mode === "tui" && c.hasUI && c.isProjectTrusted();
+	let session: AbortController | undefined;
+	let media = new AbortController();
+	const register = createMatrixInstaller(undefined, (ctx, config) => {
+		media.abort();
+		media = new AbortController();
+		return mediaOptions(fixed, media, status, authorize, () => route.binding, true)(ctx, config);
+	}, trusted);
+	return (pi: ExtensionAPI) => {
+		function detach() {
+			session?.abort();
+			session = undefined;
+			route.replace();
+		}
+		function attach(ctx: ExtensionContext) {
+			detach();
+			if (!trusted(ctx)) { media.abort(); return; }
+			const sessionId = ctx.sessionManager.getSessionId();
+			session = new AbortController();
+			route.replace(bindConsult(ctx, fixed.workspace, {
+				sessionId, model: owner.model, onCall: owner.onCall,
+				current() {
+					try { return owner.current(sessionId) === true; } catch { return false; }
+				},
+			}, session.signal));
+		}
+		pi.on("session_start", (_, ctx) => attach(ctx));
+		pi.on("session_tree", (_, ctx) => attach(ctx));
+		pi.on("model_select", (_, ctx) => attach(ctx));
+		pi.on("session_shutdown", event => {
+			detach();
+			if (!["new", "resume", "fork"].includes(event.reason)) media.abort();
+		});
+		register(pi);
+	};
 }

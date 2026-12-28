@@ -1,3 +1,4 @@
+import { sessionConsult } from "../session-consult.js";
 import { EventEmitter } from "node:events";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -68,6 +69,45 @@ async function call(owner = ownerFixture()) {
 	await tick();
 	return { ...owner, stop, status, sent, live, receive, wire, WebSocket, drainAudio };
 }
+
+it("keeps direct media through busy and switched owners but never forwards a clarification to a new owner", async () => {
+	const first = ownerFixture(), next = ownerFixture();
+	const route = sessionConsult();
+	first.state.idle = false;
+	route.replace(first.consult);
+	const f = await call({ ...first, consult: route.binding });
+	const ask = async (id: string, text: string) => {
+		f.receive(spoken(text));
+		f.receive(tool(id));
+		await tick();
+		f.receive({ serverContent: { turnComplete: true } });
+	};
+	await ask("busy", question);
+	expect(f.status).toHaveBeenCalledWith("consult_busy");
+	first.state.idle = true;
+	first.stream.mockResolvedValueOnce(result("ask", clarify));
+	await ask("one", question);
+	expect(f.status).toHaveBeenCalledWith("consult_question");
+	first.lifetime.abort();
+	route.replace();
+	expect(first.offered[0]?.signal.aborted).toBe(true);
+	route.replace(next.consult);
+	await ask("clarification", "London");
+	expect(f.status).toHaveBeenCalledWith("consult_stale");
+	expect(next.stream).not.toHaveBeenCalled();
+	await ask("fresh", question);
+	expect(next.stream).toHaveBeenCalledTimes(1);
+	expect(f.status).toHaveBeenCalledWith("consult_answer");
+	expect(f.wire.terminate).not.toHaveBeenCalled();
+	f.stop.abort();
+	const redial = await call({ ...next, consult: route.binding });
+	redial.receive(spoken(question));
+	redial.receive(tool("new-call"));
+	await tick();
+	expect(next.stream).toHaveBeenCalledTimes(2);
+	expect(first.stream).toHaveBeenCalledTimes(1);
+	redial.stop.abort();
+});
 
 it.each(["consult_no_transcript", "consult_partial", "consult_no_final", "consult_empty"])("isolates %s before reasoning without exposing caller text", async reason => {
 	const f = await call();
