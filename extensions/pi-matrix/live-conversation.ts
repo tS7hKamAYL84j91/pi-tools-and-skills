@@ -1,5 +1,5 @@
-/** One audio-only Gemini Live socket per admitted Matrix call. No reconnect, transcript or tool channel. */
-import { consultInstruction, consultSetup, consultTurn } from "./consult-turn.js";
+/** One audio-only socket per admitted call. No reconnect; owner capabilities are opt-in. */
+import { consultInstruction, consultSetup, consultTurn, workInstruction, workSetup } from "./consult-turn.js";
 import type { Consultation } from "./live-consult.js";
 import { isPlainObject } from "./primitives.js";
 
@@ -57,7 +57,8 @@ export function openConversation(live: Conversation, generation: string, port: P
 	const life = new AbortController();
 	const status = (stage: string) => { try { live.status?.(stage); } catch { /* diagnostics only */ } };
 	let timer = setTimeout(() => fail("setup"), 10000);
-	const consultation = live.consult && consultTurn(live.consult, life.signal, send, status, () => fail("send"));
+	const consultation = live.consult && consultTurn(live.consult, life.signal, send, status, () => fail("send"),
+		generation, () => !stopped && listening && Date.now() < expiresAt && live.admitted?.() === true);
 	let boundary = true, revision = 0, quietAfter = Date.now() + 750, updating = false;
 	function activity() {
 		revision++;
@@ -278,9 +279,9 @@ export function openConversation(live: Conversation, generation: string, port: P
 					model: "models/" + MODEL,
 					generationConfig: { responseModalities: ["AUDIO"] },
 					realtimeInputConfig: { automaticActivityDetection: { disabled: false }, activityHandling: "START_OF_ACTIVITY_INTERRUPTS" },
-					...(consultation ? consultSetup : {}),
+					...(consultation ? live.consult?.work ? workSetup : consultSetup : {}),
 					systemInstruction: { parts: [{ text: "You are Gravitas, Jim's thinking partner, speaking with Jim. Conversation only. Never claim to have acted." +
-						(consultation ? consultInstruction : " You cannot use tools or take actions.") }] },
+						(consultation ? consultInstruction + (live.consult?.work ? workInstruction : "") : " You cannot use tools or take actions.") }] },
 				} });
 			} catch { fail("send"); }
 		});
