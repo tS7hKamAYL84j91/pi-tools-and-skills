@@ -48,8 +48,11 @@ export async function decryptMedia(content: unknown, max: number,
 	const size = info?.size;
 	checkSize(size, max);
 	checkMime(msgtype, info?.mimetype);
-	if (file.v !== "v2" || typeof file.iv !== "string" || file.key?.alg !== "A256CTR" || file.key.kty !== "oct" ||
-		typeof file.key.k !== "string" || typeof file.hashes?.sha256 !== "string") throw Error("Malformed encryption metadata");
+	if (file.v !== "v2" || typeof file.iv !== "string" || !/^[A-Za-z0-9+/]{22}$/.test(file.iv) ||
+		file.key?.alg !== "A256CTR" || file.key.kty !== "oct" || file.key.ext !== true || !Array.isArray(file.key.key_ops) ||
+		!file.key.key_ops.includes("decrypt") || !file.key.key_ops.includes("encrypt") ||
+		typeof file.key.k !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(file.key.k) ||
+		typeof file.hashes?.sha256 !== "string" || !/^[A-Za-z0-9+/]{43}$/.test(file.hashes.sha256)) throw Error("Malformed encryption metadata");
 	const metadata = JSON.stringify({ v: file.v, key: file.key, iv: file.iv, hashes: file.hashes });
 	if (metadata.length > 2048) throw Error("Malformed encryption metadata");
 	const response = await download(server, id, signal);

@@ -4,7 +4,7 @@
  * only transport (download/upload) is injected. Run offline.
  */
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { decryptMedia, encryptMedia, type EncryptedMedia } from "../extensions/pi-matrix/encrypted-media.js";
 
 const MAX = 10_000;
@@ -86,14 +86,34 @@ describe("decryptMedia denial", () => {
 
 	it("rejects invalid or over-cap declared size before download", async () => {
 		const { cipher, media } = await fixture();
-		for (const size of [0, -5, 1.5, MAX + 1, "3"]) {
+		const download = vi.fn(okDownload(cipher));
+		for (const size of [undefined, NaN, Infinity, 0, -5, 1.5, MAX + 1, "3"]) {
 			const bad = {
 				...media,
 				info: { ...media.info, size },
 				file: { ...media.file },
 			};
-			await expect(decryptMedia(bad, MAX, okDownload(cipher), new AbortController().signal)).rejects.toThrow(/size/);
+			await expect(decryptMedia(bad, MAX, download, new AbortController().signal)).rejects.toThrow(/size/);
 		}
+		expect(download).not.toHaveBeenCalled();
+	});
+
+	it("accepts the exact bound but rejects one byte over with zero upload/download attempts", async () => {
+		const { cipher, media, plain } = await fixture(64);
+		const upload = vi.fn(async () => "mxc://host/unused");
+		const download = vi.fn(okDownload(cipher));
+		await expect(encryptMedia(plain, "m.image", "x", "image/png", 63, upload)).rejects.toThrow(/cap/);
+		await expect(decryptMedia(media, 63, download, AbortSignal.timeout(1000))).rejects.toThrow(/cap/);
+		expect(upload).not.toHaveBeenCalled();
+		expect(download).not.toHaveBeenCalled();
+		expect(await decryptMedia(media, 64, download, AbortSignal.timeout(1000))).toEqual(plain);
+	});
+
+	it("rejects a plaintext alternative even alongside a valid encrypted file", async () => {
+		const { media, cipher } = await fixture();
+		const download = vi.fn(okDownload(cipher));
+		await expect(decryptMedia({ ...media, url: media.file.url }, MAX, download, AbortSignal.timeout(1000))).rejects.toThrow(/plaintext/);
+		expect(download).not.toHaveBeenCalled();
 	});
 
 	it("rejects disallowed MIME on decrypt", async () => {
@@ -125,7 +145,13 @@ describe("decryptMedia denial", () => {
 
 	it("rejects malformed encryption metadata", async () => {
 		const { cipher, media } = await fixture();
+		const download = vi.fn(okDownload(cipher));
 		const cases: Array<Record<string, unknown>> = [
+			{ ...media.file, key: { ...media.file.key, k: "invalid" } },
+			{ ...media.file, key: { ...media.file.key, key_ops: ["encrypt"] } },
+			{ ...media.file, v: "v1" },
+			{ ...media.file, iv: "invalid" },
+			{ ...media.file, hashes: { sha256: "invalid" } },
 			{ ...media.file, key: "not-an-object" },
 			{ ...media.file, v: undefined },
 			{ ...media.file, iv: 7 },
@@ -134,8 +160,17 @@ describe("decryptMedia denial", () => {
 		];
 		for (const file of cases) {
 			const bad = { ...media, file };
-			await expect(decryptMedia(bad, MAX, okDownload(cipher), new AbortController().signal)).rejects.toThrow(/Malformed|Missing/);
+			await expect(decryptMedia(bad, MAX, download, new AbortController().signal)).rejects.toThrow(/Malformed|Missing/);
 		}
+		expect(download).not.toHaveBeenCalled();
+	});
+
+	it("rejects corrupted ciphertext without a plaintext retry", async () => {
+		const { cipher, media } = await fixture();
+		cipher[0] = cipher[0]! ^ 1;
+		const download = vi.fn(okDownload(cipher));
+		await expect(decryptMedia(media, MAX, download, AbortSignal.timeout(1000))).rejects.toThrow(/Hash/);
+		expect(download).toHaveBeenCalledTimes(1);
 	});
 
 	it("rejects content-length mismatch before reading", async () => {
