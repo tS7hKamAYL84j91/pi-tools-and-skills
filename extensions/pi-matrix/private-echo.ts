@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { ClientEvent, EventType, SyncState, type MatrixClient } from "matrix-js-sdk";
+import { ClientEvent, EventType, RoomStateEvent, SyncState, type MatrixClient, type MatrixEvent, type RoomState } from "matrix-js-sdk";
 import { echoParticipant, type EchoSdk } from "./echo-participant.js";
 import { pinnedFetch, readResponse, verifyBoundRoom } from "./private-binding.js";
 import { isPlainObject } from "./primitives.js";
@@ -99,10 +99,54 @@ export function attachPrivateEcho(client: MatrixClient, config: MatrixConfig, op
 	let checking = false, closed = false, fenced = false;
 	let media: Promise<boolean> | undefined;
 	let retired: Promise<void> | undefined;
+	let memberId: string | undefined;
+	let finishEvidence: (() => void) | undefined;
+
+	// Correlate only the exact admitted membership's removal. Never wait to stop or leave.
+	function observeEnd(id: string | undefined) {
+		let state: RoomState | undefined;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		let pending = false;
+		let endedAt = 0;
+		let cleared = false;
+		const finish = () => {
+			clearTimeout(timer);
+			try { state?.off(RoomStateEvent.Events, changed); } catch { /* Diagnostics only. */ }
+			finishEvidence = undefined;
+			if (pending) report(cleared ? "peer_left" : "media_failed");
+			pending = false;
+		};
+		const changed = (event: MatrixEvent, _state: RoomState, previous: MatrixEvent | null) => {
+			try {
+				if (cleared || !endedAt || !id || previous?.getId() !== id || event.getType() !== EventType.GroupCallMemberPrefix) return;
+				const replaced = event.getUnsigned().replaces_state;
+				cleared = event.getSender() === operator && event.getRoomId() === roomId && event.getStateKey() === previous.getStateKey()
+					&& (replaced === undefined || replaced === id) && !event.isRedacted() && !!event.getId() &&
+					Date.now() - endedAt <= 1000 && Math.abs(event.getTs() - endedAt) <= 1000 && Object.keys(event.getContent()).length === 0;
+			} catch { cleared = false; }
+			if (pending) finish();
+		};
+		return {
+			remote() {
+				endedAt = Date.now();
+				try {
+					state = client.getRoom(roomId)?.currentState;
+					state?.on(RoomStateEvent.Events, changed);
+				} catch { endedAt = 0; }
+			},
+			complete(failed: boolean) {
+				pending = failed;
+				if (!failed || !endedAt || !state || !id || cleared || closed) return finish();
+				finishEvidence = finish;
+				timer = setTimeout(finish, Math.max(0, endedAt + 1000 - Date.now())).unref();
+			},
+		};
+	}
 
 	const broker: EchoRingBroker = {
 		async issueTrustedLocalGrant(caller, cancelled) {
 			if (closed || fenced || signal.aborted || media) return;
+			finishEvidence?.();
 			const pending = AbortSignal.any([signal, cancelled, AbortSignal.timeout(10000)]);
 			const currentPhone = await verifiedRoom(client, config, roomId, caller);
 			requireEcho(currentPhone && (!phone || currentPhone === phone));
@@ -120,6 +164,7 @@ export function attachPrivateEcho(client: MatrixClient, config: MatrixConfig, op
 			const liveUntil = Math.min(claims.exp * 1000, verifiedAt + 85000);
 			requireEcho(liveUntil > verifiedAt && (claims.nbf === undefined ||
 				(typeof claims.nbf === "number" && claims.nbf * 1000 <= verifiedAt)));
+			memberId = caller.membershipEventId;
 			const sfuRoom = claims.video.room;
 			const sessionId = randomUUID();
 			return {
@@ -154,12 +199,19 @@ export function attachPrivateEcho(client: MatrixClient, config: MatrixConfig, op
 					if (!("policy" in join) || !readyBy || closed || media || fenced) return;
 					const stop = new AbortController();
 					let timedOut = false;
+					const end = observeEnd(memberId);
 					media = echoParticipant({ ...join, lead, generation: randomUUID() }, options.sdk, options.dtlsConnected,
 						AbortSignal.any([signal, stop.signal]), readyBy, () => report("media_ready"),
-						phase => { timedOut = true; report(phase); }, report);
-					void media.then(ok => { if (!ok) report("media_failed"); disconnect?.(); }, () => {
+						phase => { timedOut = true; report(phase); }, (stage, remote) => {
+							if (remote) end.remote();
+							report(stage);
+						});
+					void media.then(ok => {
+						end.complete(!ok);
+						disconnect?.();
+					}, () => {
 						fenced = true;
-						if (timedOut) report("media_failed");
+						end.complete(timedOut);
 						disconnect?.();
 					});
 					return { hangup: () => stop.abort() };
@@ -171,6 +223,7 @@ export function attachPrivateEcho(client: MatrixClient, config: MatrixConfig, op
 	};
 	const close = () => {
 		closed = true;
+		finishEvidence?.();
 		client.off(ClientEvent.Sync, arm);
 		signal.removeEventListener("abort", close);
 		rings?.close();

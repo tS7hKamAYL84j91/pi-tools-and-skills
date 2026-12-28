@@ -255,6 +255,22 @@ it.each(["drop_read", "drop_capture", "drop_guard"])("reports only the first pos
 	expect(f.frames).toHaveLength(2);
 });
 
+it.each(["TrackUnpublished", "TrackUnsubscribed", "ParticipantDisconnected", "LocalTrackUnpublished", "TrackSubscriptionFailed", "replacement"])(
+	"only the exact post-ready remote track or peer can indicate departure: %s", async event => {
+		const f = fixture();
+		const ready = vi.fn(), evidence = vi.fn();
+		const done = echoParticipant(join, f.sdk, 3, new AbortController().signal, Date.now() + 12000, ready, undefined, evidence);
+		await vi.waitFor(() => expect(ready).toHaveBeenCalledOnce());
+		if (event === "TrackUnsubscribed") f.room.emit(event, f.pub.track, f.pub, f.peer);
+		else if (event === "ParticipantDisconnected") f.room.emit(event, f.peer);
+		else if (event === "replacement") f.room.emit("TrackUnpublished", { ...f.pub }, f.peer);
+		else f.room.emit(event, f.pub, f.peer);
+		expect(await done).toBe(false);
+		const remote = ["TrackUnpublished", "TrackUnsubscribed", "ParticipantDisconnected"].includes(event);
+		expect(evidence.mock.calls).toEqual([[event === "ParticipantDisconnected" ? "drop_peer" : "drop_track", ...(remote ? [true] : [])]]);
+		expect(f.calls).toEqual(["clear", "disconnect", "track", "source"]);
+	});
+
 it("disconnects again when a stalled native connection completes after cancellation", async () => {
 	const f = fixture();
 	const stop = new AbortController();

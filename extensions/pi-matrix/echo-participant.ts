@@ -57,7 +57,7 @@ function gap(list: Stat[], other: Stat[], direction: "inboundRtp" | "outboundRtp
 
 export async function echoParticipant(input: Join, lk: EchoSdk, dtlsConnected: number, signal: AbortSignal,
     readyBy: number, ready?: () => void, timeout?: (phase: Wait) => void,
-    evidence?: (stage: Drop | "mic_reconciled") => void) {
+    evidence?: (stage: Drop | "mic_reconciled", remoteEnd?: true) => void) {
   const join = joinFrame(JSON.stringify(input));
   requireThat(!signal.aborted && Number.isSafeInteger(dtlsConnected) && dtlsConnected > 0 && readyBy > Date.now());
   const { RoomEvent: E, TrackKind: K, TrackSource: S, ConnectionState: C } = lk;
@@ -71,13 +71,13 @@ export async function echoParticipant(input: Join, lk: EchoSdk, dtlsConnected: n
     finish(ok);
   }
   let streaming = false;
-  const report = (stage: Drop | "mic_reconciled") => {
-    try { evidence?.(stage); } catch { /* Never let diagnostics affect audio or teardown. */ }
+  const report = (stage: Drop | "mic_reconciled", remoteEnd = false) => {
+    try { if (remoteEnd) evidence?.(stage, true); else evidence?.(stage); } catch { /* Never let diagnostics affect audio or teardown. */ }
   };
-  function fail(reason: Drop = "drop_guard") {
+  function fail(reason: Drop = "drop_guard", remoteEnd = false) {
     if (abort.signal.aborted) return;
     stop(false);
-    if (streaming) report(reason);
+    if (streaming) report(reason, remoteEnd);
   }
   const run = (fn: () => void) => {
     if (!abort.signal.aborted) try { fn(); } catch { fail(); }
@@ -152,8 +152,12 @@ export async function echoParticipant(input: Join, lk: EchoSdk, dtlsConnected: n
     if (!preparing) preparing = Promise.resolve().then(prepare).catch(() => fail());
   }
 
-  room.on(E.ParticipantDisconnected, () => fail("drop_peer"));
-  for (const event of [E.TrackUnpublished, E.TrackUnsubscribed, E.TrackSubscriptionFailed,
+  // Stop immediately regardless of event identity. Only an exact remote end can explain a hangup.
+  room.on(E.ParticipantDisconnected, (pt: Peer) => fail("drop_peer", !!peer && pt === peer));
+  room.on(E.TrackUnpublished, (p: Publication, pt: Peer) => fail("drop_track", !!pub && p === pub && pt === peer));
+  room.on(E.TrackUnsubscribed, (track: Track, p: Publication, pt: Peer) =>
+    fail("drop_track", !!mic && track === mic && p === pub && pt === peer));
+  for (const event of [E.TrackSubscriptionFailed,
     E.LocalTrackUnpublished, E.LocalTrackRepublished] as const) room.on(event, () => fail("drop_track"));
   for (const event of [E.Moved, E.Disconnected] as const) room.on(event, () => fail("drop_connection"));
   for (const event of [E.Reconnecting, E.Reconnected] as const) room.on(event, () => fail("drop_reconnect"));

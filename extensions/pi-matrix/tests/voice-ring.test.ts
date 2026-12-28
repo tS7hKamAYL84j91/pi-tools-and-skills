@@ -660,7 +660,7 @@ it.each(["prior-call receipt", "wrong authenticated device", "expired receipt", 
 	expect(f.issueGrant).not.toHaveBeenCalled();
 });
 
-it.each(["two calls", "missing state", "stale state", "catching up", "wrong device", "video", "wrong slot", "rate limited", "bad token", "expired", "no join", "leave failed", "later hydration", "startup timeout", "stalled connect"])(
+it.each(["two calls", "missing state", "stale state", "catching up", "wrong device", "video", "wrong slot", "rate limited", "bad token", "expired", "no join", "leave failed", "later hydration", "startup timeout", "stalled connect", "remote end", "remote end missing", "remote end wrong device", "remote end redial", "remote end reused", "remote end stale", "remote end lookup", "local error"])(
 	"sole synced owner echo: %s", async scenario => {
 		const f = fixture({ trustedLocalSfu: LOCAL_SFU }, null);
 		f.adapter?.close();
@@ -687,6 +687,7 @@ it.each(["two calls", "missing state", "stale state", "catching up", "wrong devi
 		function member(sender: string, device: string, id: string, left = false) {
 			const event = new MatrixEvent({ type: EventType.GroupCallMemberPrefix, room_id: ROOM, sender,
 				state_key: `_${sender}_${device}_m.call`, event_id: id, origin_server_ts: Date.now(),
+				unsigned: scenario === "remote end stale" && id === "$gone" ? { replaces_state: "$prior" } : {},
 				content: left ? {} : { "m.call.intent": "audio", application: "m.call", call_id: "", device_id: device,
 					membershipID: `${sender}:${device}`, scope: "m.room", expires: 90000,
 					focus_active: { type: "livekit", focus_selection: "multi_sfu" }, foci_preferred: [publisher] } });
@@ -713,7 +714,14 @@ it.each(["two calls", "missing state", "stale state", "catching up", "wrong devi
 		const media = vi.spyOn(echo, "echoParticipant");
 		const timeoutCase = scenario === "startup timeout" || scenario === "stalled connect";
 		let releaseConnect: (() => void) | undefined;
-		if (!timeoutCase) media.mockImplementation(async (_join, _sdk, _dtls, signal) =>
+		const endCase = scenario.startsWith("remote end") || scenario === "local error";
+		if (endCase) media.mockImplementation(async (_join, _sdk, _dtls, _signal, _deadline, ready, _timeout, evidence) => {
+			ready?.();
+			if (scenario === "remote end lookup") vi.spyOn(f.client, "getRoom").mockImplementationOnce(() => { throw new Error("lookup"); });
+			evidence?.("drop_track", scenario === "local error" ? undefined : true);
+			return false;
+		});
+		else if (!timeoutCase) media.mockImplementation(async (_join, _sdk, _dtls, signal) =>
 			new Promise(resolve => signal.addEventListener("abort", () => resolve(true), { once: true })));
 		// Real echo state machine and status sink; only the remote participant is absent.
 		const sdk = {
@@ -754,7 +762,7 @@ it.each(["two calls", "missing state", "stale state", "catching up", "wrong devi
 		expect(started).not.toHaveBeenCalled();
 		expect(stopped).not.toHaveBeenCalled();
 		if (scenario === "rate limited") await waitFor(() => expect(requests).toHaveLength(2));
-		if (scenario !== "two calls" && scenario !== "leave failed" && scenario !== "later hydration" && !timeoutCase) {
+		if (scenario !== "two calls" && scenario !== "leave failed" && scenario !== "later hydration" && !timeoutCase && !endCase) {
 			expect(requests).toHaveLength(scenario === "rate limited" ? 2 : ["bad token", "expired", "no join"].includes(scenario) ? 1 : 0);
 			expect(publish).not.toHaveBeenCalled();
 			expect(media).not.toHaveBeenCalled();
@@ -769,6 +777,21 @@ it.each(["two calls", "missing state", "stale state", "catching up", "wrong devi
 			expect(media).toHaveBeenCalledTimes(n - 1);
 			f.completeSync("join" + n);
 			await waitFor(() => expect(media).toHaveBeenCalledTimes(n));
+			if (endCase) {
+				await vi.advanceTimersByTimeAsync(90);
+				expect(leave).toHaveBeenCalledOnce();
+				expect(status).toHaveBeenCalledWith("retired");
+				if (scenario !== "remote end missing") {
+					if (scenario === "remote end reused") member(JIM, PHONE, "$second");
+					member(JIM, scenario === "remote end wrong device" ? "OTHER" : PHONE, "$gone", true);
+					if (scenario === "remote end redial") member(JIM, PHONE, "$second");
+					f.completeSync("clear");
+				}
+				await vi.advanceTimersByTimeAsync(1000);
+				const labels = status.mock.calls.map(([stage]) => stage).filter(stage => ["peer_left", "media_failed"].includes(stage));
+				expect(labels).toEqual([scenario === "remote end" || scenario === "remote end redial" ? "peer_left" : "media_failed"]);
+				break;
+			}
 			if (timeoutCase) {
 				await vi.advanceTimersByTimeAsync(12000);
 				const stalled = scenario === "stalled connect";
