@@ -82,6 +82,7 @@
 		"vitest": "^4.1.11"
 	},
 	"dependencies": {
+		"@matrix-org/matrix-sdk-crypto-wasm": "18.3.1",
 		"@modelcontextprotocol/sdk": "^1.32.0",
 		"loglevel": "^1.9.2",
 		"matrix-js-sdk": "^41.9.0",

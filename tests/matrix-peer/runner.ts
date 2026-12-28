@@ -1,7 +1,6 @@
 // Run by the disposable fixture owner, never with live credentials. Print gates only.
-import { createHash, randomBytes, randomUUID, X509Certificate } from "node:crypto";
+import { createHash, X509Certificate } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { request } from "node:https";
 import { createRequire } from "node:module";
 import { connect } from "node:tls";
 import { once } from "node:events";
@@ -9,33 +8,21 @@ import { isDeepStrictEqual } from "node:util";
 import assert from "node:assert/strict";
 
 const homeserver = "https://sfu.fixture.invalid:8444", origin = "https://web.fixture.invalid";
-type User = { username: string; userId: string; password: string };
+type User = { userId: string; deviceId: string; accessToken: string; storageKey: number[] };
+type Checkpoint = { identities: [string, string]; oldEventId: string; mediaEventIds: string[] };
 let gate = "input";
 const contexts: Array<{ close(): Promise<void> }> = [];
 const timeout = setTimeout(() => { console.log(JSON.stringify({ gate, timeout: true })); process.exit(2); }, 150000);
-function login(user: User, ca: Buffer) {
-	return new Promise<{ userId: string; deviceId: string; accessToken: string; storageKey: number[] }>((resolve, reject) => {
-		const req = request(homeserver + "/_matrix/client/v3/login", { ca, method: "POST", headers: { "Content-Type": "application/json" } }, res => {
-			if (res.statusCode !== 200) { res.resume(); if (res.statusCode === 429) gate = "rate-limit"; reject(Error()); return; }
-			let data = "";
-			res.setEncoding("utf8").on("data", chunk => { data += chunk; if (data.length > 16384) res.destroy(Error()); });
-			res.on("error", reject).on("end", () => {
-				try {
-					const { user_id, device_id, access_token } = JSON.parse(data);
-					assert(user_id === user.userId && device_id && access_token);
-					resolve({ userId: user_id, deviceId: device_id, accessToken: access_token, storageKey: [...randomBytes(32)] });
-				} catch { reject(Error()); }
-			});
-		});
-		req.on("error", reject).setTimeout(10000, () => req.destroy(Error()));
-		req.end(JSON.stringify({ type: "m.login.password", identifier: { type: "m.id.user", user: user.username }, password: user.password }));
-	});
-}
 async function run() {
 	let input = "";
 	for await (const chunk of process.stdin) { input += chunk; assert(input.length < 16384); }
-	const { baseUrl, serverName, roomId, users } = JSON.parse(input) as { baseUrl: string; serverName: string; roomId: string; users: [User,User] };
-	assert(baseUrl === homeserver && users.length === 2 && users[0].userId !== users[1].userId && roomId.startsWith("!") && users.every(u => u.userId.endsWith(":" + serverName)));
+	const { phase, baseUrl, serverName, roomId, users, checkpoint } = JSON.parse(input) as {
+		phase: "bootstrap" | "resume" | "diagnose"; baseUrl: string; serverName: string; roomId: string; users: [User, User]; checkpoint?: Checkpoint };
+	assert(baseUrl === homeserver && users.length === 2 && users[0].userId !== users[1].userId && roomId.startsWith("!") &&
+		users.every(u => u.userId.endsWith(":" + serverName) && u.deviceId && u.accessToken && u.storageKey.length === 32));
+	const validId = (id: string) => /^\$[A-Za-z0-9_+-]{1,254}$/.test(id);
+	assert((phase === "resume" || phase === "diagnose" || phase === "bootstrap") && checkpoint?.identities.length === 2 && checkpoint.identities.every(pin => /^[a-f0-9]{64}$/.test(pin)) &&
+		validId(checkpoint.oldEventId) && checkpoint.mediaEventIds.length === (phase === "resume" ? 4 : 0) && checkpoint.mediaEventIds.every(validId));
 	gate = "tls";
 	const ca = readFileSync("/ca.pem");
 	const tls = connect({ host: "sfu.fixture.invalid", servername: "sfu.fixture.invalid", port: 8444, ca });
@@ -46,13 +33,15 @@ async function run() {
 	tls.end();
 	gate = "browser";
 	const { chromium } = createRequire("/app/browser.ts")("playwright");
+	let roomSends = 0;
 	async function launch(i: number) {
-		const context = await chromium.launchPersistentContext(`/tmp/peer-${i}`, { executablePath: "/chrome/chrome-headless-shell",
+		const context = await chromium.launchPersistentContext(`/profiles/${i}`, { executablePath: "/chrome/chrome-headless-shell",
 			headless: true, args: [`--ignore-certificate-errors-spki-list=${spki}`], serviceWorkers: "block" });
 		contexts.push(context);
 		await context.grantPermissions(["local-network-access"], { origin });
 		await context.route("**/*", (route: any) => {
 			const url = new URL(route.request().url());
+			if (url.pathname.includes("/send/")) roomSends++;
 			if (url.origin === homeserver && url.pathname.startsWith("/_matrix/")) return route.continue();
 			if (url.origin !== origin || !/^\/(assets\/[\w.-]+\.(js|wasm))?$/.test(url.pathname)) return route.abort();
 			return route.fulfill({ path: "/harness/dist" + (url.pathname === "/" ? "/index.html" : url.pathname) });
@@ -66,13 +55,53 @@ async function run() {
 			close: async () => { await page.evaluate(() => (window as any).fixture.stop()); await context.close(); },
 		};
 	}
-	let a = await launch(0), b = await launch(1);
-	gate = "login";
-	const left = [await login(users[0], ca), roomId, users[1].userId], right = [await login(users[1], ca), roomId, users[0].userId];
+	const a = await launch(0), b = await launch(1);
 	gate = "initial-sync";
-	const [alice, bob] = await Promise.all([a.start(left), b.start(right)]);
-	gate = "single-device-before-trust";
-	assert(!(await a.call("bind", bob)) && !(await b.call("bind", alice)));
+	const [alice, bob] = await Promise.all([
+		a.start([users[0], roomId, users[1].userId, checkpoint?.identities[0]]),
+		b.start([users[1], roomId, users[0].userId, checkpoint?.identities[1]]),
+	]);
+	gate = "device-inventory";
+	const trust = await Promise.all([a.call("bind", bob.identity), b.call("bind", alice.identity)]);
+	if (phase === "diagnose" && checkpoint) {
+		gate = "diagnose-ciphertext";
+		const flags = await b.call("diagnose", checkpoint.oldEventId);
+		assert(Object.values(flags).every(v => typeof v === "boolean"));
+		await a.close(); await b.close();
+		console.log(JSON.stringify({ keysStable: true, mutualTrust: trust.every(v => v === true), ...flags }));
+		return;
+	}
+	gate = "restored-trust";
+	assert(trust.every(v => v === true));
+	if (phase === "resume") {
+		gate = "restored-cross-signing";
+		await Promise.all([a.call("strictTrust"), b.call("strictTrust")]);
+		gate = "history";
+		await b.call("receive", checkpoint.oldEventId, -1);
+		for (const [i, id] of checkpoint.mediaEventIds.entries()) {
+			gate = "history-media-" + i;
+			await b.call("receive", id, i);
+		}
+		gate = "fresh-text";
+		await a.call("receive", await b.call("send", -2), -2);
+		for (let i = 0; i < 4; i++) {
+			gate = "fresh-media-" + i;
+			await a.call("receive", await b.call("send", i), i);
+		}
+		await a.close(); await b.close();
+		console.log(JSON.stringify({ keysStable: true, trustRestored: true, oldText: true, freshText: true, oldMedia: 4, freshMedia: 4 }));
+		return;
+	}
+	gate = "empty-identities";
+	await Promise.all([a.call("checkEmpty"), b.call("checkEmpty")]);
+	gate = "unsigned-denial";
+	assert(await a.call("blocked") && await b.call("blocked") && roomSends === 0);
+	gate = "first-owner-bootstrap";
+	await a.call("bootstrap");
+	gate = "second-owner-bootstrap";
+	await b.call("bootstrap");
+	gate = "owner-signatures";
+	await Promise.all([a.call("waitSigned"), b.call("waitSigned")]);
 	gate = "request";
 	const tx = await a.call("initiate");
 	gate = "accept";
@@ -82,23 +111,27 @@ async function run() {
 	assert(Array.isArray(one) && one.length === 3 && isDeepStrictEqual(one, two));
 	gate = "confirm";
 	await Promise.all([a.call("confirm"), b.call("confirm")]);
-	console.log(JSON.stringify({ sasVerified: true, devicesPerUser: 1 }));
+	gate = "mutual-identity-verification";
+	await Promise.all([a.call("strictTrust"), b.call("strictTrust")]);
+	console.log(JSON.stringify({ selfSignatures: true, mutualIdentityTrust: true, unsignedDenied: true }));
 	gate = "encrypted-send";
-	const old = randomUUID(), id = await a.call("send", old);
+	const oldEventId = await a.call("send", -1);
+	assert(validId(oldEventId));
 	gate = "encrypted-receive";
-	await b.call("receive", id, old);
-	gate = "restart";
+	await b.call("receive", oldEventId, -1);
+	const mediaEventIds = [];
+	for (let i = 0; i < 4; i++) {
+		gate = "send-media-" + i;
+		const id = await a.call("send", i);
+		assert(validId(id));
+		gate = "receive-media-" + i;
+		await b.call("receive", id, i);
+		mediaEventIds.push(id);
+	}
 	await a.close(); await b.close();
-	a = await launch(0); b = await launch(1);
-	assert(isDeepStrictEqual(await a.start(left), alice) && isDeepStrictEqual(await b.start(right), bob));
-	gate = "restored-trust";
-	assert(await a.call("bind", bob) && await b.call("bind", alice));
-	gate = "history";
-	await b.call("receive", id, old);
-	gate = "new-message";
-	const fresh = randomUUID();
-	await a.call("receive", await b.call("send", fresh), fresh);
-	console.log(JSON.stringify({ coldRestart: true, keysStable: true, trustRestored: true, oldDecrypted: true, newDecrypted: true }));
+	const identities = [alice.pin, bob.pin];
+	assert(identities.every(p => typeof p === "string" && /^[a-f0-9]{64}$/.test(p)));
+	console.log(JSON.stringify({ sasVerified: true, media: 4, checkpoint: { identities, oldEventId, mediaEventIds } }));
 }
 try { await run(); }
 catch { console.log(JSON.stringify({ gate, passed: false })); process.exitCode = 2; }

@@ -1,6 +1,7 @@
 // Disposable fixture only. No storage of tokens or trust assertions outside the SDK.
-import { createClient, EventType, SyncState } from "matrix-js-sdk";
-import { CryptoEvent, VerificationPhase, type VerificationRequest, type Verifier } from "matrix-js-sdk/lib/crypto-api/index.js";
+import { EventType, Method, SyncState } from "matrix-js-sdk";
+import { bindEncryptedRoom, identityPin, matchesDevice, openEncryptedDevice, UnverifiedPeer } from "../../extensions/pi-matrix/encrypted-room.ts";
+import { CryptoEvent, DecryptionFailureCode, EventShieldColour, EventShieldReason, VerificationPhase, type VerificationRequest, type Verifier } from "matrix-js-sdk/lib/crypto-api/index.js";
 
 type Identity = { userId: string; deviceId: string; ed25519: string; curve25519: string };
 type Account = { userId: string; deviceId: string; accessToken: string; storageKey: number[] };
@@ -15,24 +16,18 @@ async function wait<T>(check: () => T | Promise<T>): Promise<NonNullable<T>> {
 	throw Error("fixture timeout");
 }
 
-async function start(account: Account, roomId: string, other: string) {
-	const baseUrl = "https://sfu.fixture.invalid:8444";
-	const { userId, deviceId, accessToken, storageKey } = account;
-	const client = createClient({ baseUrl, userId, deviceId, accessToken, fetchFn: (url, init) => {
-		const target = new URL(url instanceof Request ? url.url : String(url));
-		requireThat(target.origin === baseUrl);
-		if (target.pathname.includes("/send/")) requireThat(target.pathname.includes("/send/m.room.encrypted/"));
-		return fetch(url, { ...init, redirect: "error" });
-	} });
-	const who = await client.whoami();
-	requireThat(who.user_id === userId && who.device_id === deviceId);
-	await client.initRustCrypto({ useIndexedDB: true, storageKey: new Uint8Array(storageKey), cryptoDatabasePrefix: "fixture-crypto" });
+const samples = [["m.image", "image/png"], ["m.audio", "audio/ogg; codecs=opus"], ["m.video", "video/mp4"], ["m.file", "application/pdf"]] as const;
+const sample = (n: number) => Uint8Array.from({ length: 65536 + n }, (_, i) => (i * 17 + n) & 255);
+async function start(account: Account, roomId: string, other: string, expected?: string) {
+	const { client, identity } = await openEncryptedDevice({ enabled: true, roomId, baseUrl: "https://sfu.fixture.invalid:8444",
+		login: { ...account, storageKey: new Uint8Array(account.storageKey) }, storagePrefix: "fixture-crypto",
+		...(expected === undefined ? { enroll: true as const } : { enroll: false as const, expected }) });
+	const { userId } = identity;
 	const crypto = client.getCrypto()!;
-	crypto.globalBlacklistUnverifiedDevices = true;
 	let request: VerificationRequest | undefined, verifier: Verifier | undefined, verified: Promise<boolean> | undefined;
 	client.on(CryptoEvent.VerificationRequestReceived, req => { if (!request && req.otherUserId === other) request = req; });
 	await client.startClient({ initialSyncLimit: 20 });
-	await wait(() => client.getSyncState() === SyncState.Syncing && client.getRoom(roomId));
+	await wait(() => client.getSyncState() === SyncState.Syncing && client.getSyncStateData()?.catchingUp === false && client.getRoom(roomId));
 	const room = client.getRoom(roomId)!;
 	async function checkRoom() {
 		requireThat(room.hasEncryptionStateEvent() && await crypto.isEncryptionEnabledInRoom(roomId));
@@ -42,20 +37,51 @@ async function start(account: Account, roomId: string, other: string) {
 	}
 	await checkRoom();
 	let peer: Identity;
-	async function checkDevice(expected: Identity) {
-		const devices = (await crypto.getUserDeviceInfo([other], true)).get(other);
-		if (!devices?.size) return false;
-		const device = devices.get(expected.deviceId);
-		requireThat(devices.size === 1 && expected.userId === other && device && device.getFingerprint() === expected.ed25519 && device.getIdentityKey() === expected.curve25519);
-		return true;
-	}
+	let channel: ReturnType<typeof bindEncryptedRoom>;
 	async function trusted() {
 		await checkRoom();
-		requireThat(await checkDevice(peer));
+		requireThat(await matchesDevice(client, peer));
 		return (await crypto.getDeviceVerificationStatus(other, peer.deviceId))?.isVerified() === true;
 	}
 	const api = {
-		async bind(expected: Identity) { peer = expected; await wait(() => checkDevice(peer)); return trusted(); },
+		async bind(expected: Identity) {
+			requireThat(expected.userId === other);
+			peer = expected;
+			await wait(() => matchesDevice(client, peer));
+			channel = bindEncryptedRoom(client, roomId, identity, peer, 1024 * 1024);
+			return trusted();
+		},
+		async blocked() {
+			try { await channel.sendText("must not transmit"); return false; } catch (error) { return error instanceof UnverifiedPeer; }
+		},
+		async checkEmpty() {
+			// Never invoke first-time bootstrap with an existing remote, local or backed-up identity.
+			requireThat(!await crypto.userHasCrossSigningKeys(userId, true) && !await client.secretStorage.hasKey());
+			const status = await crypto.getCrossSigningStatus();
+			requireThat(!status.publicKeysOnDevice && !status.privateKeysInSecretStorage &&
+				!Object.values(status.privateKeysCachedLocally).some(Boolean));
+			const server = await client.http.authedRequest<Record<string, Record<string, unknown>>>(Method.Post, "/keys/query", undefined, { device_keys: { [userId]: [] } });
+			requireThat(!Object.keys(server.failures ?? {}).length && server.device_keys?.[userId] &&
+				Object.keys(server.device_keys[userId]).length === 1 && Object.hasOwn(server.device_keys[userId], account.deviceId));
+			for (const section of ["master_keys", "self_signing_keys", "user_signing_keys"]) requireThat(!Object.hasOwn(server[section] ?? {}, userId));
+		},
+		async bootstrap() {
+			await api.checkEmpty();
+			await crypto.bootstrapCrossSigning({});
+			await wait(async () => await crypto.isCrossSigningReady() &&
+				(await crypto.getDeviceVerificationStatus(userId, account.deviceId))?.signedByOwner === true);
+		},
+		async waitSigned() {
+			await wait(async () => await crypto.userHasCrossSigningKeys(other, true) &&
+				(await crypto.getDeviceVerificationStatus(other, peer.deviceId))?.signedByOwner === true);
+		},
+		async strictTrust() {
+			await wait(async () => {
+				const device = await crypto.getDeviceVerificationStatus(other, peer.deviceId);
+				return device?.signedByOwner && device.crossSigningVerified && (await crypto.getUserVerificationStatus(other)).isVerified();
+			});
+			await channel.guard();
+		},
 		async initiate() {
 			request = await crypto.requestDeviceVerification(other, peer.deviceId);
 			requireThat(request.transactionId && request.otherUserId === other);
@@ -81,24 +107,44 @@ async function start(account: Account, roomId: string, other: string) {
 			requireThat(await verified);
 			await wait(trusted);
 		},
-		async send(body: string) {
-			requireThat(await trusted());
-			const response = await client.sendTextMessage(roomId, body);
-			const wire = await client.fetchRoomEvent(roomId, response.event_id);
+		async send(index: number) {
+			const item = samples[index];
+			const id = item ? await channel.sendMedia(sample(index), item[0], "fixture", item[1]) : await channel.sendText("fixture-" + index);
+			const wire = await client.fetchRoomEvent(roomId, id);
 			requireThat(wire.type === EventType.RoomMessageEncrypted && wire.content?.algorithm === "m.megolm.v1.aes-sha2");
-			return response.event_id;
+			return id;
 		},
-		async receive(id: string, body: string) {
-			requireThat(await trusted());
+		async diagnose(id: string) {
+			const event = await wait(() => room.findEventById(id));
+			const ciphertext = event.isEncrypted() && event.getWireContent().algorithm === "m.megolm.v1.aes-sha2";
+			requireThat(ciphertext && event.getSender() === other && event.getRoomId() === roomId);
+			await client.decryptEventIfNeeded(event);
+			const shield = await crypto.getEncryptionInfoForEvent(event);
+			const failure = event.decryptionFailureReason;
+			const admitted = await channel.receive(id).then(r => r.body === "fixture--1", () => false);
+			return { ciphertext, admitted, trusted: await trusted(), guard: await channel.guard().then(() => true, () => false),
+				decrypted: !!event.getClearContent() && !event.isDecryptionFailure(), bodyMatches: event.getOriginalContent().body === "fixture--1",
+				missingSession: failure === DecryptionFailureCode.MEGOLM_UNKNOWN_INBOUND_SESSION_ID,
+				withheld: failure === DecryptionFailureCode.MEGOLM_KEY_WITHHELD || failure === DecryptionFailureCode.MEGOLM_KEY_WITHHELD_FOR_UNVERIFIED_DEVICE,
+				curveMatches: event.getSenderKey() === peer.curve25519, signingMatches: event.getClaimedEd25519Key() === peer.ed25519,
+				shieldClear: shield?.shieldColour === EventShieldColour.NONE, unsigned: shield?.shieldReason === EventShieldReason.UNSIGNED_DEVICE,
+				unverifiedIdentity: shield?.shieldReason === EventShieldReason.UNVERIFIED_IDENTITY,
+				remote: event.status === null, original: !event.isRedacted() && !event.isRelation("m.replace") };
+		},
+		async receive(id: string, index: number) {
 			const event = await wait(() => room.findEventById(id));
 			await client.decryptEventIfNeeded(event);
-			await wait(() => event.getContent().body === body);
-			requireThat(event.getSender() === other && event.isEncrypted() && !event.isDecryptionFailure() &&
-				event.getSenderKey() === peer.curve25519 && event.getClaimedEd25519Key() === peer.ed25519);
+			await wait(() => event.getType() === EventType.RoomMessage);
+			const result = await channel.receive(id);
+			const item = samples[index];
+			if (item) {
+				const expected = sample(index);
+				requireThat(result.msgtype === item[0] && result.bytes?.length === expected.length && result.bytes.every((v,i) => v === expected[i]));
+			} else requireThat(result.msgtype === "m.text" && result.body === "fixture-" + index && !result.bytes);
 		},
 		stop() { client.stopClient(); },
 	};
 	Object.assign(window, { fixture: api });
-	return { userId, deviceId, ...await crypto.getOwnDeviceKeys() };
+	return { identity, pin: await identityPin(identity) };
 }
 Object.assign(window, { start });
