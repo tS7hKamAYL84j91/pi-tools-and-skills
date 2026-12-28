@@ -70,6 +70,21 @@ async function call(owner = ownerFixture()) {
 	return { ...owner, stop, status, sent, live, receive, wire, WebSocket, drainAudio };
 }
 
+it("does not route a spoken confirmation to a replacement owner", async () => {
+	const route = sessionConsult(true);
+	const request = vi.fn(async () => ({ kind: "ask" as const, text: "Confirm?" }));
+	const work = () => ({ pending: () => true, reset() {}, request });
+	route.replace({ ...ownerFixture().consult, work });
+	const signal = new AbortController().signal;
+	const turn = route.binding.work!("generation", () => true);
+	turn.observeFinal!("Request voice task check status", signal);
+	await turn.request("Request voice task check status", "one", signal);
+	route.replace({ ...ownerFixture().consult, work });
+	turn.observeFinal!("Confirm voice task", signal);
+	expect(await turn.request("Confirm voice task", "two", signal)).toEqual({ reason: "consult_stale" });
+	expect(request).toHaveBeenCalledTimes(1);
+});
+
 it("keeps direct media through busy and switched owners but never forwards a clarification to a new owner", async () => {
 	const first = ownerFixture(), next = ownerFixture();
 	const route = sessionConsult();

@@ -1,7 +1,7 @@
 import type { Consultation, VoiceUpdate } from "./live-consult.js";
 
 // The call survives a session switch. An exchange never crosses one.
-export function sessionConsult() {
+export function sessionConsult(enableWork = false) {
 	let active: Consultation | undefined;
 	let offerLife = new AbortController();
 	let call: { update: VoiceUpdate; signal: AbortSignal } | undefined;
@@ -48,6 +48,31 @@ export function sessionConsult() {
 				},
 			};
 		},
+	};
+	if (enableWork) binding.work = (generation, admitted) => {
+		let owner: Consultation | undefined;
+		let work: ReturnType<NonNullable<Consultation["work"]>> | undefined;
+		return {
+			pending: () => !!work?.pending(),
+			reset() {
+				work?.reset();
+				owner = work = undefined;
+			},
+			observeFinal(text, signal) {
+				if (!work) {
+					owner = active;
+					const source = owner;
+					work = source?.work?.(generation, () => source === active && source.valid() && admitted());
+				}
+				if (owner === active) work?.observeFinal?.(text, signal);
+			},
+			async request(text, id, signal) {
+				const original = work;
+				if (!original || owner !== active || !owner?.valid()) return { reason: "consult_stale" };
+				const result = await original.request(text, id, signal);
+				return original === work && owner === active && owner.valid() ? result : { reason: "consult_stale" };
+			},
+		};
 	};
 	return {
 		binding,

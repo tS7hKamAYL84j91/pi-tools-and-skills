@@ -108,9 +108,10 @@ function mediaOptions(owner: EchoPins, lifetime: AbortController, status?: (stag
 
 /** Retain exactly one installer in the trusted launcher's module scope, never in project settings. */
 export function createPrivateCallHost(pins: EchoPins, authorize: AuthorizeLive, status: (stage: string) => void,
-	owner: Pick<ConsultOwner, "model" | "onCall"> & { current(id: string): boolean }) {
+	owner: Pick<ConsultOwner, "model" | "onCall"> & { current(id: string): boolean },
+	bindWork?: (pi: ExtensionAPI, ctx: ExtensionContext, pins: EchoPins, owner: ConsultOwner, signal: AbortSignal) => Consultation | undefined) {
 	const fixed = Object.freeze({ ...pins });
-	const route = sessionConsult();
+	const route = sessionConsult(!!bindWork);
 	const trusted = (c: ExtensionContext) => c.cwd === fixed.workspace && c.mode === "tui" && c.hasUI && c.isProjectTrusted();
 	let session: AbortController | undefined;
 	let media = new AbortController();
@@ -130,12 +131,14 @@ export function createPrivateCallHost(pins: EchoPins, authorize: AuthorizeLive, 
 			if (!trusted(ctx)) { media.abort(); return; }
 			const sessionId = ctx.sessionManager.getSessionId();
 			session = new AbortController();
-			route.replace(bindConsult(ctx, fixed.workspace, {
+			const origin: ConsultOwner = {
 				sessionId, model: owner.model, onCall: owner.onCall,
 				current() {
 					try { return owner.current(sessionId) === true; } catch { return false; }
 				},
-			}, session.signal));
+			};
+			route.replace(bindWork ? bindWork(pi, ctx, fixed, origin, session.signal) :
+				bindConsult(ctx, fixed.workspace, origin, session.signal));
 		}
 		pi.on("session_start", (_, ctx) => attach(ctx));
 		pi.on("session_tree", (_, ctx) => attach(ctx));
