@@ -1,4 +1,5 @@
 // In-memory Pi fixture: no tools, network, real accounts or external model.
+import { phases, kinds } from "./claim.ts";
 import {
 	createAgentSession,
 	createExtensionRuntime,
@@ -67,8 +68,10 @@ function answer(text: string, step: "text" | "image" | "voice") {
 	return "";
 }
 
-export async function openCheckSession(media: boolean | "voice" = false): Promise<CheckSession> {
-	const steps = media === "voice" ? ["voice"] as const : media ? ["image", "voice"] as const : ["text"] as const;
+export async function openCheckSession(media: boolean | "voice" | "coexist" = false): Promise<CheckSession> {
+	const steps: readonly (typeof kinds[number])[] = media === "coexist" ? phases.flatMap(() => kinds) :
+		media === "voice" ? ["voice"] : media ? ["image", "voice"] : ["text"];
+	const challenges = new Set<string>();
 	const mock = fauxProvider({
 		provider: "checkfaux",
 		api: "checkfaux",
@@ -121,7 +124,8 @@ export async function openCheckSession(media: boolean | "voice" = false): Promis
 	const deliver = async (id: string, text: string): Promise<string> => {
 		if (id !== sessionId) throw new Error("session id mismatch");
 		const step = steps[next];
-		if (!step || !answer(text, step) || !session.isIdle) return "";
+		if (!step || !answer(text, step) || !session.isIdle || challenges.has(text)) return "";
+		if (step === "text") challenges.add(text);
 		next++;
 		const before = exchangeCount(session.messages);
 		// Untrusted input: template/command expansion disabled.

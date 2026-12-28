@@ -3,12 +3,21 @@ import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readFi
 import { join } from "node:path";
 import assert from "node:assert/strict";
 
-type Binding = { roomId: string; self: string; peer: string; eventId: string };
+export const phases = ["before", "video", "audio", "after"] as const;
+export const kinds = ["text", "image", "voice"] as const;
+type Binding = { roomId: string; self: string; peer: string; eventId: string; phase?: typeof phases[number] };
 function claimInfo(directory: string, binding: Binding, kind: "text" | "image" | "voice") {
 	const dir = lstatSync(directory);
 	assert(dir.isDirectory() && dir.uid === process.getuid!() && !(dir.mode & 0o077));
-	const path = join(directory, kind === "text" ? "pi-check.claim" : `pi-${kind}.claim`);
-	const digest = createHash("sha256").update(JSON.stringify([binding.roomId, binding.self, binding.peer, binding.eventId])).digest("hex");
+	const fields = [binding.roomId, binding.self, binding.peer, binding.eventId];
+	let name = kind === "text" ? "pi-check.claim" : `pi-${kind}.claim`;
+	if (binding.phase) {
+		// Same event cannot be admitted again under a different phase or kind.
+		name = `event-${createHash("sha256").update(binding.eventId).digest("hex")}.claim`;
+		fields.push(binding.phase, kind);
+	}
+	const path = join(directory, name);
+	const digest = createHash("sha256").update(JSON.stringify(fields)).digest("hex");
 	return { path, digest, uid: dir.uid };
 }
 
@@ -22,7 +31,7 @@ export function verifyClaim(directory: string, binding: Binding, kind: "text" | 
 	} finally { closeSync(old); }
 }
 
-/** One challenge per kind. Reserve before Pi; an uncertain handoff is never retried. */
+/** Reserve before Pi; an uncertain handoff is never retried. */
 export function claim(directory: string, binding: Binding, kind: "text" | "image" | "voice" = "text"): boolean {
 	const { path, digest } = claimInfo(directory, binding, kind);
 	let fd: number;

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { existsSync, readdirSync } from "node:fs";
 import { createInterface } from "node:readline";
-import { claim, verifyClaim } from "./claim.ts";
+import { claim, verifyClaim, phases, kinds } from "./claim.ts";
 import { fixtureBrowser, homeserver } from "./host.ts";
 import { recognize } from "./speech.ts";
 import { openCheckSession } from "./pi-session.ts";
@@ -12,7 +12,8 @@ const lines = createInterface({ input: process.stdin });
 const input = lines[Symbol.asyncIterator]();
 const emit = (frame: object) => process.stdout.write(`${JSON.stringify(frame)}\n`);
 let gate = "start";
-const timeout = setTimeout(() => { emit({ type: "failed", gate, timeout: true }); process.exit(2); }, 240000);
+function expired(): never { emit({ type: "failed", gate, timeout: true }); process.exit(2); }
+let timeout = setTimeout(expired, 240000);
 async function read(type: string) {
 	const line = await input.next();
 	assert(!line.done && line.value.length < 16384);
@@ -23,17 +24,21 @@ async function read(type: string) {
 
 async function run() {
 	const { baseUrl, serverName, roomId, user, peerUserId, mode = "enroll", pin, prior } = await read("start");
-	assert(mode === "enroll" ? pin === undefined : ["verify", "media", "voice"].includes(mode) && typeof pin === "string" && /^[a-f0-9]{64}$/.test(pin));
+	const coexist = mode === "coexist";
+	const fresh = mode === "enroll" || coexist;
+	if (coexist) { clearTimeout(timeout); timeout = setTimeout(expired, 1200000); }
+	assert(fresh ? pin === undefined : ["verify", "media", "voice"].includes(mode) && typeof pin === "string" && /^[a-f0-9]{64}$/.test(pin));
 	assert(baseUrl === homeserver && roomId.startsWith("!") && peerUserId !== user.userId &&
 		[user.userId, peerUserId].every(id => id.endsWith(":" + serverName)) && user.deviceId && user.accessToken &&
 		Array.isArray(user.storageKey) && user.storageKey.length === 32 && user.storageKey.every((b: number) => Number.isInteger(b) && b >= 0 && b <= 255));
 	const profile = "/profiles/0";
-	assert((mode === "enroll") === (!existsSync(profile) || readdirSync(profile).length === 0));
+	assert(fresh === (!existsSync(profile) || readdirSync(profile).length === 0));
+	if (coexist) assert(!readdirSync("/profiles").some(name => name.endsWith(".claim")));
 	const voiceOnly = mode === "voice";
 	assert((mode === "media" || voiceOnly) === existsSync("/profiles/pi-check.claim"));
 	assert(voiceOnly === existsSync("/profiles/pi-image.claim") && !existsSync("/profiles/pi-voice.claim"));
 	gate = "pi-session";
-	const pi = await openCheckSession(voiceOnly ? "voice" : mode === "media");
+	const pi = await openCheckSession(coexist ? "coexist" : voiceOnly ? "voice" : mode === "media");
 	const sessionId = pi.sessionId;
 	try {
 		gate = "browser";
@@ -42,8 +47,8 @@ async function run() {
 		gate = "device";
 		const self = await first.start([user, roomId, peerUserId, pin]);
 		assert(await first.call("visibleDevice"));
-		gate = mode === "enroll" ? "first-bootstrap" : "existing-identity";
-		if (mode === "enroll") await first.call("bootstrap");
+		gate = fresh ? "first-bootstrap" : "existing-identity";
+		if (fresh) await first.call("bootstrap");
 		else { assert(self.pin === pin); await first.call("checkOwner"); }
 		emit({ type: "identity", identity: self.identity, pin: self.pin });
 		gate = "peer";
@@ -104,6 +109,50 @@ async function run() {
 		await verifyStep("confirm");
 		gate = "mutual-trust";
 		await first.call("strictTrust");
+		if (coexist) {
+			const accepted: { phase: typeof phases[number]; kind: typeof kinds[number]; eventId: string }[] = [];
+			const route = { roomId, self: self.pin, peer: identity.deviceId };
+			emit({ type: "phase-ready" });
+			for (const phase of phases) {
+				gate = `${phase}-begin`;
+				assert((await read("begin")).phase === phase);
+				for (const kind of kinds) {
+					gate = `${phase}-${kind}-receive`;
+					await first.call("armCheck");
+					emit({ type: "media-ready", phase, kind });
+					const msg = kind === "text" ? await first.call("checkMessage") : await first.call("checkMedia", kind);
+					gate = `${phase}-${kind}-decode`;
+					const observation = kind === "text" ? msg.text : kind === "image" ? `RGB ${msg.rgb.join(" ")}` : recognize(Buffer.from(Int16Array.from(msg.pcm).buffer));
+					gate = `${phase}-${kind}-claim`;
+					assert(typeof msg.id === "string" && msg.id.startsWith("$") && claim("/profiles", { ...route, eventId: msg.id, phase }, kind));
+					gate = `${phase}-${kind}-reply`;
+					const reply = await pi.deliver(sessionId, observation);
+					assert(reply && pi.count() === 2 * (accepted.length + 1));
+					await first.call("replyCheck", reply);
+					accepted.push({ phase, kind, eventId: msg.id });
+					emit({ type: "media-delivered", phase, kind });
+				}
+				emit({ type: "phase-complete", phase, count: 3 });
+			}
+			gate = "coexist-restart";
+			await first.close();
+			const resumed = await host.launch(profile);
+			const reopened = await resumed.start([user, roomId, peerUserId, self.pin]);
+			assert(reopened.pin === self.pin && await resumed.call("visibleDevice") && await resumed.call("bind", identity));
+			await resumed.call("strictTrust");
+			gate = "coexist-replay";
+			for (const { phase, kind, eventId } of accepted) {
+				assert(await resumed.call("replayCheck", eventId, kind) === eventId);
+				verifyClaim("/profiles", { ...route, eventId, phase }, kind);
+				assert(!claim("/profiles", { ...route, eventId, phase }, kind));
+			}
+			assert(accepted.length === 12 && pi.sessionId === sessionId && pi.count() === 24);
+			emit({ type: "reconnected", count: accepted.length, replayBlocked: true });
+			gate = "stop";
+			await read("stop");
+			await resumed.close();
+			return;
+		}
 		await first.call("armCheck");
 		gate = "challenge";
 		emit({ type: "ready" });

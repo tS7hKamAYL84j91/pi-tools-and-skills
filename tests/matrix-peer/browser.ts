@@ -27,7 +27,7 @@ async function start(account: Account, roomId: string, other: string, expected?:
 	const crypto = client.getCrypto()!;
 	let request: VerificationRequest | undefined, verifier: Verifier | undefined, verified: Promise<boolean> | undefined;
 	client.on(CryptoEvent.VerificationRequestReceived, req => { if (!request && req.otherUserId === other) request = req; });
-	await client.startClient({ initialSyncLimit: 20 });
+	await client.startClient({ initialSyncLimit: 64 });
 	await wait(() => client.getSyncState() === SyncState.Syncing && client.getSyncStateData()?.catchingUp === false && client.getRoom(roomId));
 	const room = client.getRoom(roomId)!;
 	async function checkRoom() {
@@ -210,6 +210,15 @@ async function start(account: Account, roomId: string, other: string, expected?:
 			requireThat(audio.sampleRate === 16000 && audio.numberOfChannels === 1 && audio.duration <= 10);
 			const pcm = Int16Array.from(audio.getChannelData(0), v => Math.round(Math.max(-1, Math.min(1, v)) * 32767));
 			return { id, pcm: Array.from(pcm) };
+		},
+		async replayCheck(id: string, kind: "text" | "image" | "voice") {
+			const expected = { text: "m.text", image: "m.image", voice: "m.audio" }[kind];
+			const event = await wait(() => room.findEventById(id));
+			requireThat(event.getSender() === other && event.getRoomId() === roomId && event.isEncrypted());
+			await client.decryptEventIfNeeded(event);
+			requireThat(!event.isDecryptionFailure() && event.getContent().msgtype === expected);
+			await channel.guard();
+			return event.getId();
 		},
 		async replyCheck(text: string) {
 			requireThat(/^PI-(ACK [0-9a-f]{32}|IMAGE (red|green|blue)|VOICE (24|25))$/.test(text));

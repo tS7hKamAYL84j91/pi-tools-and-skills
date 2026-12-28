@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { claim, verifyClaim } from "./matrix-peer/claim.ts";
+import { claim, verifyClaim, phases, kinds } from "./matrix-peer/claim.ts";
 import { openCheckSession } from "./matrix-peer/pi-session.ts";
 
 const HEX = "0123456789abcdef0123456789abcdef";
@@ -84,6 +84,30 @@ describe("pi check session", () => {
 			assert.equal(await session.deliver(session.sessionId, "twenty four"), "");
 			assert.equal(session.count(), 2);
 		} finally { session.close(); }
+	});
+
+	it("runs four ordered triplets on one Pi, denying prior event IDs across phases and fresh events with stale nonces", async () => {
+		const directory = mkdtempSync(join(tmpdir(), "pi-phases-"));
+		const pi = await openCheckSession("coexist");
+		const route = { roomId: "!room:fixture.invalid", self: "self", peer: "peer" };
+		const send = (text: string) => pi.deliver(pi.sessionId, text);
+		try {
+			for (const [index, phase] of phases.entries()) {
+				const nonce = String(index).repeat(32);
+				if (index) assert.equal(await send(`PI-CHECK ${"0".repeat(32)}`), "");
+				for (const kind of kinds) {
+					const binding = { ...route, phase, eventId: `$${phase}-${kind}` };
+					assert(claim(directory, binding, kind));
+					assert.equal(claim(directory, binding, kind), false);
+					assert.throws(() => claim(directory, { ...binding, phase: index ? "before" : "after" }, kind));
+				}
+				assert.equal(await send(`PI-CHECK ${nonce}`), `PI-ACK ${nonce}`);
+				assert.equal(await send("RGB 255 0 0"), "PI-IMAGE red");
+				assert.equal(await send("twenty four"), "PI-VOICE 24");
+			}
+			assert.equal(pi.count(), 24);
+			assert.equal(await send(`PI-CHECK ${HEX}`), "");
+		} finally { pi.close(); rmSync(directory, { recursive: true, force: true }); }
 	});
 
 	it("allows independent sessions", async () => {
