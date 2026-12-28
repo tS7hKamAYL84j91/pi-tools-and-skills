@@ -126,9 +126,11 @@ it("retries an older receipt while a newer outcome is unresolved", async () => {
 	await work.submit(proposal, signal, () => true);
 	await tick();
 	f.review.mockImplementationOnce(async verified => ({ decision: "approved", verified, workId: "next" }));
-	f.outcome.mockResolvedValueOnce(undefined);
+	f.outcome.mockResolvedValue(undefined);
 	await work.submit({ ...proposal, generation: "new" }, signal, () => true);
 	await tick();
+	expect(f.sendPrivate).toHaveBeenCalledOnce();
+	await work.flush();
 	expect(f.sendPrivate).toHaveBeenCalledTimes(2);
 	expect(f.sendPrivate.mock.calls[0]).toEqual(f.sendPrivate.mock.calls[1]);
 });
@@ -148,10 +150,90 @@ it("reruns settlement requested during an in-flight outcome lookup", async () =>
 	expect(f.sendPrivate).toHaveBeenCalledOnce();
 });
 
+it.each(["dispatch", "outcome", "owner drift"])("persists authoritative late %s without delivery to a replacement owner", async stage => {
+	const f = fixture();
+	let release!: () => void;
+	const hold = new Promise<void>(resolve => { release = resolve; });
+	const dispatch = vi.fn(async () => { if (stage !== "outcome") await hold; });
+	f.outcome.mockImplementation(async id => {
+		if (stage === "outcome") await hold;
+		return { id, status: "completed", text: "Verified late outcome" };
+	});
+	const first = openVoiceWork(scope, { ...f.policy, dispatch }, () => f.state.valid, f.inject);
+	cleanup.push(first.close);
+	expect(await first.submit(proposal, f.call.signal, () => true)).toBe("accepted");
+	await tick();
+	if (stage === "owner drift") f.state.valid = false;
+	else first.close();
+	const restored = { ...f.policy, outcome: vi.fn(async () => undefined) };
+	const other = openVoiceWork({ ...scope, sessionId: "other" }, restored, () => true, f.inject);
+	cleanup.push(other.close);
+	release();
+	await tick();
+	await other.flush();
+	expect(f.sendPrivate).not.toHaveBeenCalled();
+	first.close();
+	const same = openVoiceWork(scope, restored, () => true, f.inject);
+	cleanup.push(same.close);
+	await same.flush();
+	await same.flush();
+	expect(f.sendPrivate).toHaveBeenCalledExactlyOnceWith(scope, expect.stringMatching(/^voice-[a-f0-9]{64}$/), expect.stringContaining("Verified late outcome"));
+	expect(restored.outcome).not.toHaveBeenCalled();
+	expect(dispatch).toHaveBeenCalledOnce();
+	expect(f.inject).not.toHaveBeenCalled();
+});
+
+it("settles a slow dispatch once after the former three-second cutoff without polling or retry", async () => {
+	const f = fixture();
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+	try {
+		let release!: () => void;
+		const dispatch = vi.fn(() => new Promise<void>(resolve => { release = resolve; }));
+		const work = openVoiceWork(scope, { ...f.policy, dispatch }, () => true, f.inject);
+		cleanup.push(work.close);
+		await work.submit(proposal, f.call.signal, () => true);
+		await vi.advanceTimersByTimeAsync(10000);
+		expect(f.outcome).not.toHaveBeenCalled();
+		expect(f.sendPrivate).not.toHaveBeenCalled();
+		release();
+		await tick();
+		expect(f.sendPrivate).toHaveBeenCalledOnce();
+		expect(f.outcome).toHaveBeenCalledOnce();
+		expect(dispatch).toHaveBeenCalledOnce();
+	} finally { vi.useRealTimers(); }
+});
+
+it("delivers a late authoritative lookup even after an explicit flush timed out", async () => {
+	const f = fixture();
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+	try {
+		let release!: () => void;
+		const dispatch = vi.fn(() => new Promise<void>(resolve => { release = resolve; }));
+		f.outcome.mockImplementationOnce(async id => {
+			await new Promise(resolve => setTimeout(resolve, 4000));
+			return { id, status: "completed", text: "Verified late result" };
+		});
+		const work = openVoiceWork(scope, { ...f.policy, dispatch }, () => true, f.inject);
+		cleanup.push(work.close);
+		await work.submit(proposal, f.call.signal, () => true);
+		const pending = work.flush();
+		await vi.advanceTimersByTimeAsync(3001);
+		await pending;
+		expect(f.sendPrivate).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(1000);
+		release();
+		await tick();
+		expect(f.sendPrivate).toHaveBeenCalledOnce();
+		expect(f.outcome).toHaveBeenCalledOnce();
+		expect(dispatch).toHaveBeenCalledOnce();
+	} finally { vi.useRealTimers(); }
+});
+
 it("allows independent reconciliation even when dispatch acknowledgement stalls", async () => {
 	const f = fixture();
 	let release!: () => void;
 	const dispatch = vi.fn(() => new Promise<void>(resolve => { release = resolve; }));
+	f.sendPrivate.mockRejectedValue(new Error("lost ACK"));
 	const work = openVoiceWork(scope, { ...f.policy, dispatch }, () => true, f.inject);
 	cleanup.push(work.close);
 	await work.submit(proposal, new AbortController().signal, () => true);
@@ -159,6 +241,9 @@ it("allows independent reconciliation even when dispatch acknowledgement stalls"
 	expect(f.sendPrivate).toHaveBeenCalledOnce();
 	expect(dispatch).toHaveBeenCalledOnce();
 	release();
+	await tick();
+	expect(f.outcome).toHaveBeenCalledOnce();
+	expect(f.sendPrivate).toHaveBeenCalledOnce();
 });
 
 it("refuses additional work rather than starving receipts behind a full backlog", async () => {

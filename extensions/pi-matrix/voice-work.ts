@@ -60,7 +60,8 @@ export function openVoiceWork(scope: WorkScope, policy: WorkPolicy, current: () 
 		SELECT ?,?,? WHERE (SELECT count(*) FROM work WHERE scope=? AND delivered=0) < 32`);
 	const lookup = db.prepare("SELECT fingerprint FROM work WHERE id=? AND scope=?");
 	const running = db.prepare("SELECT id FROM work WHERE scope=? AND pending=1");
-	const finish = db.prepare("UPDATE work SET pending=0,receipt=? WHERE id=? AND scope=? AND pending=1");
+	const finishSQL = "UPDATE work SET pending=0,receipt=? WHERE id=? AND scope=? AND pending=1";
+	const finish = db.prepare(finishSQL);
 	const receipts = db.prepare("SELECT id,receipt FROM work WHERE scope=? AND delivered=0 AND pending=0 ORDER BY rowid LIMIT 32");
 	const ack = db.prepare("UPDATE work SET delivered=1,receipt=NULL WHERE id=? AND scope=?");
 	let closed = false;
@@ -75,24 +76,43 @@ export function openVoiceWork(scope: WorkScope, policy: WorkPolicy, current: () 
 		} catch { return; } finally { clearTimeout(timer); }
 	}
 
+	// An accepted job may outlive its Pi binding. Only resolve its original row, never rebind delivery.
+	async function resolve(id: string) {
+		const outcome = await policy.outcome(id);
+		if (outcome?.id !== id || !["completed", "submitted", "failed", "cancelled"].includes(outcome.status) || !bounded(outcome.text, 768)) return false;
+		const receipt = `Voice task ${id}: ${outcome.status} — ${outcome.text}`;
+		if (!closed) {
+			if (finish.run(receipt, id, key).changes && valid()) await deliver(id, receipt);
+			return;
+		}
+		if (!auditPrivateDirectory(directory).ok || lstatSync(directory).uid !== stat.uid) return false;
+		assertPrivateFileForRead(path);
+		const now = lstatSync(path);
+		if (now.dev !== stat.dev || now.ino !== stat.ino || now.uid !== stat.uid || now.nlink !== 1) return false;
+		const ledger = new DatabaseSync(path);
+		try { ledger.prepare(finishSQL).run(receipt, id, key); }
+		finally { ledger.close(); }
+	}
+
+	const delivering = new Set<string>();
+	async function deliver(id: string, body: string) {
+		if (!valid() || delivering.has(id)) return;
+		delivering.add(id);
+		try {
+			const txnId = "voice-" + id;
+			const response = await boundedCall(() => policy.sendPrivate(fixed, txnId, body));
+			if (valid() && response?.txnId === txnId && response.roomId === fixed.roomId && response.recipient === fixed.operator &&
+				bounded(response.eventId, 512) && /^\$\S+$/.test(response.eventId)) ack.run(id, key);
+		} finally { delivering.delete(id); }
+	}
+
 	async function settle() {
 		if (!valid()) return;
+		// Only an explicit flush retries previously unacknowledged receipts.
+		const retry = receipts.all(key);
 		const row = running.get(key);
-		if (row) {
-			const id = String(row.id);
-			const outcome = await boundedCall(() => policy.outcome(id));
-			if (!valid()) return;
-			if (outcome?.id === id && ["completed", "submitted", "failed", "cancelled"].includes(outcome.status) && bounded(outcome.text, 768)) {
-				finish.run(`Voice task ${id}: ${outcome.status} — ${outcome.text}`, id, key);
-			}
-		}
-		for (const item of receipts.all(key)) {
-			if (!valid()) return;
-			const txnId = "voice-" + item.id;
-			const response = await boundedCall(() => policy.sendPrivate(fixed, txnId, String(item.receipt)));
-			if (valid() && response?.txnId === txnId && response.roomId === fixed.roomId && response.recipient === fixed.operator &&
-				bounded(response.eventId, 512) && /^\$\S+$/.test(response.eventId)) ack.run(String(item.id), key);
-		}
+		if (row) await boundedCall(() => resolve(String(row.id)));
+		for (const item of retry) await deliver(String(item.id), String(item.receipt));
 	}
 	function flush() {
 		again = true;
@@ -134,7 +154,11 @@ export function openVoiceWork(scope: WorkScope, policy: WorkPolicy, current: () 
 			if (!live() || !reserve.run(id, key, fingerprint, key).changes) return "busy";
 			// Once reserved, hangup stops audio only. Never retry an uncertain dispatch.
 			const dispatch = async () => policy.dispatch ? policy.dispatch(id, proposal) : inject(id, proposal.request);
-			void boundedCall(dispatch).then(flush);
+			// Follow actual settlement, not a timeout. A separate flush can still reconcile stalled work.
+			void dispatch().catch(() => {}).then(async () => {
+				if (!closed && running.get(key)?.id !== id) return;
+				await resolve(id);
+			}).catch(() => { /* Keep the reservation pending for an explicit reconciliation. */ });
 			return "accepted";
 		},
 	};
