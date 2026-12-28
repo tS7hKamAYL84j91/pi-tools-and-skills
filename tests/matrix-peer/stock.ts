@@ -24,13 +24,15 @@ async function read(type: string) {
 
 async function run() {
 	const { baseUrl, serverName, roomId, user, peerUserId, mode = "enroll", pin, prior } = await read("start");
-	const completed = mode === "coexist-audio" ? 2 : mode === "coexist-resume" ? 1 : 0;
+	const rollback = mode === "old-before" || mode === "old-after";
+	const completed = mode === "coexist-audio" ? 2 : mode === "coexist-resume" || mode === "old-after" ? 1 : 0;
 	const resume = completed !== 0;
 	const triplet = mode === "teardown" ? teardownKinds : kinds;
-	const coexist = mode === "coexist" || mode === "teardown" || resume;
+	const coexist = mode === "coexist" || mode === "teardown" || rollback || resume;
+	const remaining = rollback ? [mode === "old-before" ? phases[0] : phases[3]] : phases.slice(completed);
 	const fresh = mode === "enroll" || (coexist && !resume);
 	if (coexist) { clearTimeout(timeout); timeout = setTimeout(expired, 1200000); }
-	assert(fresh ? pin === undefined : ["verify", "media", "voice", "coexist-resume", "coexist-audio"].includes(mode) && typeof pin === "string" && /^[a-f0-9]{64}$/.test(pin));
+	assert(fresh ? pin === undefined : ["verify", "media", "voice", "coexist-resume", "coexist-audio", "old-after"].includes(mode) && typeof pin === "string" && /^[a-f0-9]{64}$/.test(pin));
 	assert(baseUrl === homeserver && roomId.startsWith("!") && peerUserId !== user.userId &&
 		[user.userId, peerUserId].every(id => id.endsWith(":" + serverName)) && user.deviceId && user.accessToken &&
 		Array.isArray(user.storageKey) && user.storageKey.length === 32 && user.storageKey.every((b: number) => Number.isInteger(b) && b >= 0 && b <= 255));
@@ -130,7 +132,7 @@ async function run() {
 			}
 			const initial = accepted.length;
 			emit({ type: "phase-ready" });
-			for (const phase of phases.slice(completed)) {
+			for (const phase of remaining) {
 				gate = `${phase}-begin`;
 				assert((await read("begin")).phase === phase);
 				for (const kind of triplet) {
@@ -170,7 +172,7 @@ async function run() {
 				verifyClaim("/profiles", { ...route, eventId, phase }, kind);
 				assert(!claim("/profiles", { ...route, eventId, phase }, kind));
 			}
-			assert(accepted.length === 12 && pi.sessionId === sessionId && pi.count() === 2 * (accepted.length - initial));
+			assert(accepted.length === (rollback ? initial + 3 : 12) && pi.sessionId === sessionId && pi.count() === 2 * (accepted.length - initial));
 			emit({ type: "reconnected", count: accepted.length, replayBlocked: true });
 			gate = "stop";
 			await read("stop");

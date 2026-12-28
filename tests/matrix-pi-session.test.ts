@@ -198,6 +198,34 @@ describe("pi check session", () => {
 		} finally { pi.close(); rmSync(directory, { recursive: true, force: true }); }
 	});
 
+	it("keeps old-server claims across a cold rollback without delivering the first triplet twice", async () => {
+		const directory = mkdtempSync(join(tmpdir(), "pi-switch-"));
+		const route = { roomId: "!old:offline.invalid", self: "original", peer: "WEB" };
+		const before = { text: "$t", image: "$i", voice: "$v" };
+		try {
+			for (const phase of ["before", "after"] as const) {
+				const pi = await openCheckSession(`old-${phase}`);
+				try {
+					if (phase === "after") {
+						assert.throws(() => verifyPrior(directory, { ...route, roomId: "!new:offline.invalid" }, { before }, 1));
+						assert.equal(verifyPrior(directory, route, { before }, 1).length, 3);
+					}
+					assert.equal(pi.count(), 0);
+					for (const kind of kinds) assert(claim(directory, { ...route, phase, eventId: before[kind] + (phase === "before" ? "" : "2") }, kind));
+					const nonce = (phase === "before" ? "a" : "b").repeat(32);
+					assert.equal(await pi.deliver(pi.sessionId, `PI-CHECK ${nonce}`), `PI-ACK ${nonce}`);
+					assert.equal(await pi.deliver(pi.sessionId, "RGB 0 0 255"), "PI-IMAGE blue");
+					assert.equal(await pi.deliver(pi.sessionId, "twenty five"), "PI-VOICE 25");
+					assert.equal(await pi.deliver(pi.sessionId, `PI-CHECK ${"f".repeat(32)}`), "");
+					assert.equal(pi.count(), 6);
+				} finally { pi.close(); }
+			}
+			for (const phase of ["before", "after"] as const) for (const kind of kinds) {
+				assert.equal(claim(directory, { ...route, phase, eventId: before[kind] + (phase === "before" ? "" : "2") }, kind), false);
+			}
+		} finally { rmSync(directory, { recursive: true, force: true }); }
+	});
+
 	it("allows independent sessions", async () => {
 		const a = await openCheckSession();
 		const b = await openCheckSession();

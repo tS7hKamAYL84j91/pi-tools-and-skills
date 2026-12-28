@@ -72,8 +72,9 @@ export function acceptsObservation(text: string, kind: typeof kinds[number]): bo
 	return answer(text, kind) !== "";
 }
 
-export async function openCheckSession(media: boolean | "voice" | "coexist" | "coexist-resume" | "coexist-audio" | "teardown" = false): Promise<CheckSession> {
-	const steps: readonly (typeof kinds[number])[] = media === "teardown" ? phases.flatMap(() => teardownKinds.map(observationKind)) :
+export async function openCheckSession(media: boolean | "voice" | "coexist" | "coexist-resume" | "coexist-audio" | "teardown" | "old-before" | "old-after" = false): Promise<CheckSession> {
+	const steps: readonly (typeof kinds[number])[] = media === "old-before" || media === "old-after" ? kinds :
+		media === "teardown" ? phases.flatMap(() => teardownKinds.map(observationKind)) :
 		media === "coexist-audio" ? phases.slice(2).flatMap(() => kinds) :
 		media === "coexist-resume" ? phases.slice(1).flatMap(() => kinds) :
 		media === "coexist" ? phases.flatMap(() => kinds) :
