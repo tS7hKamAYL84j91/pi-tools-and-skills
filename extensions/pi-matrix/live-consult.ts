@@ -9,6 +9,7 @@ export interface ConsultOwner {
 	readonly sessionId: string;
 	readonly model: VoiceModelPin;
 	current(): boolean;
+	onCall?(update: VoiceUpdate, signal: AbortSignal): void;
 }
 
 type Answer = { kind: "answer" | "ask"; text: string };
@@ -53,6 +54,8 @@ function recent(ctx: ExtensionContext) {
 	return result.reverse();
 }
 
+export type VoiceUpdate = (text: string, cancelled: AbortSignal) => Promise<boolean>;
+
 export function bindConsult(ctx: ExtensionContext, workspace: string, owner: ConsultOwner, lifetime: AbortSignal) {
 	const { sessionId } = owner;
 	const pin = normalizeVoiceModelPin(owner.model);
@@ -68,10 +71,19 @@ export function bindConsult(ctx: ExtensionContext, workspace: string, owner: Con
 		pin.requestUrl !== GRAVITAS_PILOT_MODEL.requestUrl) return;
 	return {
 		valid,
+		offer(update: VoiceUpdate, signal: AbortSignal) {
+			if (valid() && !signal.aborted) owner.onCall?.(update, signal);
+		},
+		update(text: string) {
+			if (!valid() || !ctx.isIdle() || ctx.hasPendingMessages() || !plain(text, 512) || sensitive.test(text)) return;
+			const leaf = manager.getLeafId();
+			return () => valid() && manager.getLeafId() === leaf && ctx.isIdle() && !ctx.hasPendingMessages();
+		},
 		open() {
 			let exchange: Exchange | undefined;
 			let origin: string | null | undefined;
 			return {
+				awaiting: () => !!exchange && exchange.until > Date.now(),
 				begin() { if (origin === undefined) origin = manager.getLeafId(); },
 				reset() { exchange = undefined; origin = undefined; },
 				current: () => valid() && origin === manager.getLeafId() && ctx.isIdle() && !ctx.hasPendingMessages(),

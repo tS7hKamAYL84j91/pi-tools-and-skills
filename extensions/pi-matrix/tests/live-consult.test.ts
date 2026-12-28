@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { bindConsult } from "../live-consult.js";
+import { bindConsult, type VoiceUpdate } from "../live-consult.js";
 import { openConversation } from "../live-conversation.js";
 import { GRAVITAS_PILOT_MODEL } from "../voice-gravitas-pilot.js";
 
@@ -36,11 +36,13 @@ function ownerFixture() {
 			] }),
 		},
 	};
-	const pin = { sessionId: "original", model: { ...GRAVITAS_PILOT_MODEL }, current: () => state.current };
+	const offered: { update: VoiceUpdate; signal: AbortSignal }[] = [];
+	const pin = { sessionId: "original", model: { ...GRAVITAS_PILOT_MODEL }, current: () => state.current,
+		onCall: (update: VoiceUpdate, signal: AbortSignal) => offered.push({ update, signal }) };
 	const bind = () => bindConsult(ctx as unknown as ExtensionContext, "/workspace", pin, lifetime.signal);
 	const consult = bind();
 	if (!consult) throw Error("missing fixture binding");
-	return { state, ctx, lifetime, pin, bind, consult, streamSimple, stream };
+	return { state, ctx, lifetime, pin, bind, consult, streamSimple, stream, offered };
 }
 
 async function call(owner = ownerFixture()) {
@@ -54,16 +56,17 @@ async function call(owner = ownerFixture()) {
 	}
 	const wire = new Fake();
 	const WebSocket = vi.fn(function () { return wire; });
+	const drainAudio = vi.fn(async () => {});
 	const live = openConversation({ authorize: async () => ({ apiKey: "offline", expiresAt: Date.now() + 640000 }),
 		WebSocket: WebSocket as never, consult: owner.consult, status }, "generation", {
-		signal: stop.signal, verify() {}, capture: async () => {}, clear() {}, drainAudio: async () => {}, ready() {}, failed() {},
+		signal: stop.signal, verify() {}, capture: async () => {}, clear() {}, drainAudio, ready() {}, failed() {},
 	});
 	const receive = (message: object) => wire.emit("message", Buffer.from(JSON.stringify(message)));
 	await tick();
 	wire.emit("open");
 	receive({ setupComplete: {} });
 	await tick();
-	return { ...owner, stop, status, sent, live, receive, wire, WebSocket };
+	return { ...owner, stop, status, sent, live, receive, wire, WebSocket, drainAudio };
 }
 
 it("correlates two spoken turns to a single originating context and returns only the question and final answer", async () => {
@@ -181,6 +184,64 @@ it("drops clarification authority on late cancellation after the question was re
 	await tick();
 	expect(f.streamSimple).toHaveBeenCalledOnce();
 	expect(f.sent.join("")).not.toContain(answer);
+	f.stop.abort();
+});
+
+it("exposes a single-call update capability without automatic delivery or caller request", async () => {
+	const owner = ownerFixture();
+	const f = await call(owner);
+	const first = f.offered[0];
+	if (!first) throw new Error("missing owner callback");
+	const signal = new AbortController().signal;
+	await vi.advanceTimersByTimeAsync(1000);
+	expect(f.sent).toHaveLength(1);
+	expect(await first.update("Status is green.", signal)).toBe(true);
+	expect(JSON.parse(JSON.parse(f.sent[1] ?? "{}").realtimeInput.text)).toEqual({ type: "owner_status_update", text: "Status is green." });
+	expect(await first.update("No overlap.", signal)).toBe(false);
+	expect(f.streamSimple).not.toHaveBeenCalled();
+	f.stop.abort();
+	expect(first.signal.aborted).toBe(true);
+	const next = await call(owner);
+	await vi.advanceTimersByTimeAsync(1000);
+	expect(await first.update("Old call", signal)).toBe(false);
+	expect(next.sent).toHaveLength(1);
+	next.stop.abort();
+});
+
+it.each([1, 500, 900])("does not overtake an unacknowledged microphone turn (%i)", async level => {
+	const f = await call();
+	const first = f.offered[0];
+	if (!first) throw new Error("missing owner callback");
+	const signal = new AbortController().signal;
+	f.live.input(new Int16Array(320).fill(level));
+	await vi.advanceTimersByTimeAsync(1000);
+	expect(await first.update("Do not overtake", signal)).toBe(false);
+	f.receive({ serverContent: { turnComplete: true } });
+	await vi.advanceTimersByTimeAsync(1000);
+	expect(await first.update("After a settled turn", signal)).toBe(true);
+	f.stop.abort();
+});
+
+it.each(["interrupt", "cancel", "hangup", "voice", "leaf", "session", "model", "deadline"])("drops an owner update during playout drain: %s", async reason => {
+	const f = await call();
+	const first = f.offered[0];
+	if (!first) throw new Error("missing owner callback");
+	const cancellation = new AbortController();
+	await vi.advanceTimersByTimeAsync(1000);
+	let release!: () => void;
+	f.drainAudio.mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; }));
+	const pending = first.update("Only this call.", cancellation.signal);
+	if (reason === "interrupt") f.receive({ serverContent: { interrupted: true } });
+	if (reason === "cancel") cancellation.abort();
+	if (reason === "hangup") f.stop.abort();
+	if (reason === "voice") f.live.input(new Int16Array(320).fill(900));
+	if (reason === "leaf") f.state.leaf = "different";
+	if (reason === "session") f.state.session = "different";
+	if (reason === "model") f.ctx.model.id = "different";
+	if (reason === "deadline") await vi.advanceTimersByTimeAsync(2001);
+	release();
+	expect(await pending).toBe(false);
+	expect(f.sent.join("")).not.toContain("Only this call");
 	f.stop.abort();
 });
 

@@ -58,6 +58,36 @@ export function openConversation(live: Conversation, generation: string, port: P
 	const status = (stage: string) => { try { live.status?.(stage); } catch { /* diagnostics only */ } };
 	let timer = setTimeout(() => fail("setup"), 10000);
 	const consultation = live.consult && consultTurn(live.consult, life.signal, send, status, () => fail("send"));
+	let boundary = true, revision = 0, quietAfter = Date.now() + 750, updating = false;
+	function activity() {
+		revision++;
+		quietAfter = Date.now() + 750;
+	}
+	async function update(text: string, cancelled: AbortSignal) {
+		if (updating) return false;
+		updating = true;
+		const until = Date.now() + 2000;
+		const timeout = new AbortController();
+		const deadline = setTimeout(() => timeout.abort(), 2000);
+		const at = revision;
+		const idle = () => !cancelled.aborted && !stopped && listening && at === revision && boundary &&
+			!consultation?.busy() && !playing && !trimming && !tail.length && Date.now() >= quietAfter;
+		try {
+			if (!idle()) return false;
+			const valid = live.consult?.update(text);
+			if (!valid) return false;
+			const signal = AbortSignal.any([life.signal, cancelled, timeout.signal]);
+			if (signal.aborted) return false;
+			await Promise.race([port.drainAudio(), new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }))]);
+			if (signal.aborted || Date.now() >= until || !idle() || !valid()) { status("update_cancelled"); return false; }
+			boundary = false;
+			try { send({ realtimeInput: { text: JSON.stringify({ type: "owner_status_update", text }) } }); }
+			catch { fail("send"); return false; }
+			status("update_sent");
+			return true;
+		} catch { status("update_cancelled"); return false; }
+		finally { clearTimeout(deadline); updating = false; }
+	}
 	function requireLive(ok: unknown, reason: Failure): asserts ok {
 		if (!ok) {
 			fail(reason);
@@ -167,6 +197,8 @@ export function openConversation(live: Conversation, generation: string, port: P
 			check(isPlainObject(message));
 			if ("error" in message) return fail("provider");
 			if ("toolCall" in message || "toolCallCancellation" in message) {
+				activity();
+				boundary = false;
 				if (!listening || !consultation?.tool(message)) fail("tool");
 				return;
 			}
@@ -182,6 +214,8 @@ export function openConversation(live: Conversation, generation: string, port: P
 					timer = setTimeout(() => fail("limit"), expiresAt - Date.now());
 					port.ready();
 					status("live_ready");
+					activity();
+					try { live.consult?.offer(update, life.signal); } catch { status("update_cancelled"); }
 				}).catch(() => fail("cue"));
 				return;
 			}
@@ -189,6 +223,8 @@ export function openConversation(live: Conversation, generation: string, port: P
 			if (!("serverContent" in message)) return;
 			const content = message.serverContent;
 			check(isPlainObject(content) && listening);
+			activity();
+			boundary = content.turnComplete === true;
 			if (content.interrupted === true) {
 				consultation?.cancel();
 				trimming = false;
@@ -257,6 +293,8 @@ export function openConversation(live: Conversation, generation: string, port: P
 			if (stopped || !listening) return;
 			try {
 				requireLive(samples.length === 320, "media");
+				// Never infer a new turn boundary from silence while provider events may still be in flight.
+				if (consultation && samples.some(sample => sample !== 0)) { boundary = false; activity(); }
 				const pcm = Buffer.alloc(640);
 				for (let i = 0; i < samples.length; i++) pcm.writeInt16LE(samples[i] ?? 0, i * 2);
 				send({ realtimeInput: { audio: { mimeType: "audio/pcm;rate=16000", data: pcm.toString("base64") } } });
