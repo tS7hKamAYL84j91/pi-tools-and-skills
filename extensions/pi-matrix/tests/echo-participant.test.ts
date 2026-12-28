@@ -75,6 +75,18 @@ it("echoes a bounded 20ms mono frame after DTLS/SRTP; stops on peer drift and cl
 	expect(timeout).not.toHaveBeenCalled();
 });
 
+it("reports readiness but no timeout on a successful stream and normal hangup", async () => {
+	const f = fixture();
+	const stop = new AbortController();
+	const ready = vi.fn(), timeout = vi.fn();
+	const done = echoParticipant(join, f.sdk, 3, stop.signal, Date.now() + 12000, ready, timeout);
+	await vi.waitFor(() => expect(f.frames).toHaveLength(2));
+	stop.abort();
+	expect(await done).toBe(true);
+	expect(ready).toHaveBeenCalledOnce();
+	expect(timeout).not.toHaveBeenCalled();
+});
+
 it.each([
 	"wait_connect", "wait_room_sid", "wait_peer", "wait_mic", "wait_subscribe", "wait_publish", "wait_silence", "wait_stats",
 	"wait_both", "wait_both_dtls", ...["tx", "rx"].flatMap(side => ["dtls", "cipher", "rtp", "link", "other_list"].map(gap => `wait_${side}_${gap}`)),

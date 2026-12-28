@@ -660,7 +660,7 @@ it.each(["prior-call receipt", "wrong authenticated device", "expired receipt", 
 	expect(f.issueGrant).not.toHaveBeenCalled();
 });
 
-it.each(["two calls", "missing state", "stale state", "catching up", "wrong device", "video", "wrong slot", "rate limited", "bad token", "expired", "no join", "leave failed", "later hydration"])(
+it.each(["two calls", "missing state", "stale state", "catching up", "wrong device", "video", "wrong slot", "rate limited", "bad token", "expired", "no join", "leave failed", "later hydration", "startup timeout"])(
 	"sole synced owner echo: %s", async scenario => {
 		const f = fixture({ trustedLocalSfu: LOCAL_SFU }, null);
 		f.adapter?.close();
@@ -710,12 +710,28 @@ it.each(["two calls", "missing state", "stale state", "catching up", "wrong devi
 		});
 		cleanups.push(() => { vi.unstubAllGlobals(); });
 		const auth = new AbortController();
-		const media = vi.spyOn(echo, "echoParticipant").mockImplementation(async (_join, _sdk, _dtls, signal) =>
+		const media = vi.spyOn(echo, "echoParticipant");
+		if (scenario !== "startup timeout") media.mockImplementation(async (_join, _sdk, _dtls, signal) =>
 			new Promise(resolve => signal.addEventListener("abort", () => resolve(true), { once: true })));
+		// Real echo state machine and status sink; only the remote participant is absent.
+		const sdk = {
+			RoomEvent: new Proxy({}, { get: (_, name) => name }), ConnectionState: { CONN_CONNECTED: 1 },
+			Room: class extends EventEmitter {
+				localParticipant = { identity: msc4195MediaPeer(BOT, BOT + ":VOICE"), sid: "local", trackPublications: new Map() };
+				remoteParticipants = new Map();
+				name = LOCAL_SFU.sfuRoom;
+				serverUrl = LOCAL_SFU.sfuUrl;
+				isRecording = false;
+				connectionState = 1;
+				async connect() {}
+				async getSid() { return "room"; }
+				async disconnect() {}
+			},
+		} as unknown as EchoOptions["sdk"];
 		const status = vi.fn();
 		const close = attachPrivateEcho(f.client, config, { bot: BOT, phone: scenario === "wrong device" ? PHONE : undefined, operator: JIM, roomId: ROOM,
 			sfuUrl: LOCAL_SFU.sfuUrl, serverName: "pilot.example.invalid", endpoint: "v1", signal: auth.signal,
-			sessionId: "fixture", dtlsConnected: 3, sdk: {} as EchoOptions["sdk"], status, trust: "private-synapse-account" });
+			sessionId: "fixture", dtlsConnected: 3, sdk, status, trust: "private-synapse-account" });
 		cleanups.push(close);
 		await flush();
 		expect(f.client.store.getSyncToken()).toBe("saved");
@@ -734,7 +750,7 @@ it.each(["two calls", "missing state", "stale state", "catching up", "wrong devi
 		expect(started).not.toHaveBeenCalled();
 		expect(stopped).not.toHaveBeenCalled();
 		if (scenario === "rate limited") await waitFor(() => expect(requests).toHaveLength(2));
-		if (scenario !== "two calls" && scenario !== "leave failed" && scenario !== "later hydration") {
+		if (scenario !== "two calls" && scenario !== "leave failed" && scenario !== "later hydration" && scenario !== "startup timeout") {
 			expect(requests).toHaveLength(scenario === "rate limited" ? 2 : ["bad token", "expired", "no join"].includes(scenario) ? 1 : 0);
 			expect(publish).not.toHaveBeenCalled();
 			expect(media).not.toHaveBeenCalled();
@@ -749,6 +765,15 @@ it.each(["two calls", "missing state", "stale state", "catching up", "wrong devi
 			expect(media).toHaveBeenCalledTimes(n - 1);
 			f.completeSync("join" + n);
 			await waitFor(() => expect(media).toHaveBeenCalledTimes(n));
+			if (scenario === "startup timeout") {
+				await vi.advanceTimersByTimeAsync(12000);
+				await waitFor(() => expect(status).toHaveBeenCalledWith("retired"));
+				const stages = status.mock.calls.map(([stage]) => stage as string);
+				expect(stages.filter(stage => stage.startsWith("wait_") || stage === "media_failed" || stage === "retired"))
+					.toEqual(["wait_peer", "media_failed", "retired"]);
+				expect(stages).not.toContain("media_ready");
+				break;
+			}
 			member(JIM, n === 1 ? PHONE : "SECOND", "$gone" + n, true);
 			session.memberships = await MatrixRTCSession.sessionMembershipsForSlot(f.room, { application: "m.call", id: "ROOM" });
 			f.completeSync("hangup" + n);
@@ -766,6 +791,7 @@ it.each(["two calls", "missing state", "stale state", "catching up", "wrong devi
 			}
 		}
 		await close();
+		if (scenario !== "startup timeout") expect(status).not.toHaveBeenCalledWith(expect.stringMatching(/^wait_/));
 		expect(stopped).not.toHaveBeenCalled();
 	});
 
