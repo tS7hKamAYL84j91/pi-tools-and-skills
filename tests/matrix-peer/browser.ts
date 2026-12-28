@@ -49,6 +49,31 @@ async function start(account: Account, roomId: string, other: string, expected?:
 			const { devices } = await client.getDevices();
 			return devices.length === 1 && devices[0]?.device_id === account.deviceId;
 		},
+		async unsignedExtra(original: Identity, extra: Identity) {
+			requireThat(original.userId === other && extra.userId === other && original.deviceId !== extra.deviceId);
+			await wait(async () => {
+				const devices = (await crypto.getUserDeviceInfo([other], true)).get(other);
+				if (devices?.size !== 2) return false;
+				for (const pin of [original, extra]) {
+					const device = devices.get(pin.deviceId);
+					requireThat(device?.getIdentityKey() === pin.curve25519 && device.getFingerprint() === pin.ed25519);
+				}
+				return true;
+			});
+			const owner = await crypto.getDeviceVerificationStatus(other, original.deviceId);
+			const unsigned = await crypto.getDeviceVerificationStatus(other, extra.deviceId);
+			requireThat(owner?.signedByOwner && owner.crossSigningVerified && owner.isVerified());
+			requireThat(unsigned && !unsigned.isVerified() && !unsigned.signedByOwner && !unsigned.crossSigningVerified);
+			channel = bindEncryptedRoom(client, roomId, identity, original, 1024 * 1024);
+			return api.blocked();
+		},
+		async unsignedSelf(original: Identity, expected: Identity) {
+			const devices = (await client.getDevices()).devices;
+			requireThat(devices.length === 2 && [original, identity].every(p => devices.some(d => d.device_id === p.deviceId)));
+			requireThat(expected.userId === other && await matchesDevice(client, expected));
+			channel = bindEncryptedRoom(client, roomId, identity, expected, 1024 * 1024);
+			return api.blocked();
+		},
 		async bind(expected: Identity) {
 			requireThat(expected.userId === other);
 			peer = expected;

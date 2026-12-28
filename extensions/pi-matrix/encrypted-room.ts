@@ -69,7 +69,7 @@ export function bindEncryptedRoom(client: MatrixClient, roomId: string, identity
 	requireThat(Number.isSafeInteger(maxBytes) && maxBytes > 0 && maxBytes <= 32 * 1024 * 1024);
 	room.setBlacklistUnverifiedDevices(true);
 	async function guard() {
-		requireThat(await matchesDevice(client, self) && await matchesDevice(client, peer));
+		if (!await matchesDevice(client, self) || !await matchesDevice(client, peer)) throw new UnverifiedPeer();
 		const device = await crypto.getDeviceVerificationStatus(peer.userId, peer.deviceId);
 		if (!device?.isVerified() || !device.signedByOwner || !device.crossSigningVerified ||
 			!(await crypto.getUserVerificationStatus(peer.userId)).isVerified() || !await crypto.isCrossSigningReady() ||
