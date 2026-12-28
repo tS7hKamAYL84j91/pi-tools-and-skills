@@ -116,6 +116,37 @@ it("an explicit partial after finalization cancels an outstanding answer", async
 	f.stop.abort();
 });
 
+it.each(["timeout", "cancel", "interrupt", "undispatched"])("never assigns a late final from %s to a later tool ID", async mode => {
+	const f = await call();
+	f.receive(tool("a"));
+	if (mode === "timeout") await vi.advanceTimersByTimeAsync(4001);
+	if (mode === "cancel") f.receive({ toolCallCancellation: { ids: ["a"] } });
+	if (mode === "interrupt") f.receive({ serverContent: { interrupted: true } });
+	if (mode === "undispatched") {
+		vi.setSystemTime(Date.now() + 4001);
+		f.receive(spoken(question));
+	}
+	f.receive({ serverContent: { turnComplete: true } });
+	f.receive(spoken(question));
+	f.receive(tool("b"));
+	await tick();
+	expect(f.streamSimple).not.toHaveBeenCalled();
+	expect(f.status).toHaveBeenCalledWith("consult_stale");
+	expect(f.wire.terminate).not.toHaveBeenCalled();
+	f.stop.abort();
+});
+
+it("refuses a late model answer before timeout callback dispatch", async () => {
+	const f = await call();
+	f.receive(spoken(question));
+	f.receive(tool("id"));
+	vi.setSystemTime(Date.now() + 15001);
+	await tick();
+	expect(f.status).toHaveBeenCalledWith("consult_timeout");
+	expect(f.sent.join("")).not.toContain(answer);
+	f.stop.abort();
+});
+
 it("accepts delayed explicit finalization, never timing, as the trigger", async () => {
 	const f = await call();
 	f.receive(tool("id"));

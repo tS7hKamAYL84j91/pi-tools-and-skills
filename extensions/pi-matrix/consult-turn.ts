@@ -19,13 +19,14 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 	const exchange = binding.open();
 	const seen = new Set<string>();
 	let transcript = "", finished = false, asked = false, awaitingQuestion = false;
-	let received = false, partial = false;
+	let received = false, partial = false, ambiguous = false;
 	let lastId: string | undefined;
-	let pending: { id: string; abort: AbortController; timer: ReturnType<typeof setTimeout>; running: boolean } | undefined;
+	let pending: { id: string; abort: AbortController; timer: ReturnType<typeof setTimeout>; running: boolean; until: number } | undefined;
 	function cancel() {
 		const request = pending;
 		pending = undefined;
 		if (request) {
+			if (!request.running) ambiguous = true;
 			clearTimeout(request.timer);
 			request.abort.abort();
 			status("consult_cancelled");
@@ -39,6 +40,8 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 
 	function respond(request: NonNullable<typeof pending>, result: ConsultationResult) {
 		if (signal.aborted || pending !== request) return;
+		if (!request.running) ambiguous = true;
+		else if (Date.now() >= request.until) result = { reason: "consult_timeout" };
 		pending = undefined;
 		clearTimeout(request.timer);
 		request.abort.abort();
@@ -54,10 +57,18 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 			status(answer ? (awaitingQuestion ? "consult_question" : "consult_answer") : "consult_unavailable");
 		} catch { failed(); }
 	}
+	function noFinal() : ConsultationResult {
+		return { reason: !received ? "consult_no_transcript" :
+			partial ? "consult_partial" : !transcript.trim() ? "consult_empty" : "consult_no_final" };
+	}
 	function run() {
 		const request = pending;
-		if (!request || !finished || request.running) return;
+		if (!request || request.running) return;
+		if (ambiguous) return respond(request, { reason: "consult_stale" });
+		if (Date.now() >= request.until) return respond(request, noFinal());
+		if (!finished) return;
 		request.running = true;
+		request.until = Date.now() + 15000;
 		clearTimeout(request.timer);
 		request.timer = setTimeout(() => respond(request, { reason: "consult_timeout" }), 15000);
 		status("consult_started");
@@ -87,10 +98,8 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 			lastId = call.id;
 			seen.add(call.id);
 			asked = true;
-			const request = { id: call.id, abort: new AbortController(), running: false,
-				// Input transcription can lag the tool call. Waiting is never evidence of finality.
-				timer: setTimeout(() => respond(request, { reason: !received ? "consult_no_transcript" :
-					partial ? "consult_partial" : !transcript.trim() ? "consult_empty" : "consult_no_final" }), 4000) };
+			const request = { id: call.id, abort: new AbortController(), running: false, until: Date.now() + 4000,
+				timer: setTimeout(() => respond(request, noFinal()), 4000) };
 			pending = request;
 			run();
 			return true;
@@ -100,6 +109,9 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 				const input = content.inputTranscription;
 				if (!isPlainObject(input) || (input.text !== undefined && typeof input.text !== "string") ||
 					(input.finished !== undefined && typeof input.finished !== "boolean")) return false;
+				if (pending && !pending.running && Date.now() >= pending.until) respond(pending, noFinal());
+				// Gemini supplies no utterance ID. Never attach an unresolved turn's late final to another request.
+				if (ambiguous) return true;
 				if (finished && (input.text || input.finished === false)) cancel();
 				received = true;
 				partial ||= input.finished === false;
