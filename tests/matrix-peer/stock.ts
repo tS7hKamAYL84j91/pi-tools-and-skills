@@ -82,6 +82,7 @@ async function run() {
 			}
 		}
 		await verifyStep("initiate");
+		emit({ type: "initiated", pendingClear: true, requestStarted: true });
 		gate = "sas-compare";
 		const sas = await verifyStep("compare", true, true);
 		assert(Array.isArray(sas));
