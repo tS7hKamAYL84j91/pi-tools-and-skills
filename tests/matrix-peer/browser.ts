@@ -38,6 +38,7 @@ async function start(account: Account, roomId: string, other: string, expected?:
 	await checkRoom();
 	let peer: Identity;
 	let channel: ReturnType<typeof bindEncryptedRoom>;
+	let baseline: Set<string | undefined> | undefined;
 	async function trusted() {
 		await checkRoom();
 		requireThat(await matchesDevice(client, peer));
@@ -64,7 +65,7 @@ async function start(account: Account, roomId: string, other: string, expected?:
 			const unsigned = await crypto.getDeviceVerificationStatus(other, extra.deviceId);
 			requireThat(owner?.signedByOwner && owner.crossSigningVerified && owner.isVerified());
 			requireThat(unsigned && !unsigned.isVerified() && !unsigned.signedByOwner && !unsigned.crossSigningVerified);
-			channel = bindEncryptedRoom(client, roomId, identity, original, 1024 * 1024);
+			channel ??= bindEncryptedRoom(client, roomId, identity, original, 1024 * 1024);
 			return api.blocked();
 		},
 		async unsignedSelf(original: Identity, expected: Identity) {
@@ -122,13 +123,14 @@ async function start(account: Account, roomId: string, other: string, expected?:
 			requireThat(req.transactionId === tx && req.otherUserId === other && req.otherDeviceId === peer.deviceId && !req.isSelfVerification);
 			await req.accept();
 		},
-		async compare(initiator: boolean) {
+		async compare(initiator: boolean, preferEmoji = false) {
 			const req = request!;
 			if (initiator) await wait(() => req.phase === VerificationPhase.Ready);
 			verifier = initiator ? await req.startVerification("m.sas.v1") : await wait(() => req.verifier);
 			requireThat(req.otherUserId === other && req.otherDeviceId === peer.deviceId);
 			verified = verifier.verify().then(() => true, () => false);
 			const sas = await wait(() => verifier?.getShowSasCallbacks());
+			if (preferEmoji && sas.sas.emoji?.length === 7) return sas.sas.emoji.map(pair => pair[0]);
 			requireThat(sas.sas.decimal?.length === 3);
 			return sas.sas.decimal;
 		},
@@ -136,6 +138,26 @@ async function start(account: Account, roomId: string, other: string, expected?:
 			await verifier!.getShowSasCallbacks()!.confirm();
 			requireThat(await verified);
 			await wait(trusted);
+		},
+		async armCheck() {
+			await channel.guard();
+			baseline = new Set(room.getLiveTimeline().getEvents().map(e => e.getId()));
+		},
+		async checkMessage(replayId?: string) {
+			requireThat(replayId || baseline);
+			const event = await wait(() => replayId ? room.findEventById(replayId) : room.getLiveTimeline().getEvents().find(e =>
+				!baseline!.has(e.getId()) && e.getSender() === other && e.isEncrypted() && e.getType() === EventType.RoomMessage &&
+				e.getContent().msgtype === "m.text" && /^PI-CHECK [0-9a-f]{32}$/.test(e.getContent().body ?? "")));
+			const id = event.getId();
+			requireThat(id && (replayId || Math.abs(Date.now() - event.getTs()) < 30000));
+			const message = await channel.receive(id);
+			requireThat(message.msgtype === "m.text" && /^PI-CHECK [0-9a-f]{32}$/.test(message.body));
+			return { id, text: message.body };
+		},
+		async replyCheck(text: string) {
+			requireThat(/^PI-ACK [0-9a-f]{32}$/.test(text));
+			const event = await client.fetchRoomEvent(roomId, await channel.sendText(text));
+			requireThat(event.type === EventType.RoomMessageEncrypted && event.content?.algorithm === "m.megolm.v1.aes-sha2");
 		},
 		async send(index: number) {
 			const item = samples[index];

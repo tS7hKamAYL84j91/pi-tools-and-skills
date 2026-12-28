@@ -1,13 +1,9 @@
 // Run by the disposable fixture owner, never with live credentials. Print gates only.
-import { createHash, X509Certificate } from "node:crypto";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { createRequire } from "node:module";
-import { connect } from "node:tls";
-import { once } from "node:events";
+import { existsSync, readdirSync } from "node:fs";
+import { fixtureBrowser, homeserver } from "./host.ts";
 import { isDeepStrictEqual } from "node:util";
 import assert from "node:assert/strict";
 
-const homeserver = "https://sfu.fixture.invalid:8444", origin = "https://web.fixture.invalid";
 type User = { userId: string; deviceId: string; accessToken: string; storageKey: number[] };
 type Checkpoint = { identities: [string, string]; oldEventId: string; mediaEventIds: string[] };
 let gate = "input";
@@ -27,39 +23,13 @@ async function run() {
 		validId(checkpoint.oldEventId) && checkpoint.mediaEventIds.length === (phase === "diagnose" || phase === "unsigned" ? 0 : 4) && checkpoint.mediaEventIds.every(validId) &&
 		new Set([checkpoint.oldEventId, ...checkpoint.mediaEventIds]).size === checkpoint.mediaEventIds.length + 1);
 	gate = "tls";
-	const ca = readFileSync("/ca.pem");
-	const tls = connect({ host: "sfu.fixture.invalid", servername: "sfu.fixture.invalid", port: 8444, ca });
-	await once(tls, "secureConnect");
-	assert(tls.authorized);
-	const leaf = new X509Certificate(tls.getPeerCertificate().raw);
-	const spki = createHash("sha256").update(leaf.publicKey.export({ type: "spki", format: "der" })).digest("base64");
-	tls.end();
+	const host = await fixtureBrowser(contexts);
 	gate = "browser";
-	const { chromium } = createRequire("/app/browser.ts")("playwright");
-	let roomSends = 0;
 	async function launch(i: number) {
 		const profile = `/profiles/${i}`;
 		const fresh = phase === "enroll" || (phase === "unsigned" && i === 2);
 		assert(fresh === (!existsSync(profile) || readdirSync(profile).length === 0));
-		const context = await chromium.launchPersistentContext(profile, { executablePath: "/chrome/chrome-headless-shell",
-			headless: true, args: [`--ignore-certificate-errors-spki-list=${spki}`], serviceWorkers: "block" });
-		contexts.push(context);
-		await context.grantPermissions(["local-network-access"], { origin });
-		await context.route("**/*", (route: any) => {
-			const url = new URL(route.request().url());
-			if (url.pathname.includes("/send/")) roomSends++;
-			if (url.origin === homeserver && url.pathname.startsWith("/_matrix/")) return route.continue();
-			if (url.origin !== origin || !/^\/(assets\/[\w.-]+\.(js|wasm))?$/.test(url.pathname)) return route.abort();
-			return route.fulfill({ path: "/harness/dist" + (url.pathname === "/" ? "/index.html" : url.pathname) });
-		});
-		const page = await context.newPage();
-		await page.goto(origin, { timeout: 15000 });
-		await page.waitForFunction(() => typeof (window as any).start === "function", undefined, { timeout: 10000 });
-		return {
-			start: (args: unknown[]) => page.evaluate((data: unknown[]) => (window as any).start(...data), args),
-			call: (name: string, ...args: unknown[]) => page.evaluate(([method, params]: [string, unknown[]]) => (window as any).fixture[method](...params), [name, args]),
-			close: async () => { await page.evaluate(() => (window as any).fixture.stop()); await context.close(); },
-		};
+		return host.launch(profile);
 	}
 	const a = await launch(0), b = await launch(1);
 	gate = "initial-sync";
@@ -80,9 +50,9 @@ async function run() {
 		assert(await a.call("unsignedExtra", bob.identity, extra.identity));
 		gate = "unsigned-origin-denial";
 		assert(await c.call("unsignedSelf", bob.identity, alice.identity));
-		assert(roomSends === 0);
+		assert(host.sends() === 0);
 		await a.close(); await b.close(); await c.close();
-		console.log(JSON.stringify({ originalVerified: true, unsignedExtra: true, recipientDenied: true, originDenied: true, roomSends }));
+		console.log(JSON.stringify({ originalVerified: true, unsignedExtra: true, recipientDenied: true, originDenied: true, roomSends: host.sends() }));
 		return;
 	}
 	await checkVisible();
@@ -101,7 +71,7 @@ async function run() {
 		gate = "empty-identities";
 		await Promise.all([a.call("checkEmpty"), b.call("checkEmpty")]);
 		gate = "unsigned-denial";
-		assert(await a.call("blocked") && await b.call("blocked") && roomSends === 0);
+		assert(await a.call("blocked") && await b.call("blocked") && host.sends() === 0);
 		gate = "first-owner-bootstrap";
 		await a.call("bootstrap");
 		gate = "second-owner-bootstrap";
@@ -154,7 +124,7 @@ async function run() {
 		console.log(JSON.stringify({ keysStable: true, trustRestored: true, oldText: true, freshText: true, oldMedia: 4, freshMedia: 4, visiblePerUser: 1 }));
 		return;
 	}
-	assert(phase === "checkpoint" && roomSends === 0);
+	assert(phase === "checkpoint" && host.sends() === 0);
 	gate = "encrypted-send";
 	const oldEventId = await a.call("send", -1);
 	assert(validId(oldEventId));

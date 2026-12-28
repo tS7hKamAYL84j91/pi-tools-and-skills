@@ -1,0 +1,76 @@
+import assert from "node:assert/strict";
+import { describe, it } from "vitest";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { claim } from "./matrix-peer/claim.ts";
+import { openCheckSession } from "./matrix-peer/pi-session.ts";
+
+const HEX = "0123456789abcdef0123456789abcdef";
+
+describe("pi check session", () => {
+	it("accepts one exact PI-CHECK and replies PI-ACK with the same hex", async () => {
+		const s = await openCheckSession();
+		try {
+			assert.equal(typeof s.sessionId, "string");
+			assert.ok(s.sessionId.length > 0);
+			assert.equal(s.count(), 0);
+
+			// Wrong session id is rejected.
+			await assert.rejects(() => s.deliver("nope", `PI-CHECK ${HEX}`), /session id mismatch/);
+
+			// Malformed / non-challenge input is rejected, no session mutation.
+			assert.equal(await s.deliver(s.sessionId, "hello"), "");
+			assert.equal(await s.deliver(s.sessionId, `PI-CHECK ${HEX.toUpperCase()}`), "");
+			assert.equal(await s.deliver(s.sessionId, "PI-CHECK abc"), "");
+			assert.equal(s.count(), 0);
+
+			// One accepted challenge -> one user input, one assistant reply.
+			const reply = await s.deliver(s.sessionId, `PI-CHECK ${HEX}`);
+			assert.equal(reply, `PI-ACK ${HEX}`);
+			assert.equal(s.count(), 2);
+
+			// Only one challenge accepted per session.
+			assert.equal(await s.deliver(s.sessionId, `PI-CHECK ${HEX}`), "");
+			assert.equal(await s.deliver(s.sessionId, "PI-CHECK ffffffffffffffffffffffffffffffff"), "");
+			assert.equal(s.count(), 2);
+		} finally {
+			s.close();
+		}
+	});
+
+	it("a fresh process cannot reclaim the same encrypted event or overwrite an uncertain handoff", async () => {
+		const directory = mkdtempSync(join(tmpdir(), "pi-check-"));
+		const binding = { roomId: "!test:offline.invalid", self: "pinned", peer: "PEER", eventId: "$one" };
+		try {
+			assert.equal(claim(directory, binding), true);
+			const restarted = spawnSync(process.execPath, ["--input-type=module", "-e",
+				`import { claim } from './tests/matrix-peer/claim.ts'; process.exit(claim(process.argv[1],JSON.parse(process.argv[2])) ? 1 : 0)`,
+				directory, JSON.stringify(binding)], { timeout: 5000, env: { HOME: "/nonexistent", PI_OFFLINE: "1" } });
+			assert.equal(restarted.status, 0);
+			assert.throws(() => claim(directory, { ...binding, eventId: "$two" }));
+			assert.throws(() => claim(directory, { ...binding, peer: "OTHER" }));
+			writeFileSync(join(directory, "pi-check.claim"), "");
+			assert.throws(() => claim(directory, binding));
+		} finally { rmSync(directory, { recursive: true, force: true }); }
+	});
+
+	it("allows independent sessions", async () => {
+		const a = await openCheckSession();
+		const b = await openCheckSession();
+		try {
+			assert.notEqual(a.sessionId, b.sessionId);
+			assert.equal(await a.deliver(a.sessionId, `PI-CHECK ${HEX}`), `PI-ACK ${HEX}`);
+			// b is untouched by a's exchange.
+			assert.equal(b.count(), 0);
+			const hex2 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+			assert.equal(await b.deliver(b.sessionId, `PI-CHECK ${hex2}`), `PI-ACK ${hex2}`);
+			assert.equal(a.count(), 2);
+			assert.equal(b.count(), 2);
+		} finally {
+			a.close();
+			b.close();
+		}
+	});
+});
