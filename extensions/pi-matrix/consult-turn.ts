@@ -1,4 +1,4 @@
-import type { Consultation } from "./live-consult.js";
+import type { Consultation, ConsultationResult } from "./live-consult.js";
 import { isPlainObject } from "./primitives.js";
 
 // Adapted from voice-consult-intent 3456ac39: exactly one correlated function and a finalized
@@ -19,6 +19,7 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 	const exchange = binding.open();
 	const seen = new Set<string>();
 	let transcript = "", finished = false, asked = false, awaitingQuestion = false;
+	let received = false, partial = false;
 	let lastId: string | undefined;
 	let pending: { id: string; abort: AbortController; timer: ReturnType<typeof setTimeout>; running: boolean } | undefined;
 	function cancel() {
@@ -32,18 +33,21 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 		exchange.reset();
 		lastId = undefined;
 		transcript = "";
-		finished = asked = awaitingQuestion = false;
+		received = partial = finished = asked = awaitingQuestion = false;
 	}
 	signal.addEventListener("abort", cancel, { once: true });
 
-	function respond(request: NonNullable<typeof pending>, result?: { kind: "ask" | "answer"; text: string }) {
+	function respond(request: NonNullable<typeof pending>, result: ConsultationResult) {
 		if (signal.aborted || pending !== request) return;
 		pending = undefined;
 		clearTimeout(request.timer);
 		request.abort.abort();
 		try {
-			const answer = result && exchange.current() ? result : undefined;
-			if (!answer) exchange.reset();
+			const answer = !("reason" in result) && exchange.current() ? result : undefined;
+			if (!answer) {
+				status("reason" in result ? result.reason : "consult_stale");
+				exchange.reset();
+			}
 			awaitingQuestion = answer?.kind === "ask";
 			const response = answer ? { status: answer.kind, text: answer.text } : { status: "unavailable" };
 			send({ toolResponse: { functionResponses: [{ id: request.id, name: "consult", response }] } });
@@ -55,10 +59,10 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 		if (!request || !finished || request.running) return;
 		request.running = true;
 		clearTimeout(request.timer);
-		request.timer = setTimeout(() => { if (pending === request) respond(request); }, 15000);
+		request.timer = setTimeout(() => respond(request, { reason: "consult_timeout" }), 15000);
 		status("consult_started");
 		void exchange.ask(transcript.trim(), request.abort.signal).then(
-			answer => respond(request, answer), () => respond(request),
+			answer => respond(request, answer), () => respond(request, { reason: "consult_origin" }),
 		);
 	}
 	return {
@@ -84,7 +88,9 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 			seen.add(call.id);
 			asked = true;
 			const request = { id: call.id, abort: new AbortController(), running: false,
-				timer: setTimeout(() => respond(request), 1500) };
+				// Input transcription can lag the tool call. Waiting is never evidence of finality.
+				timer: setTimeout(() => respond(request, { reason: !received ? "consult_no_transcript" :
+					partial ? "consult_partial" : !transcript.trim() ? "consult_empty" : "consult_no_final" }), 4000) };
 			pending = request;
 			run();
 			return true;
@@ -94,7 +100,9 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 				const input = content.inputTranscription;
 				if (!isPlainObject(input) || (input.text !== undefined && typeof input.text !== "string") ||
 					(input.finished !== undefined && typeof input.finished !== "boolean")) return false;
-				if (finished && input.text) cancel();
+				if (finished && (input.text || input.finished === false)) cancel();
+				received = true;
+				partial ||= input.finished === false;
 				exchange.begin();
 				if (typeof input.text === "string") transcript += input.text;
 				if (transcript.length > 2048) { cancel(); return true; }
@@ -103,7 +111,7 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 			}
 			if (content.turnComplete === true) {
 				if (pending || !awaitingQuestion) cancel();
-				else { transcript = ""; finished = asked = awaitingQuestion = false; }
+				else { transcript = ""; received = partial = finished = asked = awaitingQuestion = false; }
 			}
 			return true;
 		},

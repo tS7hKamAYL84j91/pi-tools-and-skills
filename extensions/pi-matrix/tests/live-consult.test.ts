@@ -69,6 +69,95 @@ async function call(owner = ownerFixture()) {
 	return { ...owner, stop, status, sent, live, receive, wire, WebSocket, drainAudio };
 }
 
+it.each(["consult_no_transcript", "consult_partial", "consult_no_final", "consult_empty"])("isolates %s before reasoning without exposing caller text", async reason => {
+	const f = await call();
+	f.receive(tool("request"));
+	if (reason === "consult_partial") f.receive(spoken(question, false));
+	if (reason === "consult_no_final") f.receive({ serverContent: { inputTranscription: { text: question } } });
+	if (reason === "consult_empty") f.receive({ serverContent: { inputTranscription: {} } });
+	await vi.advanceTimersByTimeAsync(3999);
+	expect(f.sent).toHaveLength(1);
+	await vi.advanceTimersByTimeAsync(1);
+	expect(f.status.mock.calls.slice(-2)).toEqual([[reason], ["consult_unavailable"]]);
+	expect(f.status).not.toHaveBeenCalledWith("consult_started");
+	f.receive(spoken("", true));
+	await tick();
+	expect(f.streamSimple).not.toHaveBeenCalled();
+	expect(JSON.parse(f.sent[1] ?? "{}").toolResponse.functionResponses[0].response).toEqual({ status: "unavailable" });
+	expect(f.sent.join("")).not.toContain(question);
+	expect(f.sent.join("")).not.toContain(reason);
+	f.stop.abort();
+});
+
+it.each(["interrupt", "cancel", "hangup", "turn end"])("does not revive a delayed transcript after %s", async mode => {
+	const f = await call();
+	f.receive(tool("request"));
+	await vi.advanceTimersByTimeAsync(1900);
+	if (mode === "interrupt") f.receive({ serverContent: { interrupted: true } });
+	if (mode === "cancel") f.receive({ toolCallCancellation: { ids: ["request"] } });
+	if (mode === "hangup") f.stop.abort();
+	if (mode === "turn end") f.receive({ serverContent: { turnComplete: true } });
+	f.receive(spoken(question));
+	await vi.advanceTimersByTimeAsync(5000);
+	expect(f.streamSimple).not.toHaveBeenCalled();
+	expect(f.sent).toHaveLength(1);
+	expect(f.status).not.toHaveBeenCalledWith("consult_unavailable");
+	f.stop.abort();
+});
+
+it("an explicit partial after finalization cancels an outstanding answer", async () => {
+	const f = await call();
+	f.receive(spoken(question));
+	f.receive(tool("first"));
+	f.receive(spoken("", false));
+	await tick();
+	expect(f.status).toHaveBeenCalledWith("consult_cancelled");
+	expect(f.sent).toHaveLength(1);
+	f.stop.abort();
+});
+
+it("accepts delayed explicit finalization, never timing, as the trigger", async () => {
+	const f = await call();
+	f.receive(tool("id"));
+	f.receive(spoken(question, false));
+	await vi.advanceTimersByTimeAsync(3000);
+	expect(f.streamSimple).not.toHaveBeenCalled();
+	f.receive({ serverContent: { inputTranscription: { finished: true } } });
+	await tick();
+	expect(f.streamSimple).toHaveBeenCalledOnce();
+	expect(f.status.mock.calls.slice(-2)).toEqual([["consult_started"], ["consult_answer"]]);
+	f.stop.abort();
+});
+
+it.each(["consult_intent", "consult_busy", "consult_origin", "consult_stale", "consult_timeout",
+	"consult_backend", "consult_format", "consult_privacy", "consult_limit"])("reports only bounded failure status: %s", async reason => {
+	const f = await call();
+	if (reason === "consult_busy") f.state.idle = false;
+	if (reason === "consult_origin") f.state.current = false;
+	if (reason === "consult_timeout") f.stream.mockImplementationOnce(() => new Promise(() => {}));
+	if (reason === "consult_backend") f.stream.mockRejectedValueOnce(new Error("private failure"));
+	if (reason === "consult_format") f.stream.mockResolvedValueOnce(result("action", "private failure"));
+	if (reason === "consult_privacy") f.stream.mockResolvedValueOnce(result("answer", background));
+	if (reason === "consult_limit") {
+		f.stream.mockResolvedValue(result("ask", clarify));
+		for (let i = 0; i < 2; i++) {
+			f.receive(spoken(i ? "London" : question));
+			f.receive(tool("ask-" + i));
+			await tick();
+			f.receive({ serverContent: { turnComplete: true } });
+		}
+	}
+	f.receive(spoken(reason === "consult_intent" ? "Unrelated conversation" : question));
+	if (reason === "consult_stale") f.state.leaf = "changed";
+	f.receive(tool("request"));
+	await vi.advanceTimersByTimeAsync(15000);
+	expect(f.status.mock.calls.slice(-2)).toEqual([[reason], ["consult_unavailable"]]);
+	expect(f.status.mock.calls.filter(([label]) => label === reason)).toHaveLength(1);
+	expect(f.sent.join("")).not.toContain(reason);
+	expect(f.sent.join("")).not.toContain("private failure");
+	f.stop.abort();
+});
+
 it("correlates two spoken turns to a single originating context and returns only the question and final answer", async () => {
 	const f = await call();
 	f.stream.mockResolvedValueOnce(result("ask", clarify));
@@ -138,7 +227,7 @@ it.each(["partial", "ordinary", "args", "action", "history", "invalid", "replay"
 	if (reason === "invalid") f.stream.mockResolvedValueOnce(result("action", "done"));
 	f.receive(spoken(reason === "ordinary" ? "Tell me a joke" : question, reason !== "partial"));
 	f.receive(tool("id", reason === "action" ? "request_action" : "consult", reason === "args" ? { question: "fake" } : {}));
-	await vi.advanceTimersByTimeAsync(1501);
+	await vi.advanceTimersByTimeAsync(4001);
 	if (reason === "replay") {
 		f.receive({ serverContent: { turnComplete: true } });
 		f.receive(spoken(question));

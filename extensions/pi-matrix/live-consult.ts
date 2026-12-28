@@ -12,7 +12,10 @@ export interface ConsultOwner {
 	onCall?(update: VoiceUpdate, signal: AbortSignal): void;
 }
 
-type Answer = { kind: "answer" | "ask"; text: string };
+export type ConsultationResult = { kind: "answer" | "ask"; text: string } | { reason:
+	"consult_no_transcript" | "consult_no_final" | "consult_partial" | "consult_empty" | "consult_intent" |
+	"consult_busy" | "consult_origin" | "consult_stale" | "consult_timeout" | "consult_backend" |
+	"consult_format" | "consult_privacy" | "consult_limit" };
 type Exchange = { leaf: string | null; turns: { question: string; clarification: string }[]; until: number };
 const plain = (s: unknown, limit: number): s is string =>
 	typeof s === "string" && !!s.trim() && s.length <= limit && !/[\p{Cc}\p{Cf}]/u.test(s);
@@ -87,34 +90,39 @@ export function bindConsult(ctx: ExtensionContext, workspace: string, owner: Con
 				begin() { if (origin === undefined) origin = manager.getLeafId(); },
 				reset() { exchange = undefined; origin = undefined; },
 				current: () => valid() && origin === manager.getLeafId() && ctx.isIdle() && !ctx.hasPendingMessages(),
-				async ask(question: string, signal: AbortSignal): Promise<Answer | undefined> {
+				async ask(question: string, signal: AbortSignal): Promise<ConsultationResult> {
 					const previous = exchange;
 					exchange = undefined;
-					if (!valid() || signal.aborted || !plain(question, 2048)) return;
-					if (!previous && !/^(?:please\s+)?(?:ask|consult)\s+(?:pi|pie|gravitas)\b/i.test(question)) return;
+					if (!valid() || signal.aborted) return { reason: "consult_origin" };
+					if (!plain(question, 2048)) return { reason: question ? "consult_format" : "consult_empty" };
+					if (!previous && !/^(?:please\s+)?(?:ask|consult)\s+(?:pi|pie|gravitas)\b/i.test(question)) return { reason: "consult_intent" };
 					const leaf = manager.getLeafId();
-					if (origin === undefined || origin !== leaf) return;
-					if (previous && (previous.leaf !== leaf || Date.now() >= previous.until)) return;
+					if (origin === undefined || origin !== leaf || (previous && (previous.leaf !== leaf || Date.now() >= previous.until))) {
+						return { reason: "consult_stale" };
+					}
 					const current = () => valid() && !signal.aborted && manager.getLeafId() === leaf && ctx.isIdle() && !ctx.hasPendingMessages();
-					if (!current()) return;
+					if (!current()) return { reason: "consult_busy" };
 					const context = recent(ctx);
 					const turns = previous?.turns ?? [];
 					const reasoning = createPiVoiceAnswer(ctx, instructions, pin);
 					try {
-						if (!current()) return;
+						if (!current()) return { reason: "consult_stale" };
 						const raw = await reasoning.answer(JSON.stringify({ context, turns, question }), signal);
-						if (!current() || !raw) return;
-						const answer: unknown = JSON.parse(raw);
+						if (!current()) return { reason: "consult_stale" };
+						if (!raw) return { reason: "consult_backend" };
+						let answer: unknown;
+						try { answer = JSON.parse(raw); } catch { return { reason: "consult_format" }; }
 						if (!isPlainObject(answer) || (answer.kind !== "answer" && answer.kind !== "ask") ||
-							!plain(answer.text, 768) || sensitive.test(answer.text)) return;
+							!plain(answer.text, 768)) return { reason: "consult_format" };
 						const text = answer.text.trim();
-						if (quotesContext(text, context)) return;
+						if (sensitive.test(text) || quotesContext(text, context)) return { reason: "consult_privacy" };
 						if (answer.kind === "ask") {
-							if (turns.length >= 2 || !text.endsWith("?")) return;
+							if (turns.length >= 2) return { reason: "consult_limit" };
+							if (!text.endsWith("?")) return { reason: "consult_format" };
 							exchange = { leaf, until: Date.now() + 60000, turns: [...turns, { question, clarification: text }] };
 						}
 						return { kind: answer.kind, text };
-					} catch { return; } finally { reasoning.close(); }
+					} catch { return { reason: "consult_backend" }; } finally { reasoning.close(); }
 				},
 			};
 		},
