@@ -72,8 +72,9 @@ export function acceptsObservation(text: string, kind: typeof kinds[number]): bo
 	return answer(text, kind) !== "";
 }
 
-export async function openCheckSession(media: boolean | "voice" | "coexist" = false): Promise<CheckSession> {
-	const steps: readonly (typeof kinds[number])[] = media === "coexist" ? phases.flatMap(() => kinds) :
+export async function openCheckSession(media: boolean | "voice" | "coexist" | "coexist-resume" = false): Promise<CheckSession> {
+	const steps: readonly (typeof kinds[number])[] = media === "coexist-resume" ? phases.slice(1).flatMap(() => kinds) :
+		media === "coexist" ? phases.flatMap(() => kinds) :
 		media === "voice" ? ["voice"] : media ? ["image", "voice"] : ["text"];
 	const challenges = new Set<string>();
 	const mock = fauxProvider({

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 
@@ -29,6 +29,18 @@ export function verifyClaim(directory: string, binding: Binding, kind: "text" | 
 		assert(stat.isFile() && stat.nlink === 1 && stat.uid === uid && !(stat.mode & 0o077) && stat.size === 64);
 		assert(readFileSync(old, "utf8") === digest);
 	} finally { closeSync(old); }
+}
+
+export function verifyBefore(directory: string, route: Omit<Binding, "phase" | "eventId">, prior: Record<typeof kinds[number], string>) {
+	assert(readdirSync(directory).filter(name => name.endsWith(".claim")).length === kinds.length);
+	assert(prior && Object.keys(prior).length === kinds.length && new Set(Object.values(prior)).size === kinds.length);
+	return kinds.map(kind => {
+		const eventId = prior[kind];
+		assert(typeof eventId === "string" && /^\$[A-Za-z0-9_+-]{1,254}$/.test(eventId));
+		const phase = "before" as const;
+		verifyClaim(directory, { ...route, eventId, phase }, kind);
+		return { phase, kind, eventId };
+	});
 }
 
 /** Reserve before Pi; an uncertain handoff is never retried. */

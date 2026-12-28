@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { existsSync, readdirSync } from "node:fs";
 import { createInterface } from "node:readline";
-import { claim, verifyClaim, phases, kinds } from "./claim.ts";
+import { claim, verifyClaim, verifyBefore, phases, kinds } from "./claim.ts";
 import { fixtureBrowser, homeserver } from "./host.ts";
 import { recognize } from "./speech.ts";
 import { acceptsObservation, openCheckSession } from "./pi-session.ts";
@@ -24,21 +24,22 @@ async function read(type: string) {
 
 async function run() {
 	const { baseUrl, serverName, roomId, user, peerUserId, mode = "enroll", pin, prior } = await read("start");
-	const coexist = mode === "coexist";
-	const fresh = mode === "enroll" || coexist;
+	const resume = mode === "coexist-resume";
+	const coexist = mode === "coexist" || resume;
+	const fresh = mode === "enroll" || mode === "coexist";
 	if (coexist) { clearTimeout(timeout); timeout = setTimeout(expired, 1200000); }
-	assert(fresh ? pin === undefined : ["verify", "media", "voice"].includes(mode) && typeof pin === "string" && /^[a-f0-9]{64}$/.test(pin));
+	assert(fresh ? pin === undefined : ["verify", "media", "voice", "coexist-resume"].includes(mode) && typeof pin === "string" && /^[a-f0-9]{64}$/.test(pin));
 	assert(baseUrl === homeserver && roomId.startsWith("!") && peerUserId !== user.userId &&
 		[user.userId, peerUserId].every(id => id.endsWith(":" + serverName)) && user.deviceId && user.accessToken &&
 		Array.isArray(user.storageKey) && user.storageKey.length === 32 && user.storageKey.every((b: number) => Number.isInteger(b) && b >= 0 && b <= 255));
 	const profile = "/profiles/0";
 	assert(fresh === (!existsSync(profile) || readdirSync(profile).length === 0));
-	if (coexist) assert(!readdirSync("/profiles").some(name => name.endsWith(".claim")));
+	if (coexist && !resume) assert(!readdirSync("/profiles").some(name => name.endsWith(".claim")));
 	const voiceOnly = mode === "voice";
 	assert((mode === "media" || voiceOnly) === existsSync("/profiles/pi-check.claim"));
 	assert(voiceOnly === existsSync("/profiles/pi-image.claim") && !existsSync("/profiles/pi-voice.claim"));
 	gate = "pi-session";
-	const pi = await openCheckSession(coexist ? "coexist" : voiceOnly ? "voice" : mode === "media");
+	const pi = await openCheckSession(resume ? "coexist-resume" : coexist ? "coexist" : voiceOnly ? "voice" : mode === "media");
 	const sessionId = pi.sessionId;
 	try {
 		gate = "browser";
@@ -87,33 +88,45 @@ async function run() {
 			await first.close();
 			return;
 		}
-		assert(!trusted);
-		gate = "sas-request";
-		async function verifyStep(method: string, ...args: unknown[]) {
-			try { return await first.call(method, ...args); }
-			catch {
-				const diagnosis = await first.call("sasGate");
-				if (/^sas-(pending|sdk-request|initiator|transaction|user|inactive|wrong-device|missing-device|conflict|await-ready|ready-pin|start|display|confirm)$/.test(diagnosis)) gate = diagnosis;
-				throw Error("verification failed");
+		if (resume) assert(trusted);
+		else {
+			assert(!trusted);
+			gate = "sas-request";
+			async function verifyStep(method: string, ...args: unknown[]) {
+				try { return await first.call(method, ...args); }
+				catch {
+					const diagnosis = await first.call("sasGate");
+					if (/^sas-(pending|sdk-request|initiator|transaction|user|inactive|wrong-device|missing-device|conflict|await-ready|ready-pin|start|display|confirm)$/.test(diagnosis)) gate = diagnosis;
+					throw Error("verification failed");
+				}
 			}
+			await verifyStep("initiate");
+			emit({ type: "initiated", pendingClear: true, requestStarted: true });
+			gate = "sas-compare";
+			const sas = await verifyStep("compare", true, true);
+			assert(Array.isArray(sas));
+			if (sas.length === 7 && sas.every(v => typeof v === "string" && v.length <= 12)) emit({ type: "sas", emoji: sas });
+			else { assert(sas.length === 3 && sas.every(Number.isInteger)); emit({ type: "sas", decimal: sas }); }
+			assert((await read("confirm")).match === true);
+			gate = "sas-confirm";
+			await verifyStep("confirm");
 		}
-		await verifyStep("initiate");
-		emit({ type: "initiated", pendingClear: true, requestStarted: true });
-		gate = "sas-compare";
-		const sas = await verifyStep("compare", true, true);
-		assert(Array.isArray(sas));
-		if (sas.length === 7 && sas.every(v => typeof v === "string" && v.length <= 12)) emit({ type: "sas", emoji: sas });
-		else { assert(sas.length === 3 && sas.every(Number.isInteger)); emit({ type: "sas", decimal: sas }); }
-		assert((await read("confirm")).match === true);
-		gate = "sas-confirm";
-		await verifyStep("confirm");
 		gate = "mutual-trust";
 		await first.call("strictTrust");
 		if (coexist) {
 			const accepted: { phase: typeof phases[number]; kind: typeof kinds[number]; eventId: string }[] = [];
 			const route = { roomId, self: self.pin, peer: identity.deviceId };
+			let priorText: string | undefined;
+			if (resume) {
+				gate = "prior-claims";
+				accepted.push(...verifyBefore("/profiles", route, prior));
+				for (const { eventId, kind } of accepted) assert(await first.call("replayCheck", eventId, kind) === eventId);
+				priorText = (await first.call("checkMessage", prior.text)).text;
+				assert(pi.count() === 0 && host.sends() === 0);
+			}
+			const initial = accepted.length;
 			emit({ type: "phase-ready" });
-			for (const phase of phases) {
+			for (const phase of resume ? phases.slice(1) : phases) {
 				gate = `${phase}-begin`;
 				assert((await read("begin")).phase === phase);
 				for (const kind of kinds) {
@@ -125,13 +138,14 @@ async function run() {
 					const observation = kind === "text" ? msg.text : kind === "image" ? `RGB ${msg.rgb.join(" ")}` : recognize(Buffer.from(Int16Array.from(msg.pcm).buffer));
 					gate = `${phase}-${kind}-off-vocabulary`;
 					assert(acceptsObservation(observation, kind));
+					if (kind === "text") { gate = `${phase}-text-fresh`; assert(observation !== priorText); }
 					gate = `${phase}-${kind}-claim`;
 					assert(typeof msg.id === "string" && msg.id.startsWith("$") && claim("/profiles", { ...route, eventId: msg.id, phase }, kind));
 					gate = `${phase}-${kind}-pi-delivery`;
 					const reply = await pi.deliver(sessionId, observation);
 					assert(reply);
 					gate = `${phase}-${kind}-pi-count`;
-					assert(pi.count() === 2 * (accepted.length + 1));
+					assert(pi.count() === 2 * (accepted.length - initial + 1));
 					gate = `${phase}-${kind}-reply-check`;
 					await first.call("replyCheck", reply);
 					accepted.push({ phase, kind, eventId: msg.id });
@@ -151,7 +165,7 @@ async function run() {
 				verifyClaim("/profiles", { ...route, eventId, phase }, kind);
 				assert(!claim("/profiles", { ...route, eventId, phase }, kind));
 			}
-			assert(accepted.length === 12 && pi.sessionId === sessionId && pi.count() === 24);
+			assert(accepted.length === 12 && pi.sessionId === sessionId && pi.count() === 2 * (accepted.length - initial));
 			emit({ type: "reconnected", count: accepted.length, replayBlocked: true });
 			gate = "stop";
 			await read("stop");

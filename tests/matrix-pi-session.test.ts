@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { claim, verifyClaim, phases, kinds } from "./matrix-peer/claim.ts";
+import { claim, verifyClaim, verifyBefore, phases, kinds } from "./matrix-peer/claim.ts";
 import { acceptsObservation, openCheckSession } from "./matrix-peer/pi-session.ts";
 
 const HEX = "0123456789abcdef0123456789abcdef";
@@ -114,6 +114,32 @@ describe("pi check session", () => {
 			}
 			assert.equal(pi.count(), 24);
 			assert.equal(await send(`PI-CHECK ${HEX}`), "");
+		} finally { pi.close(); rmSync(directory, { recursive: true, force: true }); }
+	});
+
+	it("resumes only after verifying exactly the prior three claims and allows nine new deliveries", async () => {
+		const directory = mkdtempSync(join(tmpdir(), "pi-retained-"));
+		const pi = await openCheckSession("coexist-resume");
+		const route = { roomId: "!pair:offline.invalid", self: "pinned", peer: "WEB" };
+		const prior = { text: "$first", image: "$second", voice: "$third" };
+		try {
+			assert.throws(() => verifyBefore(directory, route, prior));
+			for (const kind of kinds) assert(claim(directory, { ...route, eventId: prior[kind], phase: "before" }, kind));
+			assert.throws(() => verifyBefore(directory, { ...route, self: "other" }, prior));
+			assert.throws(() => verifyBefore(directory, route, { ...prior, voice: prior.image }));
+			assert.throws(() => verifyBefore(directory, route, { ...prior, image: prior.voice, voice: prior.image }));
+			assert.equal(verifyBefore(directory, route, prior).length, 3);
+			assert.equal(pi.count(), 0);
+			for (let i = 1; i <= 3; i++) {
+				const nonce = String(i).repeat(32);
+				assert.equal(await pi.deliver(pi.sessionId, `PI-CHECK ${nonce}`), `PI-ACK ${nonce}`);
+				assert.equal(await pi.deliver(pi.sessionId, "RGB 0 0 255"), "PI-IMAGE blue");
+				assert.equal(await pi.deliver(pi.sessionId, "twenty five"), "PI-VOICE 25");
+			}
+			assert.equal(await pi.deliver(pi.sessionId, `PI-CHECK ${HEX}`), "");
+			assert.equal(pi.count(), 18);
+			assert(claim(directory, { ...route, eventId: "$extra", phase: "video" }));
+			assert.throws(() => verifyBefore(directory, route, prior));
 		} finally { pi.close(); rmSync(directory, { recursive: true, force: true }); }
 	});
 
