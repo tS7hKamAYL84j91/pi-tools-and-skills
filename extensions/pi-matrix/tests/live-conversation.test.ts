@@ -157,6 +157,110 @@ it.each(["tool", "bad audio", "disconnect", "backlog", "guard", "expired"])("sto
 	if (reason !== "guard") expect(f.frames).toHaveLength(12);
 });
 
+it("plays a long paced reply without treating cumulative duration as queue pressure", async () => {
+	const f = fixture();
+	const wire = await f.boot();
+	for (let i = 0; i < 76; i++) {
+		wire.receive(audio(24000, 1));
+		await tick();
+	}
+	wire.receive({ serverContent: { turnComplete: true } });
+	await tick();
+	expect(f.frames.length).toBe(6 + 76 * 50);
+	expect(f.status.mock.calls).toEqual([["live_ready"]]);
+	f.stop.abort();
+	await f.live.drain();
+	expect(f.status.mock.calls).toEqual([["live_ready"]]);
+});
+
+it.each([50, 100])("paces 100ms provider chunks every %ims against 20ms native captures", async interval => {
+	const f = fixture();
+	const wire = await f.boot();
+	let played = 0;
+	f.port.capture.mockImplementation(async () => {
+		await new Promise(resolve => setTimeout(resolve, 20));
+		played++;
+	});
+	const chunk = audio(2400, 1);
+	for (let i = 0; i < 201; i++) {
+		wire.receive(chunk);
+		await vi.advanceTimersByTimeAsync(interval);
+	}
+	expect(wire.terminate).not.toHaveBeenCalled();
+	expect(played).toBe(Math.floor(201 * interval / 20));
+	wire.receive(chunk);
+	if (interval === 50) {
+		expect(f.status.mock.calls).toEqual([["live_ready"], ["live_fail_queue_bytes"], ["live_failed"]]);
+		expect(wire.terminate).toHaveBeenCalledOnce();
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(f.port.failed).toHaveBeenCalledOnce();
+	} else {
+		await vi.advanceTimersByTimeAsync(100);
+		expect(played).toBe(1010);
+		expect(f.status.mock.calls).toEqual([["live_ready"]]);
+		f.stop.abort();
+	}
+	await f.live.drain();
+});
+
+it.each(["queue_bytes", "queue_count"])("reports exactly one %s marker at the first excess chunk", async cause => {
+	const f = fixture();
+	const wire = await f.boot();
+	let release!: () => void;
+	f.port.capture.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+	wire.receive(audio(480, 1));
+	const chunk = audio(cause === "queue_bytes" ? 24000 : 1, 3);
+	for (let i = 0; i < (cause === "queue_bytes" ? 10 : 1024); i++) wire.receive(chunk);
+	expect(wire.terminate).not.toHaveBeenCalled();
+	wire.receive(audio(1, 7));
+	wire.emit("error", new Error("must not appear"));
+	release();
+	await tick();
+	expect(f.status.mock.calls).toEqual([["live_ready"], ["live_fail_" + cause], ["live_failed"]]);
+	expect(wire.terminate).toHaveBeenCalledOnce();
+	expect(f.port.failed).toHaveBeenCalledOnce();
+});
+
+it.each(["provider", "goaway", "tool", "protocol", "audio", "chunk_size", "capture", "clear", "socket",
+	"close", "admission", "media", "send", "backlog", "limit"])("emits only fixed labels for %s despite repeated socket callbacks", async reason => {
+	const f = fixture();
+	const wire = await f.boot();
+	const opaque = "untrusted private payload";
+	switch (reason) {
+		case "provider": wire.receive({ error: opaque }); break;
+		case "goaway": wire.receive({ goAway: opaque }); break;
+		case "tool": wire.receive({ toolCall: opaque }); break;
+		case "protocol": wire.emit("message", Buffer.from(opaque)); break;
+		case "audio": wire.receive({ serverContent: { modelTurn: { parts: [{ text: opaque }] } } }); break;
+		case "chunk_size": wire.receive(audio(24001, 1)); break;
+		case "capture": f.port.capture.mockRejectedValueOnce(new Error(opaque)); wire.receive(audio(480, 1)); break;
+		case "clear": f.port.clear.mockImplementationOnce(() => { throw new Error(opaque); });
+			wire.receive({ serverContent: { interrupted: true } }); break;
+		case "socket": wire.emit("error", new Error(opaque)); break;
+		case "close": wire.emit("close", 1011, Buffer.from(opaque)); break;
+		case "admission": f.admitted.mockReturnValue(false); f.mic(); break;
+		case "media": f.port.verify.mockImplementationOnce(() => { throw new Error(opaque); }); f.mic(); break;
+		case "send": wire.send = () => { throw new Error(opaque); }; f.mic(); break;
+		case "backlog": wire.bufferedAmount = 64001; f.mic(); break;
+		case "limit": await vi.advanceTimersByTimeAsync(630000); break;
+	}
+	await tick();
+	wire.emit("error", new Error(opaque));
+	wire.emit("close");
+	expect(f.status.mock.calls).toEqual([["live_ready"], ["live_fail_" + reason], ["live_failed"]]);
+});
+
+it.each(["auth", "setup", "cue"])("classifies %s before readiness", async reason => {
+	const f = fixture(async () => reason === "auth" ? undefined : grant());
+	if (reason === "setup") await vi.advanceTimersByTimeAsync(10000);
+	else if (reason === "cue") {
+		f.port.drainAudio.mockRejectedValueOnce(new Error("fixture"));
+		await f.boot();
+	}
+	await tick();
+	expect(f.status.mock.calls).toEqual([["live_fail_" + reason], ["live_failed"]]);
+});
+
 it("retains the same socket through 600 seconds and enforces the 630 second limit from ready", async () => {
 	const f = fixture();
 	const wire = await f.boot();

@@ -6,6 +6,9 @@ const MODEL = "gemini-3.1-flash-live-preview";
 const TALK_MS = 630_000;
 const MAX_QUEUE = 48000 * 10; // ten seconds of 24 kHz mono PCM
 
+type Failure = "auth" | "setup" | "limit" | "admission" | "media" | "socket" | "close" | "provider" | "goaway" |
+	"tool" | "protocol" | "audio" | "chunk_size" | "queue_bytes" | "queue_count" | "capture" | "clear" | "cue" | "send" | "backlog";
+
 interface Socket {
 	readonly bufferedAmount: number;
 	on(event: "open" | "close" | "error", handler: () => void): void;
@@ -49,11 +52,20 @@ export function openConversation(live: Conversation, generation: string, port: P
 	let playing = false;
 	const life = new AbortController();
 	const status = (stage: string) => { try { live.status?.(stage); } catch { /* diagnostics only */ } };
-	let timer = setTimeout(fail, 10000);
+	let timer = setTimeout(() => fail("setup"), 10000);
+	function requireLive(ok: unknown, reason: Failure): asserts ok {
+		if (!ok) {
+			fail(reason);
+			throw new Error("Live session unavailable");
+		}
+	}
 	const current = () => {
-		check(!stopped && !port.signal.aborted && Date.now() < expiresAt);
-		check(live.admitted?.() !== false);
-		port.verify();
+		requireLive(!stopped && !port.signal.aborted, "admission");
+		requireLive(Date.now() < expiresAt, "limit");
+		let admitted = false;
+		try { admitted = live.admitted?.() !== false; } catch { /* refuse on unavailable evidence */ }
+		requireLive(admitted, "admission");
+		try { port.verify(); } catch { requireLive(false, "media"); }
 	};
 	function flush() {
 		epoch++;
@@ -82,9 +94,11 @@ export function openConversation(live: Conversation, generation: string, port: P
 		}
 		if (!port.signal.aborted) await port.drainAudio();
 	}
-	function fail() {
+	function fail(reason: Failure) {
 		if (stopped) return;
+		// Stop first: terminate can synchronously emit close. Never forward callback arguments.
 		stop();
+		status(`live_fail_${reason}`);
 		status("live_failed");
 		const deadline = setTimeout(port.failed, 750);
 		cueing = Promise.all([cueing, playback]).then(() => cue(330)).catch(() => {}).finally(() => {
@@ -94,7 +108,7 @@ export function openConversation(live: Conversation, generation: string, port: P
 	}
 	function send(value: object) {
 		current();
-		check(wire && wire.bufferedAmount <= 64000);
+		requireLive(wire && wire.bufferedAmount <= 64000, "backlog");
 		wire.send(JSON.stringify(value));
 	}
 	async function play() {
@@ -122,9 +136,10 @@ export function openConversation(live: Conversation, generation: string, port: P
 	}
 	function enqueue(bytes: Buffer, complete: boolean) {
 		queued += bytes.length;
-		check(queued <= MAX_QUEUE && chunks.length < 1024);
+		requireLive(queued <= MAX_QUEUE, "queue_bytes");
+		requireLive(chunks.length < 1024, "queue_count");
 		chunks.push({ bytes, complete });
-		if (!playing) playback = play().catch(fail);
+		if (!playing) playback = play().catch(() => fail("capture"));
 	}
 	function receive(bytes: Buffer) {
 		if (stopped) return;
@@ -132,19 +147,22 @@ export function openConversation(live: Conversation, generation: string, port: P
 			current();
 			check(Buffer.isBuffer(bytes) && bytes.length <= 1024 * 1024);
 			const message: unknown = JSON.parse(bytes.toString("utf8"));
-			check(isPlainObject(message) && !("error" in message || "toolCall" in message || "toolCallCancellation" in message || "goAway" in message));
+			check(isPlainObject(message));
+			if ("error" in message) return fail("provider");
+			if ("toolCall" in message || "toolCallCancellation" in message) return fail("tool");
+			if ("goAway" in message) return fail("goaway");
 			if (!established) {
-				check(isPlainObject(message.setupComplete) && !("serverContent" in message));
+				requireLive(isPlainObject(message.setupComplete) && !("serverContent" in message), "setup");
 				established = true;
 				cueing = cue(880).then(() => {
 					current();
 					listening = true;
 					clearTimeout(timer);
 					expiresAt = Math.min(expiresAt, Date.now() + TALK_MS);
-					timer = setTimeout(fail, expiresAt - Date.now());
+					timer = setTimeout(() => fail("limit"), expiresAt - Date.now());
 					port.ready();
 					status("live_ready");
-				}).catch(fail);
+				}).catch(() => fail("cue"));
 				return;
 			}
 			check(!("setupComplete" in message));
@@ -152,40 +170,43 @@ export function openConversation(live: Conversation, generation: string, port: P
 			const content = message.serverContent;
 			check(isPlainObject(content) && listening);
 			if (content.interrupted === true) {
-				flush();
+				try { flush(); } catch { return fail("clear"); }
 				status("live_interrupted");
 				return;
 			}
 			if (content.modelTurn !== undefined) {
 				check(isPlainObject(content.modelTurn) && Array.isArray(content.modelTurn.parts));
 				for (const part of content.modelTurn.parts) {
-					check(isPlainObject(part) && isPlainObject(part.inlineData));
+					requireLive(isPlainObject(part) && isPlainObject(part.inlineData), "audio");
 					const { mimeType, data } = part.inlineData;
-					check(mimeType === "audio/pcm;rate=24000" && typeof data === "string" && data.length <= 64000);
+					requireLive(mimeType === "audio/pcm;rate=24000" && typeof data === "string", "audio");
+					requireLive(data.length <= 64000, "chunk_size");
 					const pcm = Buffer.from(data, "base64");
-					check(pcm.length > 0 && pcm.length % 2 === 0 && pcm.toString("base64") === data);
+					requireLive(pcm.length > 0 && pcm.length % 2 === 0 && pcm.toString("base64") === data, "audio");
 					enqueue(pcm, false);
 				}
 			}
 			if (content.turnComplete === true) enqueue(Buffer.alloc(0), true);
-		} catch { fail(); }
+		} catch { fail("protocol"); }
 	}
 	async function connect() {
 		current();
-		const grant = await live.authorize({ generation, signal: life.signal, model: MODEL, maxSeconds: 640 });
+		let grant: Awaited<ReturnType<AuthorizeLive>>;
+		try { grant = await live.authorize({ generation, signal: life.signal, model: MODEL, maxSeconds: 640 }); }
+		catch { return fail("auth"); }
 		current();
-		check(grant && typeof grant.apiKey === "string" && /^[!-~]{1,256}$/.test(grant.apiKey) &&
-			Number.isSafeInteger(grant.expiresAt) && grant.expiresAt > Date.now());
+		requireLive(grant && typeof grant.apiKey === "string" && /^[!-~]{1,256}$/.test(grant.apiKey) &&
+			Number.isSafeInteger(grant.expiresAt) && grant.expiresAt > Date.now(), "auth");
 		const setupDeadline = expiresAt;
 		expiresAt = Math.min(grant.expiresAt, setupDeadline + TALK_MS);
 		if (grant.expiresAt < setupDeadline + TALK_MS) status("live_cap_short");
 		clearTimeout(timer);
-		timer = setTimeout(fail, Math.min(setupDeadline, expiresAt) - Date.now());
+		timer = setTimeout(() => fail(expiresAt < setupDeadline ? "limit" : "setup"), Math.min(setupDeadline, expiresAt) - Date.now());
 		wire = new live.WebSocket(URL, { headers: { "x-goog-api-key": grant.apiKey }, followRedirects: false,
 			perMessageDeflate: false, maxPayload: 1024 * 1024, handshakeTimeout: 5000 });
-		wire.on("error", fail);
+		wire.on("error", () => fail("socket"));
 		const connected = wire;
-		socketClosed = new Promise<void>(resolve => connected.on("close", () => { resolve(); fail(); }));
+		socketClosed = new Promise<void>(resolve => connected.on("close", () => { resolve(); fail("close"); }));
 		wire.on("message", receive);
 		wire.on("open", () => {
 			try {
@@ -195,21 +216,21 @@ export function openConversation(live: Conversation, generation: string, port: P
 					realtimeInputConfig: { automaticActivityDetection: { disabled: false }, activityHandling: "START_OF_ACTIVITY_INTERRUPTS" },
 					systemInstruction: { parts: [{ text: "You are Gravitas, Jim's thinking partner, speaking with Jim. Conversation only. You cannot use tools or take actions. Never claim to have acted." }] },
 				} });
-			} catch { fail(); }
+			} catch { fail("send"); }
 		});
 	}
 	port.signal.addEventListener("abort", stop, { once: true });
 	if (port.signal.aborted) stop();
-	else void connect().catch(fail);
+	else void connect().catch(() => fail("socket"));
 	return {
 		input(samples: Int16Array) {
 			if (stopped || !listening) return;
 			try {
-				check(samples.length === 320);
+				requireLive(samples.length === 320, "media");
 				const pcm = Buffer.alloc(640);
 				for (let i = 0; i < samples.length; i++) pcm.writeInt16LE(samples[i] ?? 0, i * 2);
 				send({ realtimeInput: { audio: { mimeType: "audio/pcm;rate=16000", data: pcm.toString("base64") } } });
-			} catch { fail(); }
+			} catch { fail("send"); }
 		},
 		stop,
 		drain: () => Promise.all([playback, socketClosed, cueing]),
