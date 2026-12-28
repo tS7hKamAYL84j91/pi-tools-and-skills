@@ -73,15 +73,23 @@ async function run() {
 		}
 		assert(!trusted);
 		gate = "sas-request";
-		await first.call("initiate");
+		async function verifyStep(method: string, ...args: unknown[]) {
+			try { return await first.call(method, ...args); }
+			catch {
+				const diagnosis = await first.call("sasGate");
+				if (/^sas-(pending|sdk-request|initiator|transaction|user|inactive|wrong-device|missing-device|conflict|await-ready|ready-pin|start|display|confirm)$/.test(diagnosis)) gate = diagnosis;
+				throw Error("verification failed");
+			}
+		}
+		await verifyStep("initiate");
 		gate = "sas-compare";
-		const sas = await first.call("compare", true, true);
+		const sas = await verifyStep("compare", true, true);
 		assert(Array.isArray(sas));
 		if (sas.length === 7 && sas.every(v => typeof v === "string" && v.length <= 12)) emit({ type: "sas", emoji: sas });
 		else { assert(sas.length === 3 && sas.every(Number.isInteger)); emit({ type: "sas", decimal: sas }); }
 		assert((await read("confirm")).match === true);
 		gate = "sas-confirm";
-		await first.call("confirm");
+		await verifyStep("confirm");
 		gate = "mutual-trust";
 		await first.call("strictTrust");
 		await first.call("armCheck");

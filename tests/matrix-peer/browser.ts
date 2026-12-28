@@ -1,4 +1,5 @@
 // Disposable fixture only. No storage of tokens or trust assertions outside the SDK.
+import { conflict, requestGate } from "./sas.ts";
 import { EventType, Method, SyncState } from "matrix-js-sdk";
 import { bindEncryptedRoom, identityPin, matchesDevice, openEncryptedDevice, UnverifiedPeer } from "../../extensions/pi-matrix/encrypted-room.ts";
 import { CryptoEvent, DecryptionFailureCode, EventShieldColour, EventShieldReason, VerificationPhase, type VerificationRequest, type Verifier } from "matrix-js-sdk/lib/crypto-api/index.js";
@@ -37,6 +38,15 @@ async function start(account: Account, roomId: string, other: string, expected?:
 	}
 	await checkRoom();
 	let peer: Identity;
+	let transaction: string | undefined, sasGate = "sas-preflight";
+	function checkRequest(req: VerificationRequest, tx?: string) {
+		const failure = requestGate(req, peer, tx);
+		if (failure) { sasGate = failure; throw Error("verification refused"); }
+		sasGate = "sas-conflict";
+		const outstanding = crypto.getVerificationRequestsToDeviceInProgress(other).map(r => r.transactionId === req.transactionId ? req : r);
+		requireThat(!conflict(outstanding, req.transactionId) &&
+			!crypto.findVerificationRequestDMInProgress(roomId, other)?.pending);
+	}
 	let channel: ReturnType<typeof bindEncryptedRoom>;
 	let baseline: Set<string | undefined> | undefined;
 	async function trusted() {
@@ -116,12 +126,17 @@ async function start(account: Account, roomId: string, other: string, expected?:
 			});
 			await channel.guard();
 		},
+		sasGate: () => sasGate,
 		async initiate() {
-			requireThat(!request?.pending && !crypto.getVerificationRequestsToDeviceInProgress(other).some(r => r.pending) &&
+			sasGate = "sas-pending";
+			requireThat(!request?.pending && !conflict(crypto.getVerificationRequestsToDeviceInProgress(other)) &&
 				!crypto.findVerificationRequestDMInProgress(roomId, other)?.pending);
+			sasGate = "sas-sdk-request";
 			request = await crypto.requestDeviceVerification(other, peer.deviceId);
-			requireThat(request.initiatedByMe && request.transactionId && request.otherUserId === other && request.otherDeviceId === peer.deviceId);
-			return request.transactionId;
+			checkRequest(request);
+			transaction = request.transactionId;
+			sasGate = "sas-await-ready";
+			return transaction;
 		},
 		async accept(tx: string) {
 			const req = await wait(() => request);
@@ -130,16 +145,27 @@ async function start(account: Account, roomId: string, other: string, expected?:
 		},
 		async compare(initiator: boolean, preferEmoji = false) {
 			const req = request!;
-			if (initiator) await wait(() => req.phase === VerificationPhase.Ready);
+			if (initiator) {
+				await wait(() => { requireThat(req.pending); return req.phase === VerificationPhase.Ready; });
+				requireThat(transaction);
+				checkRequest(req, transaction);
+			}
+			sasGate = "sas-ready-pin";
+			requireThat(req.otherUserId === other && req.otherDeviceId === peer.deviceId && await matchesDevice(client, peer));
+			sasGate = "sas-start";
 			verifier = initiator ? await req.startVerification("m.sas.v1") : await wait(() => req.verifier);
 			requireThat(req.otherUserId === other && req.otherDeviceId === peer.deviceId);
 			verified = verifier.verify().then(() => true, () => false);
+			sasGate = "sas-display";
 			const sas = await wait(() => verifier?.getShowSasCallbacks());
 			if (preferEmoji && sas.sas.emoji?.length === 7) return sas.sas.emoji.map(pair => pair[0]);
 			requireThat(sas.sas.decimal?.length === 3);
 			return sas.sas.decimal;
 		},
 		async confirm() {
+			if (transaction) checkRequest(request!, transaction);
+			sasGate = "sas-confirm";
+			requireThat(request?.pending && request.otherUserId === other && request.otherDeviceId === peer.deviceId && await matchesDevice(client, peer));
 			await verifier!.getShowSasCallbacks()!.confirm();
 			requireThat(await verified);
 			await wait(trusted);
