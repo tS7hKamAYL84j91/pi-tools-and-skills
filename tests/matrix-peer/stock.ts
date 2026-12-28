@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { existsSync, readdirSync } from "node:fs";
 import { createInterface } from "node:readline";
-import { claim } from "./claim.ts";
+import { claim, verifyClaim } from "./claim.ts";
 import { fixtureBrowser, homeserver } from "./host.ts";
 import { recognize } from "./speech.ts";
 import { openCheckSession } from "./pi-session.ts";
@@ -22,16 +22,18 @@ async function read(type: string) {
 }
 
 async function run() {
-	const { baseUrl, serverName, roomId, user, peerUserId, mode = "enroll", pin } = await read("start");
-	assert(mode === "enroll" ? pin === undefined : ["verify", "media"].includes(mode) && typeof pin === "string" && /^[a-f0-9]{64}$/.test(pin));
+	const { baseUrl, serverName, roomId, user, peerUserId, mode = "enroll", pin, prior } = await read("start");
+	assert(mode === "enroll" ? pin === undefined : ["verify", "media", "voice"].includes(mode) && typeof pin === "string" && /^[a-f0-9]{64}$/.test(pin));
 	assert(baseUrl === homeserver && roomId.startsWith("!") && peerUserId !== user.userId &&
 		[user.userId, peerUserId].every(id => id.endsWith(":" + serverName)) && user.deviceId && user.accessToken &&
 		Array.isArray(user.storageKey) && user.storageKey.length === 32 && user.storageKey.every((b: number) => Number.isInteger(b) && b >= 0 && b <= 255));
 	const profile = "/profiles/0";
 	assert((mode === "enroll") === (!existsSync(profile) || readdirSync(profile).length === 0));
-	assert((mode === "media") === existsSync("/profiles/pi-check.claim"));
+	const voiceOnly = mode === "voice";
+	assert((mode === "media" || voiceOnly) === existsSync("/profiles/pi-check.claim"));
+	assert(voiceOnly === existsSync("/profiles/pi-image.claim") && !existsSync("/profiles/pi-voice.claim"));
 	gate = "pi-session";
-	const pi = await openCheckSession(mode === "media");
+	const pi = await openCheckSession(voiceOnly ? "voice" : mode === "media");
 	const sessionId = pi.sessionId;
 	try {
 		gate = "browser";
@@ -49,10 +51,19 @@ async function run() {
 		assert(identity.userId === peerUserId && identity.deviceId && identity.ed25519 && identity.curve25519);
 		const trusted = await first.call("bind", identity);
 		await first.call("waitSigned");
-		if (mode === "media") {
+		if (mode === "media" || voiceOnly) {
 			assert(trusted);
 			await first.call("strictTrust");
+			if (voiceOnly) {
+				gate = "prior-claims";
+				assert(prior && prior.text !== prior.image);
+				for (const kind of ["text", "image"] as const) {
+					assert(typeof prior[kind] === "string" && /^\$[A-Za-z0-9_+-]{1,254}$/.test(prior[kind]));
+					verifyClaim("/profiles", { roomId, self: self.pin, peer: identity.deviceId, eventId: prior[kind] }, kind);
+				}
+			}
 			for (const kind of ["image", "voice"] as const) {
+				if (voiceOnly && kind === "image") continue;
 				gate = `${kind}-receive`;
 				await first.call("armCheck");
 				emit({ type: "media-ready", kind });
@@ -62,7 +73,7 @@ async function run() {
 				gate = `${kind}-delivery`;
 				assert(claim("/profiles", { roomId, self: self.pin, peer: identity.deviceId, eventId: message.id }, kind));
 				const reply = await pi.deliver(sessionId, input);
-				assert(reply && pi.count() === (kind === "image" ? 2 : 4));
+				assert(reply && pi.count() === (voiceOnly || kind === "image" ? 2 : 4));
 				await first.call("replyCheck", reply);
 				emit({ type: "media-delivered", kind });
 			}

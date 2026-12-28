@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { claim } from "./matrix-peer/claim.ts";
+import { claim, verifyClaim } from "./matrix-peer/claim.ts";
 import { openCheckSession } from "./matrix-peer/pi-session.ts";
 
 const HEX = "0123456789abcdef0123456789abcdef";
@@ -44,7 +44,11 @@ describe("pi check session", () => {
 		const directory = mkdtempSync(join(tmpdir(), "pi-check-"));
 		const binding = { roomId: "!test:offline.invalid", self: "pinned", peer: "PEER", eventId: "$one" };
 		try {
+			assert.throws(() => verifyClaim(directory, binding, "text"));
 			assert.equal(claim(directory, binding), true);
+			assert.throws(() => verifyClaim(directory, { ...binding, peer: "OTHER" }, "text"));
+			verifyClaim(directory, binding, "text");
+			assert.throws(() => verifyClaim(directory, binding, "image"));
 			const restarted = spawnSync(process.execPath, ["--input-type=module", "-e",
 				`import { claim } from './tests/matrix-peer/claim.ts'; process.exit(claim(process.argv[1],JSON.parse(process.argv[2])) ? 1 : 0)`,
 				directory, JSON.stringify(binding)], { timeout: 5000, env: { HOME: "/nonexistent", PI_OFFLINE: "1" } });
@@ -71,6 +75,16 @@ describe("pi check session", () => {
 				assert.equal(session.count(), 4);
 			} finally { session.close(); }
 		});
+
+	it("voice-only continuation cannot deliver a duplicate image or second voice", async () => {
+		const session = await openCheckSession("voice");
+		try {
+			assert.equal(await session.deliver(session.sessionId, "RGB 0 255 0"), "");
+			assert.equal(await session.deliver(session.sessionId, "twenty five"), "PI-VOICE 25");
+			assert.equal(await session.deliver(session.sessionId, "twenty four"), "");
+			assert.equal(session.count(), 2);
+		} finally { session.close(); }
+	});
 
 	it("allows independent sessions", async () => {
 		const a = await openCheckSession();

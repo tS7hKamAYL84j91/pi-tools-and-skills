@@ -67,8 +67,8 @@ function answer(text: string, step: "text" | "image" | "voice") {
 	return "";
 }
 
-export async function openCheckSession(media = false): Promise<CheckSession> {
-	const steps = media ? ["image", "voice"] as const : ["text"] as const;
+export async function openCheckSession(media: boolean | "voice" = false): Promise<CheckSession> {
+	const steps = media === "voice" ? ["voice"] as const : media ? ["image", "voice"] as const : ["text"] as const;
 	const mock = fauxProvider({
 		provider: "checkfaux",
 		api: "checkfaux",
