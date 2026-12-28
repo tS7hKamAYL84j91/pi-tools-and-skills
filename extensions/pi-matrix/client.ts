@@ -1,5 +1,6 @@
 /** Matrix bridge client: room/sender policy, invite handling, dedup, mentions, and attachments. */
 
+import { verifyPrivateRoom } from "./private-binding.js";
 import type { InboundAttachment } from "../../lib/message-transport.js";
 import type { MatrixClientAdapter, MatrixInboundEvent, MatrixMembershipEvent } from "./adapter.js";
 import { createAttachmentDownloadResources, extractMatrixAttachment, isMatrixMediaMsgtype } from "./attachments.js";
@@ -76,6 +77,7 @@ export class MatrixBridgeClient {
 		});
 		this.connected = this.adapter.isConnected();
 
+		if (this.config.privateBinding) return; // Strict bindings must already be joined.
 		for (const roomId of configuredRooms(this.config)) {
 			try {
 				await this.adapter.joinRoom(roomId);
@@ -89,7 +91,7 @@ export class MatrixBridgeClient {
 	}
 
 	private async handleMembership(event: MatrixMembershipEvent): Promise<void> {
-		if (event.membership !== "invite") return;
+		if (this.config.privateBinding || event.membership !== "invite") return;
 		const bound = configuredRooms(this.config).length > 0;
 		if (bound && !isConfiguredRoom(this.config, event.roomId)) return;
 
@@ -107,7 +109,9 @@ export class MatrixBridgeClient {
 		if (this.seenEventIds.has(event.eventId)) return;
 		this.seenEventIds.add(event.eventId);
 
+		if (this.config.privateBinding) await verifyPrivateRoom(this.config);
 		const msg = await this.buildInboundMessage(event);
+		if (msg?.attachments && this.config.privateBinding) await verifyPrivateRoom(this.config);
 		if (msg) await Promise.resolve(this.onInbound?.(msg)).catch(() => {});
 	}
 

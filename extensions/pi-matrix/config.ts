@@ -1,5 +1,6 @@
 /** Matrix extension — config loader (settings + environment/secret store). */
 
+import { privatePin } from "./private-binding.js";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -80,7 +81,13 @@ function resolveIngress(raw: unknown): MatrixIngressConfig {
 /** Resolve Matrix config from settings + env/secret store. Returns null if unconfigured or suppressed. */
 export function loadMatrixConfig(projectSettingsPath?: string): MatrixConfig | null {
 	if (isMatrixSuppressed()) return null;
-	const raw = (projectSettingsPath ? readSettings(projectSettingsPath) : null) ?? readSettings(PI_SETTINGS_PATH);
+	const expected = process.env.PI_MATRIX_PRIVATE_BINDING_SHA256;
+	const project = projectSettingsPath ? readSettings(projectSettingsPath) : null;
+	if (expected !== undefined && (!project?.privateBinding || !/^[a-f0-9]{64}$/.test(expected) ||
+		createHash("sha256").update(JSON.stringify(project)).digest("hex") !== expected)) {
+		throw new Error("Matrix private project binding missing or changed; refusing fallback");
+	}
+	const raw = project ?? readSettings(PI_SETTINGS_PATH);
 	if (!raw) return null;
 
 	const homeserver = requireString(raw.homeserver, "matrix.homeserver");
@@ -111,6 +118,13 @@ export function loadMatrixConfig(projectSettingsPath?: string): MatrixConfig | n
 	const mentionAll = requireBool(raw.mentionAll, "matrix.mentionAll", true);
 	const mentionUserIds = stringArray(raw.mentionUserIds, (s) => isMxid(s.trim()), (s) => s.trim()) ?? [];
 
+	const trustedSenders = stringArray(raw.trustedSenders) ?? [];
+	const allowAnySender = requireBool(raw.allowAnySender, "matrix.allowAnySender", false);
+	const privateBinding = raw.privateBinding === undefined ? undefined : privatePin(raw.privateBinding, homeserver, userId, roomId, trustedSenders);
+	if (privateBinding && (!expected || !tokenSecret || raw.accessTokenEnv !== undefined || allowAnySender || sharedRoomId ||
+		!Array.isArray(raw.trustedSenders) || raw.trustedSenders.length !== 1)) {
+		throw new Error("Matrix private binding requires a dedicated tokenSecret and one private room");
+	}
 	let accessToken: string;
 	let verifyIdentity = false;
 	if (tokenSecret) {
@@ -128,8 +142,12 @@ export function loadMatrixConfig(projectSettingsPath?: string): MatrixConfig | n
 	}
 
 	const channelLabel = optionalString(raw.channelLabel) ?? "matrix";
+	const scope = privateBinding ? createHash("sha256").update(JSON.stringify([privateBinding, homeserver, userId, roomId, trustedSenders])).digest("hex") : "";
+	const storagePath = expandHome(optionalString(raw.storagePath) ?? defaultStoragePath(roomId, channelLabel));
+	const attachmentCachePath = expandHome(optionalString(raw.attachmentCachePath) ?? DEFAULT_ATTACHMENT_CACHE_PATH);
 	return {
 		homeserver,
+		privateBinding,
 		userId,
 		roomId,
 		sharedRoomId,
@@ -138,13 +156,13 @@ export function loadMatrixConfig(projectSettingsPath?: string): MatrixConfig | n
 		mentionUserIds,
 		verifyIdentity,
 		accessToken,
-		storagePath: expandHome(optionalString(raw.storagePath) ?? defaultStoragePath(roomId, channelLabel)),
-		attachmentCachePath: expandHome(optionalString(raw.attachmentCachePath) ?? DEFAULT_ATTACHMENT_CACHE_PATH),
+		storagePath: scope ? join(storagePath, scope) : storagePath,
+		attachmentCachePath: scope ? join(attachmentCachePath, scope) : attachmentCachePath,
 		maxAttachmentBytes: positiveInt(raw.maxAttachmentBytes, "matrix.maxAttachmentBytes", DEFAULT_MAX_ATTACHMENT_BYTES),
 		allowedMimePrefixes: stringArray(raw.allowedMimePrefixes, (s) => s.length > 0) ?? DEFAULT_ALLOWED_MIME_PREFIXES,
 		channelLabel,
-		trustedSenders: stringArray(raw.trustedSenders) ?? [],
-		allowAnySender: requireBool(raw.allowAnySender, "matrix.allowAnySender", false),
+		trustedSenders,
+		allowAnySender,
 		ingress: resolveIngress(raw.ingress),
 	};
 }
@@ -164,6 +182,6 @@ export function matrixOutboxFor(config: MatrixConfig): MatrixConfig["outbox"] {
 	if (!recipient || others.length || !isMxid(recipient)) return;
 	const origin = parseStrictHttpsOrigin(homeserver);
 	if (!origin || origin.pathname !== "/") return;
-	const binding = createHash("sha256").update(JSON.stringify([origin.origin, userId, roomId, recipient])).digest("hex");
+	const binding = createHash("sha256").update(JSON.stringify([origin.origin, userId, roomId, recipient, ...(config.privateBinding ? [config.privateBinding] : [])])).digest("hex");
 	return { directory: join(homedir(), ".pi", "agent", "matrix-outbox", binding), recipient };
 }

@@ -9,6 +9,7 @@ import {
 	type MatrixMembershipEvent,
 	type SyncStateStore,
 } from "./adapter.js";
+import { pinnedFetch, verifyBackend, verifyPrivateRoom } from "./private-binding.js";
 import { BoundedTaskSet } from "./resource-bounds.js";
 import type { MatrixConfig } from "./types.js";
 
@@ -84,6 +85,7 @@ export class MatrixJsSdkAdapter implements MatrixClientAdapter {
 	private cursorWrites: Promise<void> = Promise.resolve();
 	private pendingTimeline = 0;
 	private stopping = false;
+	private bindingFailed = false;
 	private cancelPrepared?: () => void;
 	private startWallClockMs = Date.now();
 	private resumedFromSavedToken = false;
@@ -96,10 +98,12 @@ export class MatrixJsSdkAdapter implements MatrixClientAdapter {
 
 	async start(config: MatrixConfig, callbacks: MatrixAdapterCallbacks): Promise<void> {
 		this.stopping = false;
+		this.bindingFailed = false;
 		this.pendingTimeline = 0;
 		this.callbackTasks.open();
 		this.callbacks = callbacks;
 		this.startWallClockMs = Date.now();
+		if (config.privateBinding) await verifyBackend(config.homeserver, config.privateBinding.backend);
 		const checkpoint = await this.syncState.load();
 		const savedToken = checkpoint?.nextBatch ?? null;
 		this.consumedEventIds = new Set(checkpoint?.consumedEventIds);
@@ -121,12 +125,24 @@ export class MatrixJsSdkAdapter implements MatrixClientAdapter {
 		this.client = sdk.createClient({
 			baseUrl: config.homeserver, accessToken: config.accessToken, userId: config.userId,
 			store, logger: createSdkLogger(callbacks.onLog),
+			...(config.privateBinding ? { fetchFn: async (url: string | URL, init?: RequestInit) => {
+				if (this.bindingFailed) throw new Error("Matrix private binding suspended");
+				const path = new URL(url).pathname;
+				if (path.includes("/send/")) {
+					if (!path.startsWith(`/_matrix/client/v3/rooms/${encodeURIComponent(config.roomId!)}/send/m.room.message/`)) {
+						throw new Error("Matrix private destination refused");
+					}
+					await verifyPrivateRoom(config);
+				}
+				return pinnedFetch(config, url, init);
+			} } : {}),
 		});
 
 		this.bindSync(sdk, callbacks);
 		this.bindMembership(sdk, config, callbacks);
 		this.bindTimeline(sdk, config, callbacks);
-		if (config.verifyIdentity) await this.verifyCredentialIdentity(config);
+		if (config.verifyIdentity || config.privateBinding) await this.verifyCredentialIdentity(config);
+		if (config.privateBinding) await verifyPrivateRoom(config);
 		await this.client.startClient({ initialSyncLimit: 1 });
 		await this.waitForPrepared(sdk, SYNC_TIMEOUT_MS);
 	}
@@ -159,7 +175,11 @@ export class MatrixJsSdkAdapter implements MatrixClientAdapter {
 
 	private async verifyCredentialIdentity(config: MatrixConfig): Promise<void> {
 		let whoamiUser: unknown;
-		try { whoamiUser = (await this.requireClient().whoami())?.user_id; } catch (error) {
+		try {
+			const who = await this.requireClient().whoami();
+			if (config.privateBinding && (who?.device_id !== config.privateBinding.deviceId || who.is_guest)) throw new Error("Device mismatch");
+			whoamiUser = who?.user_id;
+		} catch (error) {
 			const code = error && typeof error === "object" && "errcode" in error ? error.errcode : undefined;
 			const safe = typeof code === "string" && /^M_[A-Z0-9_]{1,60}$/.test(code) ? `errcode ${code}` : "error Error";
 			throw new Error(`matrix: credential identity could not be verified (${safe}); refusing to sync or join`);
@@ -171,6 +191,7 @@ export class MatrixJsSdkAdapter implements MatrixClientAdapter {
 
 	private bindSync(sdk: AnySdk, callbacks: MatrixAdapterCallbacks): void {
 		this.client?.on(sdk.ClientEvent.Sync, async (state: string, _prev: string | null, data?: AnySdk) => {
+			if (this.bindingFailed) return;
 			const connected = state === "PREPARED" || state === "SYNCING" || state === "CATCHUP";
 			if (connected !== this.connected) { this.connected = connected; callbacks.onConnectionChange?.(connected); }
 			if (!connected) return;
@@ -213,7 +234,18 @@ export class MatrixJsSdkAdapter implements MatrixClientAdapter {
 			};
 			this.pendingTimeline++;
 			const ok = this.runCallback("timeline", callbacks, async () => {
-				try { await callbacks.onMessage(normalised); } finally {
+				try {
+					if (!this.bindingFailed) await callbacks.onMessage(normalised);
+				} catch (error) {
+					if (config.privateBinding) {
+						// Do not checkpoint past a failed admission check. Resume only after operator review.
+						this.bindingFailed = true;
+						this.connected = false;
+						callbacks.onConnectionChange?.(false);
+						this.client?.stopClient();
+					}
+					throw error;
+				} finally {
 					this.pendingTimeline--;
 					if (this.pendingTimeline === 0 && !this.stopping) await this.flushCursor();
 				}
@@ -233,7 +265,7 @@ export class MatrixJsSdkAdapter implements MatrixClientAdapter {
 			this.consumedVersion++;
 		}
 		const token = this.latestToken;
-		if (!token || this.stopping || this.pendingTimeline > 0) return;
+		if (!token || this.stopping || this.bindingFailed || this.pendingTimeline > 0) return;
 		if (this.canPersistCursor && !this.canPersistCursor()) return;
 		this.cursorWrites = this.cursorWrites.then(async () => {
 			const version = this.consumedVersion;

@@ -1,5 +1,6 @@
 /** Safe Matrix attachment ingestion: MIME/size gates, bounded streaming MXC download, and private cache. */
 
+import { pinnedFetch } from "./private-binding.js";
 import { mkdir } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { writeFileAtomic } from "../../lib/file-persistence.js";
@@ -97,7 +98,7 @@ function mxcDownloadUrl(homeserver: string, mxcUrl: string): string {
 }
 
 async function downloadMedia(config: MatrixConfig, mxcUrl: string, signal: AbortSignal) {
-	const res = await fetch(mxcDownloadUrl(config.homeserver, mxcUrl), {
+	const res = await pinnedFetch(config, mxcDownloadUrl(config.homeserver, mxcUrl), {
 		headers: { Authorization: `Bearer ${config.accessToken}` }, signal,
 	});
 	if (!res.body) throw new Error(!res.ok ? `Matrix media download failed: HTTP ${res.status}` : "Matrix media download response did not include a body.");

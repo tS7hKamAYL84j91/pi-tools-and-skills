@@ -25,6 +25,7 @@ export interface MatrixConfig {
 	mentionAll?: boolean;
 	mentionUserIds?: string[];
 	verifyIdentity?: boolean;
+	privateBinding?: { backend: string; deviceId: string };
 	accessToken: string;
 	storagePath: string;
 	attachmentCachePath: string;
