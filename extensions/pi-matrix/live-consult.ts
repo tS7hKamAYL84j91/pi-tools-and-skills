@@ -3,6 +3,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { matchesVoiceModelPin, normalizeVoiceModelPin, type VoiceModelPin } from "../../lib/voice.js";
 import { createPiVoiceAnswer } from "../pi-voice/lib/session.js";
 import { GRAVITAS_PILOT_MODEL } from "./voice-gravitas-pilot.js";
+import { ownerPermit } from "./owner-update.js";
 import { isPlainObject } from "./primitives.js";
 
 export interface ConsultOwner {
@@ -78,9 +79,10 @@ export function bindConsult(ctx: ExtensionContext, workspace: string, owner: Con
 			if (valid() && !signal.aborted) owner.onCall?.(update, signal);
 		},
 		update(text: string) {
-			if (!valid() || !ctx.isIdle() || ctx.hasPendingMessages() || !plain(text, 512) || sensitive.test(text)) return;
+			const available = () => valid() && !ctx.hasPendingMessages() && (ctx.isIdle() || ownerPermit(owner, text));
+			if (!available() || !plain(text, 512) || sensitive.test(text)) return;
 			const leaf = manager.getLeafId();
-			return () => valid() && manager.getLeafId() === leaf && ctx.isIdle() && !ctx.hasPendingMessages();
+			return () => available() && manager.getLeafId() === leaf;
 		},
 		open() {
 			let exchange: Exchange | undefined;
@@ -128,4 +130,11 @@ export function bindConsult(ctx: ExtensionContext, workspace: string, owner: Con
 		},
 	};
 }
-export type Consultation = NonNullable<ReturnType<typeof bindConsult>>;
+export type Consultation = NonNullable<ReturnType<typeof bindConsult>> & {
+	work?: (generation: string, admitted: () => boolean) => {
+		observeFinal?(text: string, signal: AbortSignal): void;
+		pending(): boolean;
+		reset(): void;
+		request(text: string, id: string, signal: AbortSignal): Promise<ConsultationResult>;
+	};
+};
