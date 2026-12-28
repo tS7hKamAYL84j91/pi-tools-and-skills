@@ -123,10 +123,10 @@ async function run() {
 					const msg = kind === "text" ? await first.call("checkMessage") : await first.call("checkMedia", kind);
 					gate = `${phase}-${kind}-decode`;
 					const observation = kind === "text" ? msg.text : kind === "image" ? `RGB ${msg.rgb.join(" ")}` : recognize(Buffer.from(Int16Array.from(msg.pcm).buffer));
+					gate = `${phase}-${kind}-off-vocabulary`;
+					assert(acceptsObservation(observation, kind));
 					gate = `${phase}-${kind}-claim`;
 					assert(typeof msg.id === "string" && msg.id.startsWith("$") && claim("/profiles", { ...route, eventId: msg.id, phase }, kind));
-					gate = `${phase}-${kind}-recognition`;
-					assert(acceptsObservation(observation, kind));
 					gate = `${phase}-${kind}-pi-delivery`;
 					const reply = await pi.deliver(sessionId, observation);
 					assert(reply);

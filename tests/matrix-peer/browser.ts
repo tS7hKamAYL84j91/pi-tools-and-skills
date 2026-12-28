@@ -1,4 +1,5 @@
 // Disposable fixture only. No storage of tokens or trust assertions outside the SDK.
+import { decodeVoice } from "./voice-sample.ts";
 import { conflict, requestGate } from "./sas.ts";
 import { EventType, Method, SyncState } from "matrix-js-sdk";
 import { bindEncryptedRoom, identityPin, matchesDevice, openEncryptedDevice, UnverifiedPeer } from "../../extensions/pi-matrix/encrypted-room.ts";
@@ -205,11 +206,7 @@ async function start(account: Account, roomId: string, other: string, expected?:
 				requireThat(pixels[3] === 255 && pixels.every((v, i) => v === pixels[i % 4]));
 				return { id, rgb: Array.from(pixels.slice(0, 3)) };
 			}
-			requireThat(bytes.length <= 256000 && new TextDecoder().decode(bytes.subarray(0, 4)) === "OggS");
-			const audio = await new OfflineAudioContext(1, 16000, 16000).decodeAudioData(bytes.slice().buffer);
-			requireThat(audio.sampleRate === 16000 && audio.numberOfChannels === 1 && audio.duration <= 10);
-			const pcm = Int16Array.from(audio.getChannelData(0), v => Math.round(Math.max(-1, Math.min(1, v)) * 32767));
-			return { id, pcm: Array.from(pcm) };
+			return { id, pcm: await decodeVoice(bytes) };
 		},
 		async replayCheck(id: string, kind: "text" | "image" | "voice") {
 			const expected = { text: "m.text", image: "m.image", voice: "m.audio" }[kind];
