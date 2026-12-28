@@ -23,4 +23,10 @@ env -i PATH="$PATH" HOME=/nonexistent RAYON_NUM_THREADS=1 \
 
 The isolated browser bundle uses the same SDK with real IndexedDB and an ephemeral storage key supplied again on restart. Two separate Chromium launches with the same disposable profile retained both public identity keys. A third launch with a different profile and the same account/device identifiers and storage key changed both keys. The profile lives on container tmpfs. The host receives only the outcome.
 
-**Not proven:** durable custody across host restarts, an authenticated Matrix login, peer verification, cross-signing, room decryption, or encrypted media. Before activating anything, verify a distinct stock client and device on a disposable server, restart without re-marking it trusted, and require unchanged identity, verification and decryption of old and new encrypted messages. Reject untrusted/replaced devices, stale state and plaintext downgrade. Test bounded encrypted media separately. Keep the normal route unchanged while these gates remain open.
+## Disposable peer verification
+
+Q reported a successful run of `tests/matrix-peer` on isolated Synapse (bundle `matrix-peer-01`, manifest SHA-256 `6d127432e0ce3f008cc00f4eec945839c71763bd9e288dcf78dc99b10d5a2e37`). Two independent Chromium profiles each saw one peer device, compared interactive SAS, and exchanged encrypted text. Both browsers restarted without another login or a trust override. Both identities and peer trust matched; historical and fresh messages decrypted. The runner exited 0 and the disposable browser container was removed. QC reviewed the harness separately, not the running server. An SDK device snapshot is not a server-wide device census.
+
+The runner is for the fixture owner only. It uses an isolated internal network, fixture-only login injection, pinned TLS and disposable profiles. Never use it with production accounts. The supervisor retained the storage keys in memory across browser restarts.
+
+**Not proven:** custody across supervisor or host restarts, stock Element interoperability, cross-signing, encrypted media, or persistent Node adapter support. Keep the normal route unchanged while these gates remain open.
