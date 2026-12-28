@@ -57,7 +57,18 @@ export function openConversation(live: Conversation, generation: string, port: P
 	const life = new AbortController();
 	const status = (stage: string) => { try { live.status?.(stage); } catch { /* diagnostics only */ } };
 	let timer = setTimeout(() => fail("setup"), 10000);
-	const consultation = live.consult && consultTurn(live.consult, life.signal, send, status, () => fail("send"),
+	let ownerReply = false, ownerBuffered: symbol | undefined;
+	live.consult?.onOwnerChange?.(() => {
+		if (!ownerReply && !ownerBuffered) return;
+		if (ownerReply) trimming = true;
+		ownerReply = false;
+		ownerBuffered = undefined;
+		try { flush(); } catch { fail("clear"); }
+	}, life.signal);
+	const consultation = live.consult && consultTurn(live.consult, life.signal, value => {
+		ownerReply = true;
+		send(value);
+	}, status, () => fail("send"),
 		generation, () => !stopped && listening && Date.now() < expiresAt && live.admitted?.() === true);
 	let boundary = true, revision = 0, quietAfter = Date.now() + 750, updating = false;
 	function activity() {
@@ -84,6 +95,7 @@ export function openConversation(live: Conversation, generation: string, port: P
 			boundary = false;
 			try { send({ realtimeInput: { text: JSON.stringify({ type: "owner_status_update", text }) } }); }
 			catch { fail("send"); return false; }
+			ownerReply = true;
 			status("update_sent");
 			return true;
 		} catch { status("update_cancelled"); return false; }
@@ -227,6 +239,8 @@ export function openConversation(live: Conversation, generation: string, port: P
 			activity();
 			boundary = content.turnComplete === true;
 			if (content.interrupted === true) {
+				ownerReply = false;
+				ownerBuffered = undefined;
 				consultation?.cancel();
 				trimming = false;
 				try { flush(); } catch { return fail("clear"); }
@@ -248,6 +262,14 @@ export function openConversation(live: Conversation, generation: string, port: P
 			}
 			if (content.turnComplete === true) {
 				if (!trimming) enqueue(Buffer.alloc(0), true);
+				if (ownerReply && live.consult?.onOwnerChange && !trimming) {
+					const mark = ownerBuffered = Symbol();
+					void playback.then(async () => {
+						if (!stopped && ownerBuffered === mark) await port.drainAudio();
+						if (ownerBuffered === mark) ownerBuffered = undefined;
+					}).catch(() => fail("capture"));
+				}
+				ownerReply = false;
 				trimming = false;
 			}
 		} catch { fail("protocol"); }

@@ -58,17 +58,48 @@ async function call(owner = ownerFixture()) {
 	const wire = new Fake();
 	const WebSocket = vi.fn(function () { return wire; });
 	const drainAudio = vi.fn(async () => {});
+	const capture = vi.fn(async () => {}), clear = vi.fn();
 	const live = openConversation({ authorize: async () => ({ apiKey: "offline", expiresAt: Date.now() + 640000 }),
 		WebSocket: WebSocket as never, consult: owner.consult, status }, "generation", {
-		signal: stop.signal, verify() {}, capture: async () => {}, clear() {}, drainAudio, ready() {}, failed() {},
+		signal: stop.signal, verify() {}, capture, clear, drainAudio, ready() {}, failed() {},
 	});
 	const receive = (message: object) => wire.emit("message", Buffer.from(JSON.stringify(message)));
 	await tick();
 	wire.emit("open");
 	receive({ setupComplete: {} });
 	await tick();
-	return { ...owner, stop, status, sent, live, receive, wire, WebSocket, drainAudio };
+	return { ...owner, stop, status, sent, live, receive, wire, WebSocket, drainAudio, capture, clear };
 }
+
+it.each([true, false])("fences buffered owner audio on replacement (boundary=%s)", async complete => {
+	const first = ownerFixture(), route = sessionConsult();
+	route.replace(first.consult);
+	const f = await call({ ...first, consult: route.binding });
+	f.receive(spoken(question));
+	f.receive(tool("owner"));
+	await tick();
+	expect(f.status).toHaveBeenCalledWith("consult_answer");
+	const audio = { serverContent: { modelTurn: { parts: [{ inlineData: {
+		mimeType: "audio/pcm;rate=24000", data: Buffer.alloc(960).toString("base64"),
+	} }] } } };
+	f.capture.mockClear();
+	f.receive(audio);
+	f.receive(audio);
+	if (complete) f.receive({ serverContent: { turnComplete: true } });
+	route.replace(ownerFixture().consult);
+	expect(f.clear).toHaveBeenCalledOnce();
+	if (!complete) {
+		f.receive(audio);
+		f.receive({ serverContent: { turnComplete: true } });
+	}
+	await tick();
+	expect(f.capture).toHaveBeenCalledTimes(1);
+	f.receive(audio);
+	await tick();
+	expect(f.capture).toHaveBeenCalledTimes(2);
+	expect(f.wire.terminate).not.toHaveBeenCalled();
+	f.stop.abort();
+});
 
 it("does not route a spoken confirmation to a replacement owner", async () => {
 	const route = sessionConsult(true);

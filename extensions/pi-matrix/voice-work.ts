@@ -16,7 +16,7 @@ export interface WorkScope {
 export type WorkProposal = Readonly<WorkScope & {
 	generation: string; requestId: string; confirmationId: string; request: string; confirmation: string;
 }>;
-export type WorkResult = { id: string; status: "completed" | "failed" | "cancelled"; text: string };
+export type WorkResult = { id: string; status: "completed" | "submitted" | "failed" | "cancelled"; text: string };
 export interface WorkPolicy {
 	directory: string;
 	observeFinal?(generation: string, text: string, signal: AbortSignal): void;
@@ -82,7 +82,7 @@ export function openVoiceWork(scope: WorkScope, policy: WorkPolicy, current: () 
 			const id = String(row.id);
 			const outcome = await boundedCall(() => policy.outcome(id));
 			if (!valid()) return;
-			if (outcome?.id === id && ["completed", "failed", "cancelled"].includes(outcome.status) && bounded(outcome.text, 768)) {
+			if (outcome?.id === id && ["completed", "submitted", "failed", "cancelled"].includes(outcome.status) && bounded(outcome.text, 768)) {
 				finish.run(`Voice task ${id}: ${outcome.status} — ${outcome.text}`, id, key);
 			}
 		}

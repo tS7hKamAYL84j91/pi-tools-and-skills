@@ -3,6 +3,7 @@ import type { Consultation, VoiceUpdate } from "./live-consult.js";
 // The call survives a session switch. An exchange never crosses one.
 export function sessionConsult(enableWork = false) {
 	let active: Consultation | undefined;
+	let invalidate: (() => void) | undefined;
 	let offerLife = new AbortController();
 	let call: { update: VoiceUpdate; signal: AbortSignal } | undefined;
 	function offer() {
@@ -13,6 +14,10 @@ export function sessionConsult(enableWork = false) {
 			update(text, AbortSignal.any([lease, cancel])), lease);
 	}
 	const binding: Consultation = {
+		onOwnerChange(clear, signal) {
+			invalidate = clear;
+			signal.addEventListener("abort", () => { if (invalidate === clear) invalidate = undefined; }, { once: true });
+		},
 		valid: () => true, // Media admission is independent of the reasoning owner.
 		offer(update, signal) {
 			call = { update, signal };
@@ -77,6 +82,7 @@ export function sessionConsult(enableWork = false) {
 	return {
 		binding,
 		replace(next?: Consultation) {
+			if (active !== next) invalidate?.();
 			offerLife.abort();
 			offerLife = new AbortController();
 			active = next;

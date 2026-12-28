@@ -2,6 +2,16 @@
 
 Base `767cdb39`. Stage 1/2 and `installPrivateConsult` remain non-action paths. No credential, tool activation, delivery permission, approval, or deployment is supplied here. The live launcher needs independently reviewed capabilities. There is no second SDK, process, automatic transcript forwarding, new provider, or background dispatcher.
 
+## Bounded acceptance path
+
+Keep the live fixed-session read-only wrapper until direct calls and consultations pass. Stage the following separately; never activate them from project settings.
+
+- Fixed Stage 4: `roomCheckWork(directory, config, current, pi)` from `room-check-work.ts` supplies a deliberately one-shot policy per task per verified scope. Use the same validated config as the sole Matrix client. Omit `pi` to disable delegation. Require the existing trusted host, operator, approval limits and an independent authorisation of the exact operations. The authenticated final events are not an independent transcript. Do not enable on the strength of these tests.
+- “Request voice task, check the private room membership.” After readback say “Confirm voice task.” The result comes from a fresh pinned Matrix state check, not Gemini. A new roster check precedes a private-only idempotent send. No group reply cursor. A failed or changed binding holds delivery. Confirm the receipt independently on the handset.
+- “Request voice task, ask Q to check voice readiness.” Same confirmation. Only an empty peer listing followed by one exact, correlated read-only request to a unique Q is permitted during this owner run. Hub acceptance means **submitted**, never that Q completed the check. This is not the verified membership-result acceptance test.
+- Stage 5: export the result of `createPrivateCallHost(pins, authorize, status, owner)` at trusted launcher module scope. The host verifies the exact registered process, workspace, pane and current session via `owner.current(id)`; media authorisation is independent of reasoning availability. The optional fifth argument binds reviewed work via `bindOwnerWork`; omit it for read-only. Never move an exchange or unconfirmed task across owners. Ask Jim for a fresh request on refusal.
+- Only new/resume/fork with the same trusted workspace, unchanged config and cached installer can inherit the client within 15 seconds. Quit, reload, cache loss or a failed handoff are not seamless. Check old transport retirement before recovery. Recheck text and voice notes, busy admission, interrupted speech and a fresh consultation after replacement and redial.
+
 ## Explicit owner output
 
 Only if separately authorised for the originating Gravitas TUI, wrap the verified `ConsultOwner` with `ownerUpdates(pi, pins.workspace, owner, authority)` from `extensions/pi-matrix/owner-update.ts`. Its `voice_update` tool is model-only, sequential and **inactive by default**. Do not enable it for other sessions, subagents, Gemini, or spoken requests. The trusted `authority.approve` must verify the exact independent non-voice origin, session, leaf, current turn, top-level tool call and shareability of the exact text. It must not rely on self-assertion, inbound messages, the model, or the fact that a call exists. The tool call itself can be retained in Pi history. Without that capability omit the wrapper. No background trigger, chat relay or automatic delivery is available.

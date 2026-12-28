@@ -17,19 +17,28 @@ export function roomCheckWork(directory: string, config: MatrixConfig, current: 
 	const confirm = /^confirm voice task[.!]?$/i;
 	let spoken: { generation: string; text: string; at: number; signal: AbortSignal; confirmation?: string } | undefined;
 	let result: WorkResult | undefined;
-	let pending: { id: string; tool?: string; discovered?: boolean; accepted?: boolean } | undefined;
-	pi?.on("tool_call", event => {
+	let pending: { id: string; session: string; prompt: string; started?: boolean; peek?: string; tool?: string; discovered?: boolean; accepted?: boolean } | undefined;
+	pi?.on("before_agent_start", (event, ctx) => {
+		if (pending && event.messageType === "user" && pending.prompt === event.prompt && current() &&
+			pending.session === ctx.sessionManager.getSessionId()) pending.started = true;
+	});
+	pi?.on("tool_call", (event, ctx) => {
 		if (!pending) return;
-		if (current() && !pending.tool && event.toolName === "agent_peek" && !Object.keys(event.input).length) return;
+		if (!pending.started || pending.session !== ctx.sessionManager.getSessionId() || event.parentToolCallId)
+			return { block: true, reason: "Not the verified delegation turn" };
+		if (current() && !pending.peek && !pending.tool && event.toolName === "agent_peek" && !Object.keys(event.input).length) {
+			pending.peek = event.toolCallId;
+			return;
+		}
 		if (!current() || pending.tool || !pending.discovered || event.toolName !== "agent_send" ||
 			event.input.correlationId !== pending.id || Object.keys(event.input).length !== 3 ||
 			event.input.name !== "Q" || event.input.message !== message)
 			return { block: true, reason: "Voice delegation scope mismatch" };
 		pending.tool = event.toolCallId;
 	});
-	pi?.on("tool_result", event => {
-		if (!pending || !current()) return;
-		if (event.toolName === "agent_peek") {
+	pi?.on("tool_result", (event, ctx) => {
+		if (!pending?.started || !current() || pending.session !== ctx.sessionManager.getSessionId()) return;
+		if (event.toolName === "agent_peek" && pending.peek && pending.peek === event.toolCallId) {
 			const agents = isPlainObject(event.details) && event.details.agents;
 			pending.discovered = !event.isError && Array.isArray(agents) &&
 				agents.filter(a => isPlainObject(a) && a.registryName === "Q" && a.name === "Q").length === 1;
@@ -39,12 +48,12 @@ export function roomCheckWork(directory: string, config: MatrixConfig, current: 
 		const d = event.details;
 		if (!event.isError && isPlainObject(d) && d.name === "Q" && d.correlationId === id &&
 			d.messageLength === message.length && typeof d.immediate === "boolean" && !d.error) {
-			result = { id, status: "completed", text: "Agent Hub accepted the request for Q to check voice readiness. Q’s findings are not yet verified." };
+			result = { id, status: "submitted", text: "Agent Hub accepted the request for Q to check voice readiness. Q’s findings are not yet verified." };
 			pending.accepted = true;
 		}
 	});
-	pi?.on("agent_settled", () => {
-		if (!pending) return;
+	pi?.on("agent_settled", (_, ctx) => {
+		if (!pending?.started || pending.session !== ctx.sessionManager.getSessionId()) return;
 		if (pending.accepted) { pending = undefined; return; }
 		result = { id: pending.id, status: "failed", text: "Could not verify submission to Q. Check before retrying." };
 		pending = undefined;
@@ -81,12 +90,12 @@ export function roomCheckWork(directory: string, config: MatrixConfig, current: 
 		async dispatch(id, proposal) {
 			if (!matches(proposal) || !confirm.test(proposal.confirmation)) return;
 			if (pi && delegate.test(proposal.request)) {
-				pending = { id };
-				try {
-					pi.sendUserMessage("Confirmed voice task: submit exactly this read-only request to Q. Use agent_peek first, then agent_send once with " +
+				const prompt = "Confirmed voice task: submit exactly this read-only request to Q. Use agent_peek first, then agent_send once with " +
 						JSON.stringify({ name: "Q", message, correlationId: id }) +
-						". Preserve existing approvals. No retries or other actions. A private receipt is handled separately.",
-						{ expandPromptTemplates: false });
+						". Preserve existing approvals. No retries or other actions. A private receipt is handled separately.";
+				pending = { id, prompt, session: proposal.sessionId };
+				try {
+					pi.sendUserMessage(prompt, { expandPromptTemplates: false });
 				} catch {
 					pending = undefined;
 					result = { id, status: "failed", text: "Could not start the readiness request." };

@@ -3,7 +3,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { roomCheckWork } from "../room-check-work.js";
-import { openVoiceWork } from "../voice-work.js";
+import { bindOwnerWork } from "../owner-work.js";
+import { sessionConsult } from "../session-consult.js";
+import { consultTurn } from "../consult-turn.js";
+import { GRAVITAS_PILOT_MODEL } from "../voice-gravitas-pilot.js";
 
 const scope = { operator: "@jim:test", bot: "@bot:test", backend: "test", roomId: "!private:test", deviceId: "device", sessionId: "one" };
 const config = { homeserver: "https://test", privateBinding: { backend: "test", deviceId: "device" }, roomId: scope.roomId,
@@ -30,21 +33,24 @@ it("requires consecutive final utterances in this call and refuses arbitrary wor
 it("delegates only the fixed request and never treats a queued send as Q's result", async () => {
 	const handlers = new Map();
 	const sendUserMessage = vi.fn();
-	const pi = { on: (event: string, f: unknown) => handlers.set(event, f), sendUserMessage };
+	const ctx = { sessionManager: { getSessionId: () => scope.sessionId } };
+	const pi = { on: (event: string, f: Function) => handlers.set(event, (data: unknown) => f(data, ctx)), sendUserMessage };
 	const policy = roomCheckWork("/unused", config as never, () => true, pi as never);
 	const signal = new AbortController().signal;
 	const task = { ...proposal, request: "Request voice task: ask Q to check voice readiness." };
 	for (const text of [task.request, task.confirmation]) policy.observeFinal!("call", text, signal);
 	expect((await policy.review(task, signal))?.decision).toBe("approved");
 	await policy.dispatch!("job", task);
+	handlers.get("agent_settled")();
+	handlers.get("before_agent_start")({ messageType: "user", prompt: sendUserMessage.mock.calls[0]![0] });
 	const input = JSON.parse(sendUserMessage.mock.calls[0]![0].match(/\{.*\}/)[0]);
 	expect(input.name).toBe("Q");
 	expect(input.correlationId).toBe("job");
 	const event = { toolName: "agent_send", toolCallId: "one", input };
 	expect(handlers.get("tool_call")(event).block).toBe(true);
 	expect(handlers.get("tool_call")({ toolName: "bash", input: {} }).block).toBe(true);
-	expect(handlers.get("tool_call")({ toolName: "agent_peek", input: {} })).toBeUndefined();
-	handlers.get("tool_result")({ toolName: "agent_peek", isError: false, details: { agents: [{ name: "Q", registryName: "Q" }] } });
+	expect(handlers.get("tool_call")({ toolName: "agent_peek", toolCallId: "peek", input: {} })).toBeUndefined();
+	handlers.get("tool_result")({ toolName: "agent_peek", toolCallId: "peek", isError: false, details: { agents: [{ name: "Q", registryName: "Q" }] } });
 	expect(handlers.get("tool_call")({ ...event, input: { ...input, name: "elsewhere" } }).block).toBe(true);
 	expect(handlers.get("tool_call")(event)).toBeUndefined();
 	expect(handlers.get("tool_call")(event).block).toBe(true);
@@ -52,10 +58,11 @@ it("delegates only the fixed request and never treats a queued send as Q's resul
 	handlers.get("tool_result")({ ...event, details: { ...input, immediate: false, messageLength: input.message.length } });
 	expect(handlers.get("tool_call")(event).block).toBe(true);
 	handlers.get("agent_settled")();
+	expect((await policy.outcome("job"))?.status).toBe("submitted");
 	expect((await policy.outcome("job"))?.text).toContain("not yet verified");
 });
 
-it("checks the actual roster after acceptance, survives hangup and refuses a changed roster before private delivery", async () => {
+it.each([false, true])("joined owner path: two finals, hangup, roster drift and private receipt (dynamic=%s)", async dynamic => {
 	const dir = mkdtempSync(join(tmpdir(), "room-work-"));
 	const life = new AbortController();
 	let extra = false;
@@ -76,22 +83,40 @@ it("checks the actual roster after acceptance, survives hangup and refuses a cha
 	vi.stubGlobal("fetch", request);
 	const policy = roomCheckWork(dir, config as never, () => true);
 	const inject = vi.fn();
-	const work = openVoiceWork(scope, policy, () => true, inject);
+	const host = new AbortController();
+	const handlers = new Map();
+	const pi = { on: (event: string, fn: unknown) => handlers.set(event, fn), sendUserMessage: inject };
+	const ctx = { mode: "tui", cwd: "/fixture", hasUI: true, isProjectTrusted: () => true, isIdle: () => true,
+		hasPendingMessages: () => false, model: GRAVITAS_PILOT_MODEL, modelRegistry: {},
+		sessionManager: { getSessionId: () => scope.sessionId, getLeafId: () => "leaf" } };
+	const owner = { sessionId: scope.sessionId, model: GRAVITAS_PILOT_MODEL, current: () => true };
+	const binding = bindOwnerWork(pi as never, ctx as never, { ...scope, workspace: ctx.cwd } as never, owner, policy, host.signal)!;
+	const route = sessionConsult(true);
+	route.replace(binding);
+	const sent = vi.fn();
+	const turn = consultTurn(dynamic ? route.binding : binding, life.signal, sent, vi.fn(), vi.fn(), "call", () => !life.signal.aborted);
 	try {
-		for (const text of [proposal.request, proposal.confirmation]) policy.observeFinal!("call", text, life.signal);
-		expect(await work.submit(proposal, life.signal, () => true)).toBe("accepted");
+		for (const [id, text] of [["first", proposal.request], ["second", proposal.confirmation]]) {
+			expect(turn.content({ inputTranscription: { text, finished: true } })).toBe(true);
+			expect(turn.tool({ toolCall: { functionCalls: [{ id, name: "request_work", args: {} }] } })).toBe(true);
+			await new Promise(resolve => setImmediate(resolve));
+			turn.content({ turnComplete: true });
+		}
+		expect(JSON.stringify(sent.mock.calls)).toContain("accepted the request");
 		life.abort();
 		await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(6));
 		await new Promise(resolve => setImmediate(resolve));
 		expect(sends).toEqual([]);
 		extra = false;
-		await work.flush();
-		await work.flush();
+		handlers.get("agent_settled")();
+		await vi.waitFor(() => expect(sends).toHaveLength(1));
+		handlers.get("agent_settled")();
+		await new Promise(resolve => setImmediate(resolve));
 		expect(sends).toHaveLength(1);
 		expect(sends[0]).toMatch(/rooms\/!private%3Atest\/send\/m.room.message\/voice-[a-f0-9]{64}$/);
 		expect(inject).not.toHaveBeenCalled();
 	} finally {
-		work.close();
+		host.abort();
 		rmSync(dir, { recursive: true });
 	}
 });
