@@ -132,7 +132,9 @@ export function bindConsult(ctx: ExtensionContext, workspace: string, owner: Con
 }
 export type Consultation = NonNullable<ReturnType<typeof bindConsult>> & {
 	onOwnerChange?(clear: () => void, signal: AbortSignal): void;
-	work?: (generation: string, admitted: () => boolean) => {
+	work?: (generation: string, admitted: () => boolean, life?: AbortSignal) => {
+		naturalReady?(): boolean | undefined;
+		playout?(): void;
 		mediaCurrent?(): boolean;
 		mic?(samples: Int16Array): void;
 		content?(content: Record<string, unknown>): void;

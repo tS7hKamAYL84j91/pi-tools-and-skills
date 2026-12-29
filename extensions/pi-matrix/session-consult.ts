@@ -54,19 +54,21 @@ export function sessionConsult(enableWork = false) {
 			};
 		},
 	};
-	if (enableWork) binding.work = (generation, admitted) => {
+	if (enableWork) binding.work = (generation, admitted, life) => {
 		let owner: Consultation | undefined;
 		let work: ReturnType<NonNullable<Consultation["work"]>> | undefined;
 		function bound() {
 			if (!work && active?.valid() && admitted()) {
 				owner = active;
 				const source = owner;
-				work = source.work?.(generation, () => source === active && admitted());
+				work = source.work?.(generation, () => source === active && admitted(), life);
 			}
 			return owner === active && admitted() ? work : undefined;
 		}
 		return {
 			mediaCurrent: () => bound()?.mediaCurrent?.() === true,
+			naturalReady: () => bound()?.naturalReady?.(),
+			playout() { bound()?.playout?.(); },
 			mic(samples) { bound()?.mic?.(samples); },
 			content(content) { bound()?.content?.(content); },
 			pending: () => !!work?.pending(),

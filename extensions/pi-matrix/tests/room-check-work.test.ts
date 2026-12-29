@@ -62,7 +62,7 @@ it("delegates only the fixed request and never treats a queued send as Q's resul
 	expect((await policy.outcome("job"))?.text).toContain("not yet verified");
 });
 
-it.each([false, true])("joined owner path: two finals, hangup, roster drift and private receipt (dynamic=%s)", async dynamic => {
+it.each([[false, false], [true, false], [true, true]])("joined owner path: hangup, roster drift and private receipt (dynamic=%s, natural=%s)", async (dynamic, natural) => {
 	const dir = mkdtempSync(join(tmpdir(), "room-work-"));
 	const life = new AbortController();
 	let extra = false;
@@ -81,7 +81,8 @@ it.each([false, true])("joined owner path: two finals, hangup, roster drift and 
 		return Response.json({ event_id: "$receipt" });
 	});
 	vi.stubGlobal("fetch", request);
-	const policy = roomCheckWork(dir, config as never, () => true);
+	const verifier = vi.fn(async ({ expected }: { expected: string }) => ["check our private room membership", "yes please"].includes(expected));
+	const policy = roomCheckWork(dir, config as never, () => true, undefined, natural ? verifier : undefined);
 	const inject = vi.fn();
 	const host = new AbortController();
 	const handlers = new Map();
@@ -96,12 +97,23 @@ it.each([false, true])("joined owner path: two finals, hangup, roster drift and 
 	const sent = vi.fn();
 	const turn = consultTurn(dynamic ? route.binding : binding, life.signal, sent, vi.fn(), vi.fn(), "call", () => !life.signal.aborted);
 	try {
-		for (const [id, text] of [["first", proposal.request], ["second", proposal.confirmation]]) {
-			expect(turn.content({ inputTranscription: { text, finished: true } })).toBe(true);
-			expect(turn.tool({ toolCall: { functionCalls: [{ id, name: "request_work", args: {} }] } })).toBe(true);
+		const prompts = natural ? ["Check our private room membership.", "Yes, please."] : [proposal.request, proposal.confirmation];
+		for (const [id, text] of prompts.entries()) {
+			if (natural) {
+				for (let i = 0; i < 45; i++) turn.mic(new Int16Array(320).fill(i < 20 ? 950 : 0));
+			}
+			expect(turn.content({ inputTranscription: natural ? { text } : { text, finished: true } })).toBe(true);
+			expect(turn.tool({ toolCall: { functionCalls: [{ id: String(id), name: "request_work", args: {} }] } })).toBe(true);
 			await new Promise(resolve => setImmediate(resolve));
+			if (natural && id === 0) {
+				const question = sent.mock.calls[0]![0].toolResponse.functionResponses[0].response.text;
+				turn.serverContent({ outputTranscription: { text: question }, modelTurn: { parts: [{ inlineData: { data: "audio" } }] } });
+				turn.serverContent({ turnComplete: true });
+			}
 			turn.content({ turnComplete: true });
+			if (natural && id === 0) turn.playout();
 		}
+		expect(verifier).toHaveBeenCalledTimes(natural ? 2 : 0);
 		expect(JSON.stringify(sent.mock.calls)).toContain("accepted the request");
 		life.abort();
 		await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(6));

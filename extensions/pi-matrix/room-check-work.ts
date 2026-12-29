@@ -1,3 +1,4 @@
+import { affirmative, spokenTask, type SpeechCheck } from "./spoken-work.js";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { pinnedFetch, readResponse, verifyBackend, verifyBoundRoom } from "./private-binding.js";
 import { isPlainObject } from "./primitives.js";
@@ -5,7 +6,7 @@ import type { MatrixConfig } from "./types.js";
 import type { WorkPolicy, WorkResult, WorkScope } from "./voice-work.js";
 
 // Only fixed read-only tasks. Never interpolate an ASR string into the owner prompt or receipt.
-export function roomCheckWork(directory: string, config: MatrixConfig, current: () => boolean, pi?: ExtensionAPI): WorkPolicy {
+export function roomCheckWork(directory: string, config: MatrixConfig, current: () => boolean, pi?: ExtensionAPI, verifySpeech?: SpeechCheck): WorkPolicy {
 	const { roomId, userId, privateBinding: pin, trustedSenders: [recipient] } = config;
 	if (!pin || !roomId || !recipient || config.allowAnySender || config.trustedSenders.length !== 1 ||
 		roomId === config.sharedRoomId || userId === recipient) throw new Error("Private binding required");
@@ -14,7 +15,9 @@ export function roomCheckWork(directory: string, config: MatrixConfig, current: 
 	const request = /^request voice task[,:]? check (?:the |our )?private room membership[.!]?$/i;
 	const delegate = /^request voice task[,:]? ask Q to check voice readiness[.!]?$/i;
 	const message = "Please check voice readiness read-only and report any blocker to Gravitas. No live changes.";
-	const confirm = /^confirm voice task[.!]?$/i;
+	const roster = (text: string) => verifySpeech ? spokenTask(text) === "roster" : request.test(text);
+	const readiness = (text: string) => verifySpeech ? spokenTask(text) === "readiness" : delegate.test(text);
+	const confirmed = (text: string) => verifySpeech ? affirmative(text) : /^confirm voice task[.!]?$/i.test(text);
 	let spoken: { generation: string; text: string; at: number; signal: AbortSignal; confirmation?: string } | undefined;
 	let result: WorkResult | undefined;
 	let pending: { id: string; session: string; prompt: string; started?: boolean; peek?: string; tool?: string; discovered?: boolean; accepted?: boolean } | undefined;
@@ -70,13 +73,13 @@ export function roomCheckWork(directory: string, config: MatrixConfig, current: 
 			throw new Error("Unexpected member");
 	}
 	return {
-		directory,
+		directory, verifySpeech,
 		observeFinal(generation, text, signal) {
 			const prior = spoken;
 			spoken = undefined;
 			if (signal.aborted || !current()) return;
-			if (request.test(text) || (pi && delegate.test(text))) spoken = { generation, text, signal, at: Date.now() };
-			else if (prior && !prior.confirmation && prior.generation === generation && !prior.signal.aborted && confirm.test(text))
+			if (roster(text) || (pi && readiness(text))) spoken = { generation, text, signal, at: Date.now() };
+			else if (prior && !prior.confirmation && prior.generation === generation && !prior.signal.aborted && confirmed(text))
 				spoken = { ...prior, confirmation: text };
 		},
 		async review(proposal, signal) {
@@ -85,11 +88,11 @@ export function roomCheckWork(directory: string, config: MatrixConfig, current: 
 			if (!matches(proposal) || signal.aborted || !pair || pair.signal.aborted || pair.generation !== proposal.generation ||
 				pair.text !== proposal.request || !pair.confirmation || pair.confirmation !== proposal.confirmation ||
 				Date.now() - pair.at >= 60000) return;
-			return { decision: "approved", workId: delegate.test(pair.text) ? "voice-acceptance:delegate" : "voice-acceptance:room-check", verified: { ...proposal, request: pair.text, confirmation: pair.confirmation } };
+			return { decision: "approved", workId: readiness(pair.text) ? "voice-acceptance:delegate" : "voice-acceptance:room-check", verified: { ...proposal, request: pair.text, confirmation: pair.confirmation } };
 		},
 		async dispatch(id, proposal) {
-			if (!matches(proposal) || !confirm.test(proposal.confirmation)) return;
-			if (pi && delegate.test(proposal.request)) {
+			if (!matches(proposal) || !confirmed(proposal.confirmation)) return;
+			if (pi && readiness(proposal.request)) {
 				const prompt = "Confirmed voice task: submit exactly this read-only request to Q. Use agent_peek first, then agent_send once with " +
 						JSON.stringify({ name: "Q", message, correlationId: id }) +
 						". Preserve existing approvals. No retries or other actions. A private receipt is handled separately.";
@@ -102,7 +105,7 @@ export function roomCheckWork(directory: string, config: MatrixConfig, current: 
 				}
 				return;
 			}
-			if (!request.test(proposal.request)) return;
+			if (!roster(proposal.request)) return;
 			try {
 				await verify();
 				result = { id, status: "completed", text: "Private room verified: only Jim and Gravitas are joined, with no pending invites or knocks." };

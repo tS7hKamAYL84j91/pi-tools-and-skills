@@ -1,4 +1,5 @@
 /** One trusted, private ledger per account/room/session. Based on dcaf90cd gemini/actions.ts. */
+import { affirmative, type SpeechCheck } from "./spoken-work.js";
 import { createHash } from "node:crypto";
 import { closeSync, constants, lstatSync, openSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
@@ -19,6 +20,7 @@ export type WorkProposal = Readonly<WorkScope & {
 export type WorkResult = { id: string; status: "completed" | "submitted" | "failed" | "cancelled"; text: string };
 export interface WorkPolicy {
 	directory: string;
+	verifySpeech?: SpeechCheck;
 	observeFinal?(generation: string, text: string, signal: AbortSignal): void;
 	dispatch?(id: string, proposal: WorkProposal): Promise<void>;
 	/** Independent, exact, fresh utterances plus existing approval gates. Never a model interpretation. */
@@ -139,7 +141,7 @@ export function openVoiceWork(scope: WorkScope, policy: WorkPolicy, current: () 
 			const live = () => !signal.aborted && valid() && sameTurn();
 			if (!live() || !bounded(proposal.request, 512) || !bounded(proposal.generation, 128) ||
 				!bounded(proposal.requestId, 256) || !bounded(proposal.confirmationId, 256) ||
-				proposal.requestId === proposal.confirmationId || !/^confirm voice task[.!]?$/i.test(proposal.confirmation) ||
+				proposal.requestId === proposal.confirmationId || !(policy.verifySpeech ? affirmative(proposal.confirmation) : /^confirm voice task[.!]?$/i.test(proposal.confirmation)) ||
 				Object.entries(fixed).some(([k, v]) => proposal[k as keyof WorkScope] !== v)) return "denied";
 			const review = await policy.review(proposal, signal);
 			if (!live() || !review) return "denied";

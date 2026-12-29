@@ -2,6 +2,12 @@
 
 Base `767cdb39`. Stage 1/2 and `installPrivateConsult` remain non-action paths. No credential, tool activation, delivery permission, approval, or deployment is supplied here. The live launcher needs independently reviewed capabilities. There is no second SDK, process, automatic transcript forwarding, new provider, or background dispatcher.
 
+## Natural confirmation experiment — not for deployment
+
+The optional fifth argument to `roomCheckWork` is an independent speech verifier, not a fallback to Gemini. This experiment uses bounded in-memory mic audio, a separate check of the complete request, the exact spoken proposal and a fresh independently verified reply only after playout. The release remains on the strict work path. The simulated verifier exercises routing, **not** recognition or authority.
+
+Do not enable the local Vosk candidate. In Q’s 29 Dec synthetic speech checks it accepted “do not go ahead” as “go ahead” and “please do not” as “please do”. The tested phrases also had many false refusals. No natural work authorisation is established. Reopen only with a reviewed, pinned verifier that rejects negation, correction, overlap, stale and ambiguous speech and reliably recognises the bounded requests. Never bypass work confirmation with a read-only transcript match.
+
 ## Bounded acceptance path
 
 Keep the live fixed-session read-only wrapper until direct calls and consultations pass. Stage the following separately; never activate them from project settings.

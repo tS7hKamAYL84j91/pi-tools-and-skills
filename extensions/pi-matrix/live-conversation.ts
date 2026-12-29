@@ -263,12 +263,15 @@ export function openConversation(live: Conversation, generation: string, port: P
 			}
 			if (content.turnComplete === true) {
 				if (!trimming) enqueue(Buffer.alloc(0), true);
-				if (ownerReply && live.consult?.onOwnerChange && !trimming) {
+				if (ownerReply && (live.consult?.onOwnerChange || live.consult?.work) && !trimming) {
 					const mark = Symbol();
 					ownerBuffered = mark;
 					void playback.then(async () => {
 						if (!stopped && ownerBuffered === mark) await port.drainAudio();
-						if (ownerBuffered === mark) ownerBuffered = undefined;
+						if (ownerBuffered === mark) {
+							ownerBuffered = undefined;
+							consultation?.playout();
+						}
 					}).catch(() => fail("capture"));
 				}
 				ownerReply = false;
