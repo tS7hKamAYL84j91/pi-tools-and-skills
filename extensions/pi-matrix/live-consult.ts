@@ -92,12 +92,12 @@ export function bindConsult(ctx: ExtensionContext, workspace: string, owner: Con
 				begin() { if (origin === undefined) origin = manager.getLeafId(); },
 				reset() { exchange = undefined; origin = undefined; },
 				current: () => valid() && origin === manager.getLeafId() && ctx.isIdle() && !ctx.hasPendingMessages(),
-				async ask(question: string, signal: AbortSignal): Promise<ConsultationResult> {
+				async ask(question: string, signal: AbortSignal, matchedSpeech = false): Promise<ConsultationResult> {
 					const previous = exchange;
 					exchange = undefined;
 					if (!valid() || signal.aborted) return { reason: "consult_origin" };
 					if (!plain(question, 2048)) return { reason: question ? "consult_format" : "consult_empty" };
-					if (!previous && !/^(?:please\s+)?(?:ask|consult)\s+(?:pi|pie|gravitas)\b/i.test(question)) return { reason: "consult_intent" };
+					if (!previous && !matchedSpeech && !/^(?:please\s+)?(?:ask|consult)\s+(?:pi|pie|gravitas)\b/i.test(question)) return { reason: "consult_intent" };
 					const leaf = manager.getLeafId();
 					if (origin === undefined || origin !== leaf || (previous && (previous.leaf !== leaf || Date.now() >= previous.until))) {
 						return { reason: "consult_stale" };
@@ -133,6 +133,9 @@ export function bindConsult(ctx: ExtensionContext, workspace: string, owner: Con
 export type Consultation = NonNullable<ReturnType<typeof bindConsult>> & {
 	onOwnerChange?(clear: () => void, signal: AbortSignal): void;
 	work?: (generation: string, admitted: () => boolean) => {
+		mediaCurrent?(): boolean;
+		mic?(samples: Int16Array): void;
+		content?(content: Record<string, unknown>): void;
 		observeFinal?(text: string, signal: AbortSignal): void;
 		pending(): boolean;
 		reset(): void;

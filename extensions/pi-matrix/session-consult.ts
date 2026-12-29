@@ -45,10 +45,10 @@ export function sessionConsult(enableWork = false) {
 				},
 				awaiting: () => exchange?.awaiting() ?? false,
 				current: () => origin === active && !!exchange?.current(),
-				async ask(question, signal) {
+				async ask(question, signal, matchedSpeech) {
 					if (!exchange || origin !== active) return { reason: "consult_stale" };
 					const original = exchange;
-					const answer = await original.ask(question, signal);
+					const answer = await original.ask(question, signal, matchedSpeech);
 					return original === exchange && origin === active ? answer : { reason: "consult_stale" };
 				},
 			};
@@ -57,19 +57,25 @@ export function sessionConsult(enableWork = false) {
 	if (enableWork) binding.work = (generation, admitted) => {
 		let owner: Consultation | undefined;
 		let work: ReturnType<NonNullable<Consultation["work"]>> | undefined;
+		function bound() {
+			if (!work && active?.valid() && admitted()) {
+				owner = active;
+				const source = owner;
+				work = source.work?.(generation, () => source === active && admitted());
+			}
+			return owner === active && admitted() ? work : undefined;
+		}
 		return {
+			mediaCurrent: () => bound()?.mediaCurrent?.() === true,
+			mic(samples) { bound()?.mic?.(samples); },
+			content(content) { bound()?.content?.(content); },
 			pending: () => !!work?.pending(),
 			reset() {
 				work?.reset();
 				owner = work = undefined;
 			},
 			observeFinal(text, signal) {
-				if (!work) {
-					owner = active;
-					const source = owner;
-					work = source?.work?.(generation, () => source === active && source.valid() && admitted());
-				}
-				if (owner === active) work?.observeFinal?.(text, signal);
+				if (active?.valid()) bound()?.observeFinal?.(text, signal);
 			},
 			async request(text, id, signal) {
 				const original = work;

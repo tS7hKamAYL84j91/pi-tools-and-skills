@@ -236,6 +236,7 @@ export function openConversation(live: Conversation, generation: string, port: P
 			if (!("serverContent" in message)) return;
 			const content = message.serverContent;
 			check(isPlainObject(content) && listening);
+			consultation?.serverContent(content);
 			activity();
 			boundary = content.turnComplete === true;
 			if (content.interrupted === true) {
@@ -263,7 +264,8 @@ export function openConversation(live: Conversation, generation: string, port: P
 			if (content.turnComplete === true) {
 				if (!trimming) enqueue(Buffer.alloc(0), true);
 				if (ownerReply && live.consult?.onOwnerChange && !trimming) {
-					const mark = ownerBuffered = Symbol();
+					const mark = Symbol();
+					ownerBuffered = mark;
 					void playback.then(async () => {
 						if (!stopped && ownerBuffered === mark) await port.drainAudio();
 						if (ownerBuffered === mark) ownerBuffered = undefined;
@@ -316,6 +318,7 @@ export function openConversation(live: Conversation, generation: string, port: P
 			if (stopped || !listening) return;
 			try {
 				requireLive(samples.length === 320, "media");
+				if (consultation) { current(); consultation.mic(samples); }
 				// Never infer a new turn boundary from silence while provider events may still be in flight.
 				if (consultation && samples.some(sample => sample !== 0)) { boundary = false; activity(); }
 				const pcm = Buffer.alloc(640);

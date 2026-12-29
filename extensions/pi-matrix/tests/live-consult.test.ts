@@ -60,7 +60,7 @@ async function call(owner = ownerFixture()) {
 	const drainAudio = vi.fn(async () => {});
 	const capture = vi.fn(async () => {}), clear = vi.fn();
 	const live = openConversation({ authorize: async () => ({ apiKey: "offline", expiresAt: Date.now() + 640000 }),
-		WebSocket: WebSocket as never, consult: owner.consult, status }, "generation", {
+		WebSocket: WebSocket as never, consult: owner.consult, status, admitted: () => true }, "generation", {
 		signal: stop.signal, verify() {}, capture, clear, drainAudio, ready() {}, failed() {},
 	});
 	const receive = (message: object) => wire.emit("message", Buffer.from(JSON.stringify(message)));
@@ -70,6 +70,166 @@ async function call(owner = ownerFixture()) {
 	await tick();
 	return { ...owner, stop, status, sent, live, receive, wire, WebSocket, drainAudio, capture, clear };
 }
+
+const natural = "Which timetable did we choose?";
+const asr = (text: string) => ({ serverContent: { inputTranscription: { text } } });
+const ask = (id: string, text = natural) => tool(id, "consult", { question: text });
+type Fixture = Awaited<ReturnType<typeof call>>;
+function frames(f: Fixture, count: number, volume: number) {
+	for (let i = 0; i < count; i++) {
+		f.live.input(Int16Array.from({ length: 320 }, (_, j) => j % 2 ? volume : -volume));
+		vi.advanceTimersByTime(20);
+	}
+}
+function speech(f: Fixture) {
+	frames(f, 8, 1200);
+	frames(f, 15, 0);
+}
+const replies = (f: Fixture) => f.sent.map(s => JSON.parse(s)).filter(m => m.toolResponse);
+
+it.each(["tool first", "asr first", "before quiet"])("supports natural read-only questions without a final flag: %s", async order => {
+	const f = await call();
+	frames(f, 8, 1200);
+	if (order !== "before quiet") frames(f, 15, 0);
+	if (order === "tool first") f.receive(ask("natural"));
+	f.receive(asr("Which timetable "));
+	f.receive(asr("did we choose?"));
+	if (order !== "tool first") f.receive(ask("natural"));
+	if (order === "before quiet") {
+		expect(f.streamSimple).not.toHaveBeenCalled();
+		frames(f, 15, 0);
+	}
+	await tick();
+	expect(f.streamSimple).toHaveBeenCalledOnce();
+	expect(f.streamSimple.mock.calls[0]?.[1]).toMatchObject({ tools: [] });
+	expect(replies(f)[0].toolResponse.functionResponses).toEqual([{ id: "natural", name: "consult", response: { status: "answer", text: answer } }]);
+	expect(f.sent.join("")).not.toContain(background);
+	f.stop.abort();
+});
+
+it("correlates a no-prefix spoken clarification in the same conversation", async () => {
+	const f = await call();
+	f.stream.mockResolvedValueOnce(result("ask", clarify));
+	for (const [id, text] of [["a", natural], ["b", "London."]] as const) {
+		speech(f);
+		f.receive(asr(text));
+		f.receive(ask(id, text));
+		await tick();
+		f.receive({ serverContent: { turnComplete: true } });
+	}
+	expect(f.streamSimple).toHaveBeenCalledTimes(2);
+	const followUp = JSON.stringify(f.streamSimple.mock.calls[1]?.[1]);
+	for (const text of [natural, clarify, "London."]) expect(followUp).toContain(text);
+	expect(replies(f).map(m => m.toolResponse.functionResponses[0].response.status)).toEqual(["ask", "answer"]);
+	expect(f.WebSocket).toHaveBeenCalledOnce();
+	f.stop.abort();
+});
+
+it.each(["silence", "click", "no mic", "stale", "pre-speech", "mismatch", "partial", "interim", "no ASR", "second segment",
+	"owner drift", "overlong", "no end", "model only"])("does not reason on %s evidence", async reason => {
+	const f = await call();
+	if (reason === "pre-speech") f.receive(asr(natural));
+	if (reason === "silence") frames(f, 30, 0);
+	else if (reason === "click") { frames(f, 1, 1200); frames(f, 15, 0); }
+	else if (reason === "no end") frames(f, 12, 1200);
+	else if (reason === "overlong") { frames(f, 751, 1200); frames(f, 15, 0); }
+	else if (reason !== "no mic") speech(f);
+	if (reason === "stale") await vi.advanceTimersByTimeAsync(4001);
+	if (reason === "second segment") speech(f);
+	if (reason === "owner drift") f.state.leaf = "other";
+	if (reason === "partial") f.receive(spoken(natural, false));
+	else if (reason === "interim") f.receive({ serverContent: { interimInputTranscription: { text: natural } } });
+	else if (!["no ASR", "pre-speech", "model only"].includes(reason)) f.receive(asr(natural));
+	f.receive(ask("id", reason === "mismatch" ? "Which timetable did we cancel?" : natural));
+	if (reason === "model only") f.receive({ serverContent: { turnComplete: true } });
+	await vi.advanceTimersByTimeAsync(4500);
+	expect(f.streamSimple).not.toHaveBeenCalled();
+	expect(f.wire.terminate).not.toHaveBeenCalled();
+	f.stop.abort();
+});
+
+it.each(["revision", "interrupt", "cancel", "new mic", "hangup", "replace"])("rejects a pending natural answer after %s", async reason => {
+	const f0 = ownerFixture(), route = sessionConsult();
+	route.replace(f0.consult);
+	const f = await call({ ...f0, consult: route.binding });
+	let release!: () => void;
+	f.stream.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve(result("answer", "not current")); }));
+	speech(f);
+	f.receive(asr(natural));
+	f.receive(ask("pending"));
+	await tick();
+	expect(f.streamSimple).toHaveBeenCalledOnce();
+	if (reason === "revision") f.receive(asr(" No, stop."));
+	if (reason === "interrupt") f.receive({ serverContent: { interrupted: true } });
+	if (reason === "cancel") f.receive({ toolCallCancellation: { ids: ["pending"] } });
+	if (reason === "new mic") frames(f, 5, 1100);
+	if (reason === "hangup") f.stop.abort();
+	if (reason === "replace") route.replace(ownerFixture().consult);
+	release();
+	await tick();
+	expect(f.sent.join("")).not.toContain("not current");
+	f.stop.abort();
+});
+
+it("rejects a delayed pair after an untranscribed direct turn", async () => {
+	const f = await call();
+	speech(f);
+	f.receive({ serverContent: { turnComplete: true } });
+	speech(f);
+	f.receive(asr(natural));
+	f.receive(ask("late"));
+	await tick();
+	expect(f.streamSimple).not.toHaveBeenCalled();
+	expect(f.wire.terminate).not.toHaveBeenCalled();
+	f.stop.abort();
+});
+
+it("requires a fresh complete speech segment after mismatch and submits only original ASR", async () => {
+	const f = await call();
+	speech(f);
+	f.receive(asr(natural));
+	f.receive(ask("bad", "Another question"));
+	await tick();
+	expect(f.streamSimple).not.toHaveBeenCalled();
+	f.receive({ serverContent: { turnComplete: true } });
+	speech(f);
+	f.receive(asr(natural));
+	f.receive(ask("fresh", "which timetable did we choose."));
+	await tick();
+	expect(f.streamSimple).toHaveBeenCalledOnce();
+	expect(JSON.stringify(f.streamSimple.mock.calls[0]?.[1])).toContain(natural);
+	f.stop.abort();
+});
+
+it("does not turn a read-only match into final work evidence", async () => {
+	const f0 = ownerFixture(), route = sessionConsult(true);
+	const observeFinal = vi.fn(), request = vi.fn();
+	const mic = vi.fn((samples: Int16Array) => { samples.fill(0); });
+	const content = vi.fn((value: Record<string, unknown>) => { value.inputTranscription = { text: "mutated", finished: true }; });
+	route.replace({ ...f0.consult, work: () => ({ pending: () => false, reset() {}, request, observeFinal, mic, content, mediaCurrent: () => f0.state.current }) });
+	const f = await call({ ...f0, consult: route.binding });
+	speech(f);
+	f.receive(asr(natural));
+	f.receive(ask("id"));
+	await tick();
+	expect(f.streamSimple).toHaveBeenCalledOnce();
+	expect(mic).toHaveBeenCalledTimes(23);
+	expect(content).toHaveBeenCalledOnce();
+	f0.state.current = false;
+	frames(f, 1, 0);
+	f.receive({ serverContent: { generationComplete: true } });
+	expect(mic).toHaveBeenCalledTimes(23);
+	expect(content).toHaveBeenCalledOnce();
+	f0.state.current = true;
+	f.receive({ serverContent: { turnComplete: true } });
+	speech(f);
+	f.receive(asr("Confirm voice task"));
+	f.receive(tool("work", "request_work"));
+	await vi.advanceTimersByTimeAsync(4001);
+	expect(observeFinal).not.toHaveBeenCalled();
+	expect(request).not.toHaveBeenCalled();
+	f.stop.abort();
+});
 
 it.each([true, false])("fences buffered owner audio on replacement (boundary=%s)", async complete => {
 	const first = ownerFixture(), route = sessionConsult();
