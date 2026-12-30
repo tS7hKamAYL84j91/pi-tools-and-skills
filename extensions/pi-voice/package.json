@@ -4,6 +4,7 @@
   "description": "Opt-in local speech and transport-independent Pi voice sessions",
   "license": "MIT",
   "private": true,
+  "type": "module",
   "keywords": ["pi-package"],
   "pi": { "extensions": ["./index.ts"] },
   "peerDependencies": { "@earendil-works/pi-coding-agent": "*" },

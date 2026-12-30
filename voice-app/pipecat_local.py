@@ -3,6 +3,7 @@ import asyncio
 import io
 import os
 import signal
+import struct
 from contextlib import suppress
 import wave
 
@@ -10,8 +11,8 @@ import wave
 def has_speech_energy(pcm):
     """Reject quiet input before transcription (same 16k PCM gate as lib/voice-local.ts)."""
     voiced = 0
-    for i in range(0, len(pcm), 2):
-        if abs(int.from_bytes(pcm[i:i + 2], 'little', signed=True)) >= 400:
+    for sample, in struct.iter_unpack('<h', pcm):
+        if abs(sample) >= 400:
             voiced += 1
             if voiced >= 320:
                 return True

@@ -21,6 +21,7 @@ USER_INSTALLABLE_PACKAGES = {
     "pi-agent-hub",
     "pi-subagents",
     "pi-boost",
+    "pi-freehand",
     "pi-goal",
     "pi-matrix",
     "pi-ollama-models",

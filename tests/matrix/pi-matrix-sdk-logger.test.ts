@@ -25,6 +25,22 @@ describe("silenceSdkGlobalLogger", () => {
 		log.mockRestore();
 	});
 
+	it("filters both cached and newly created child loggers", async () => {
+		const before = logger.getChild("before");
+		const notify = vi.fn();
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		try {
+			await silenceSdkGlobalLogger(notify);
+			const after = logger.getChild("after");
+			for (const child of [before, after]) {
+				child.warn("MatrixRTCSession fixture");
+				child.warn("ordinary");
+			}
+			expect(warn).not.toHaveBeenCalled();
+			expect(notify.mock.calls).toEqual([["ordinary", "warning"], ["ordinary", "warning"]]);
+		} finally { warn.mockRestore(); }
+	});
+
 	it("routes warn and error to the notify path", async () => {
 		const onLog = vi.fn();
 		await silenceSdkGlobalLogger(onLog);
@@ -40,8 +56,8 @@ describe("silenceSdkGlobalLogger", () => {
 		const onLog = vi.fn();
 		await silenceSdkGlobalLogger(onLog);
 
-		logger.warn("MatrixRTCSession !mX51bLCoK1LvmNVpc5kwYxIUcHJEZDf2o:matrix.org: call membership");
-		logger.error("MatrixRTCSession !mX51bLCoK1LvmNVpc5kwYxIUcHJEZDf2o:matrix.org: no focus");
+		logger.warn("MatrixRTCSession !syntheticRoomForLoggerTest:example.invalid: call membership");
+		logger.error("MatrixRTCSession !syntheticRoomForLoggerTest:example.invalid: no focus");
 
 		expect(onLog).not.toHaveBeenCalled();
 	});

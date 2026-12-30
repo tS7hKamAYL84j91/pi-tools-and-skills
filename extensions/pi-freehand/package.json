@@ -1,0 +1,12 @@
+{
+  "name": "@solo-visual/pi-freehand",
+  "version": "2.0.0",
+  "description": "Opt-in Pi working context and per-session resource meter",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "keywords": ["pi-package"],
+  "pi": { "extensions": ["./index.ts"] },
+  "peerDependencies": { "@earendil-works/pi-coding-agent": ">=1.9.1", "typebox": "*" },
+  "engines": { "node": ">=22.19" }
+}

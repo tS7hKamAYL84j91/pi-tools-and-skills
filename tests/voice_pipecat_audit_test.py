@@ -213,6 +213,11 @@ class SilenceGate(unittest.TestCase):
         self.assertFalse(pl.has_speech_energy(b'\x00\x00' * 3200))
         self.assertFalse(pl.has_speech_energy(b'\x00\x00' * 319 + b'\x00\x08'))
         self.assertTrue(pl.has_speech_energy(b'\x00\x08' * 3200))
+        for amplitude in (-400, 400):
+            sample = amplitude.to_bytes(2, 'little', signed=True)
+            self.assertFalse(pl.has_speech_energy(sample * 319))
+            self.assertTrue(pl.has_speech_energy(sample * 320))
+        self.assertFalse(pl.has_speech_energy((399).to_bytes(2, 'little') * 320))
 
 
 if __name__ == '__main__':

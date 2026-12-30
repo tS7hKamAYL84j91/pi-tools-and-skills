@@ -47,9 +47,29 @@ describe("checkout package import smoke", () => {
 });
 
 const piCli = resolve("node_modules/@earendil-works/pi-coding-agent/dist/cli.js");
+it.each([false, true])("Freehand CLI opt-in: --freehand=%s", async (enabled) => {
+	const root = mkdtempSync(join(tmpdir(), "pi-freehand-cli-"));
+	try {
+		const probe = join(root, "probe.ts");
+		writeFileSync(probe, `export default function (pi) {
+			pi.on("session_start", () => pi.appendEntry("freehand-probe", pi.getActiveTools().includes("freehand_context")));
+		}`);
+		const output = await runNode([piCli, "--mode", "rpc", "--offline", "--no-session", "--no-approve",
+			"-e", resolve("extensions/pi-freehand/index.ts"), "-e", probe, ...(enabled ? ["--freehand"] : [])], {
+			cwd: root, env: { HOME: root, PI_CODING_AGENT_DIR: join(root, "agent") }, input: "",
+		});
+		expect(output).toContain(`"customType":"freehand-probe","data":${enabled}`);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+}, 15_000);
+
 it.concurrent.each([
 	{ packagePath: ".", expected: ["agents", "goal", "commit-and-push", "skill:create-agent"] },
 	{ packagePath: "extensions/pi-goal", expected: ["goal", "goal-clear"] },
+	{ packagePath: "extensions/pi-freehand", expected: ["freehand"] },
+	{ packagePath: "extensions/pi-voice", expected: ["voice"] },
+	{ packagePath: "extensions/pi-matrix", expected: ["matrix"] },
 ])("installs and loads the local checkout package $packagePath through Pi", async ({ packagePath, expected }) => {
 	const root = mkdtempSync(join(tmpdir(), "pi-package-install-"));
 	try {
