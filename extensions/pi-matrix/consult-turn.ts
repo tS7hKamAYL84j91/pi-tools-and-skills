@@ -3,6 +3,8 @@ import { isPlainObject } from "./primitives.js";
 
 // Only read-only questions can use the local segment + verbatim transcript match.
 const words = (text: string) => text.normalize("NFC").trim().replace(/ +/g, " ").replace(/[.?!]$/, "").trim().toLowerCase();
+// Gemini duration strings refer to the beginning of the continuous input audio stream.
+const offsetMs = (s: unknown) => typeof s === "string" && /^\d{1,5}(?:\.\d{1,9})?s$/.test(s) ? Math.round(Number(s.slice(0, -1)) * 1000) : NaN;
 export const consultSetup = {
 	inputAudioTranscription: {},
 	tools: [{ functionDeclarations: [{
@@ -33,16 +35,22 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 	// Count 20 ms mono frames only. No audio buffer, second recognizer or provider.
 	let voiced = 0, quiet = 0, onset = 0, ended = 0, invalid = "";
 	let orphaned = false, notified = false, prefix = 0;
+	let audioMs = 0, firstVoice = 0, lastVoice = 0, resumed = false;
+	let span: { start: number; end: number } | undefined;
+	const spansSpeech = () => !!span && voiced >= 4 && Math.abs(span.start - firstVoice) <= 80 &&
+		Math.abs(span.end - lastVoice) <= 80 && span.end > span.start;
 	const letters = () => transcript.replace(/[^\p{L}\p{N}]/gu, "").length;
 	// A late final can never authorize work. Only a different, freshly matched question may recover.
 	const abandoned = new Set<string>();
 	function resetSpeech() {
 		voiced = quiet = onset = ended = prefix = 0;
 		invalid = "";
+		resumed = false;
+		span = undefined;
 	}
 	type Request = { id: string; question?: string; name: "consult" | "request_work"; abort: AbortController; timer: ReturnType<typeof setTimeout>; running: boolean; until: number };
 	let pending: Request | undefined;
-	const unaccounted = () => invalid === "split" || (voiced >= 4 && letters() <= prefix);
+	const unaccounted = () => (resumed && !spansSpeech()) || invalid === "split" || (voiced >= 4 && letters() <= prefix);
 	function abandon(request: Request) {
 		ambiguous = true;
 		if (request.question && !partial && words(transcript) === request.question) abandoned.add(request.question);
@@ -105,7 +113,7 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 		if ((ambiguous || orphaned) && (!request.question || abandoned.has(request.question))) return stale("consult_ambiguous");
 		if (Date.now() >= request.until) return respond(request, noFinal());
 		if (request.question) {
-			if (orphaned) return stale("consult_orphan");
+			if (orphaned && received && !spansSpeech()) return stale("consult_orphan");
 			const problem = invalid || (!voiced ? "absent" : partial ? "partial" : !admitted() ? "revoked" : "");
 			if (problem) {
 				if (!finished && request.question.startsWith(words(transcript)) && request.question !== words(transcript)) return;
@@ -113,13 +121,17 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 				return stale("consult_segment");
 			}
 			if (!ended || !received || letters() <= prefix) return;
+			if ((resumed || orphaned) && !spansSpeech()) return stale("consult_segment");
 			if (Date.now() - ended > 4000 || Date.now() < ended) return stale("consult_expired");
 			if (words(transcript) !== request.question) {
 				if (!finished && request.question.startsWith(words(transcript))) return;
 				return stale("consult_mismatch");
 			}
-			if (prefix) status("consult_mic_pause");
-		} else if (!finished) return;
+			if (prefix || resumed) status("consult_mic_pause");
+		} else {
+			if (!finished) return;
+			if (resumed || unaccounted()) return stale("consult_ambiguous");
+		}
 		request.running = true;
 		request.until = Date.now() + 15000;
 		clearTimeout(request.timer);
@@ -139,6 +151,7 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 			if (work?.content && !signal.aborted && admitted() && work.mediaCurrent?.() === true) work.content(structuredClone(content));
 		},
 		mic(frame: Int16Array) {
+			audioMs += 20;
 			if (signal.aborted || !admitted()) return;
 			if (work?.mic && work.mediaCurrent?.() === true) work.mic(new Int16Array(frame));
 			if (invalid) return;
@@ -146,6 +159,12 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 			for (const sample of frame) energy += sample * sample;
 			const now = Date.now();
 			if (energy > 320 * 350 ** 2) {
+				if (!voiced) firstVoice = audioMs - 20;
+				lastVoice = audioMs;
+				if (ended && !asked && !received && !resumed && now >= ended && now - ended <= 1200) {
+					resumed = true;
+					ended = 0;
+				}
 				// A short pause is not a new request. Require fresh words after it, not just more energy.
 				if (ended && !asked && !finished && !partial && letters() > prefix && now >= ended && now - ended <= 1200) {
 					prefix = letters();
@@ -231,6 +250,11 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 				}
 				if (finished && (input.text || input.finished === false)) cancel();
 				if (!voiced) invalid = "early_asr";
+				if (input.text && (resumed || orphaned)) {
+					// Only a single timed transcript may account for an otherwise unresolved pause.
+					const end = offsetMs(input.endOffset);
+					span = { start: received ? NaN : offsetMs(input.startOffset), end: end <= audioMs ? end : NaN };
+				}
 				received = true;
 				partial ||= input.finished === false;
 				exchange.begin();
@@ -238,7 +262,7 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 				if (transcript.length > 2048) { cancel(); return true; }
 				const firstFinal = !finished && input.finished === true;
 				finished = input.finished === true;
-				if (!orphaned && !ambiguous && firstFinal && work && transcript.trim()) work.observeFinal?.(transcript.trim(), signal);
+				if (!resumed && !orphaned && !ambiguous && !unaccounted() && firstFinal && work && transcript.trim()) work.observeFinal?.(transcript.trim(), signal);
 				run();
 			}
 			if (content.turnComplete === true) {

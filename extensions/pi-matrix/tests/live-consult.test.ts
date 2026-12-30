@@ -207,6 +207,46 @@ it.each(["revision", "interrupt", "cancel", "new mic", "hangup", "replace"])("re
 	f.stop.abort();
 });
 
+it.each(["current", "prior", "first only", "missing", "future", "invalid"])("uses only current audio offsets for end-only ASR across a pause: %s", async mode => {
+	const f = await call();
+	frames(f, 50, 0);
+	frames(f, 10, 1200);
+	frames(f, 23, 0);
+	speech(f);
+	const startOffset = mode === "prior" ? "0s" : mode === "invalid" ? "1.0" : "1s";
+	const endOffset = mode === "first only" ? "1.2s" : mode === "future" ? "3s" : "1.820s";
+	f.receive({ serverContent: { inputTranscription: { text: natural, ...(mode === "missing" ? {} : { startOffset, endOffset }) } } });
+	f.receive(ask("paused"));
+	await tick();
+	expect(f.streamSimple).toHaveBeenCalledTimes(mode === "current" ? 1 : 0);
+	f.stop.abort();
+});
+
+it("recovers only a timed current question after orphaned input, never work", async () => {
+	const base = ownerFixture(), route = sessionConsult(true);
+	const observeFinal = vi.fn(), request = vi.fn();
+	route.replace({ ...base.consult, work: () => ({
+		pending: () => false, reset() {}, request, observeFinal,
+	}) });
+	const f = await call({ ...base, consult: route.binding });
+	speech(f);
+	f.receive({ serverContent: { turnComplete: true } });
+	speech(f);
+	f.receive({ serverContent: { inputTranscription: { text: "Previous question", startOffset: "0s", endOffset: "0.16s" } } });
+	f.receive(ask("late", "Previous question"));
+	await tick();
+	expect(f.streamSimple).not.toHaveBeenCalled();
+	f.receive({ serverContent: { turnComplete: true } });
+	speech(f);
+	f.receive({ serverContent: { inputTranscription: { text: natural, startOffset: "0.92s", endOffset: "1.08s", finished: true } } });
+	f.receive(ask("current"));
+	await tick();
+	expect(f.streamSimple).toHaveBeenCalledOnce();
+	expect(observeFinal).not.toHaveBeenCalled();
+	expect(request).not.toHaveBeenCalled();
+	f.stop.abort();
+});
+
 it("keeps a natural pause with matching speech on both sides in one question", async () => {
 	const f = await call();
 	frames(f, 10, 1200);
@@ -258,6 +298,26 @@ it("never pairs a late second segment with an unrelated question", async () => {
 	await tick();
 	expect(f.streamSimple).not.toHaveBeenCalled();
 	expect(f.status).toHaveBeenCalledWith("consult_orphan");
+	f.stop.abort();
+});
+
+it.each(["missing suffix", "unmatched split"])("refuses a same-turn work final with %s", async reason => {
+	const base = ownerFixture(), route = sessionConsult(true);
+	const observeFinal = vi.fn(), request = vi.fn(async () => ({ reason: "consult_stale" as const }));
+	route.replace({ ...base.consult, work: () => ({
+		pending: () => false, reset() {}, request, observeFinal,
+	}) });
+	const f = await call({ ...base, consult: route.binding });
+	frames(f, 8, 1200);
+	if (reason === "missing suffix") f.receive(asr("Confirm voice task"));
+	frames(f, 15, 0);
+	speech(f);
+	if (reason === "unmatched split") f.receive(asr("Confirm voice task"));
+	f.receive(spoken(""));
+	f.receive(tool("work", "request_work"));
+	await tick();
+	expect(observeFinal).not.toHaveBeenCalled();
+	expect(request).not.toHaveBeenCalled();
 	f.stop.abort();
 });
 
