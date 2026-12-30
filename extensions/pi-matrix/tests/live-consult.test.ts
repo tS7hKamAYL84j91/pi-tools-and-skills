@@ -107,6 +107,42 @@ it.each(["tool first", "asr first", "before quiet"])("supports natural read-only
 	f.stop.abort();
 });
 
+it("settles a same-turn retry without a second notice, inference or disconnection", async () => {
+	const f = await call();
+	speech(f);
+	f.receive(asr(natural));
+	f.receive(ask("first", "Other wording?"));
+	f.receive(ask("retry"));
+	await tick();
+	expect(replies(f).map(r => r.toolResponse.functionResponses[0].response.notice)).toEqual([true, false]);
+	expect(f.streamSimple).not.toHaveBeenCalled();
+	expect(f.wire.terminate).not.toHaveBeenCalled();
+	f.stop.abort();
+});
+
+it("gives one notice, never prompts for retries, and accepts a fresh question after failure", async () => {
+	const f = await call();
+	const setup = JSON.parse(f.sent[0]!).setup.systemInstruction.parts[0].text;
+	expect(setup).not.toContain("ask him to repeat");
+	expect(setup).toContain("Do not retry");
+	for (const id of ["first", "second", "third", "fourth", "fresh", "later"]) {
+		speech(f);
+		f.receive(asr(natural));
+		f.receive(ask(id, id === "fresh" ? natural : "Different question?"));
+		await tick();
+		f.receive({ serverContent: { turnComplete: true } });
+	}
+	const refusal = { status: "unavailable", notice: true, retry: false };
+	const silent = { ...refusal, notice: false };
+	expect(replies(f).map(r => r.toolResponse.functionResponses[0].response)).toEqual([
+		refusal, silent, silent, silent, { status: "answer", text: answer }, refusal,
+	]);
+	expect(f.status).toHaveBeenCalledWith("consult_mismatch");
+	expect(f.streamSimple).toHaveBeenCalledOnce();
+	expect(f.wire.terminate).not.toHaveBeenCalled();
+	f.stop.abort();
+});
+
 it("correlates a no-prefix spoken clarification in the same conversation", async () => {
 	const f = await call();
 	f.stream.mockResolvedValueOnce(result("ask", clarify));
@@ -329,7 +365,7 @@ it.each(["consult_no_transcript", "consult_partial", "consult_no_final", "consul
 	f.receive(spoken("", true));
 	await tick();
 	expect(f.streamSimple).not.toHaveBeenCalled();
-	expect(JSON.parse(f.sent[1] ?? "{}").toolResponse.functionResponses[0].response).toEqual({ status: "unavailable" });
+	expect(JSON.parse(f.sent[1] ?? "{}").toolResponse.functionResponses[0].response).toEqual({ status: "unavailable", notice: true, retry: false });
 	expect(f.sent.join("")).not.toContain(question);
 	expect(f.sent.join("")).not.toContain(reason);
 	f.stop.abort();
