@@ -14,7 +14,8 @@ import type { Registry } from "../types.js";
 import type { AgentListModeStore } from "../ui/list-mode.js";
 import { agentBaseName } from "../../../lib/agent-names.js";
 import { ok } from "../types.js";
-import { resolvePeer, peerNames } from "./peers.js";
+import { formatFederatedPeers, inspectFederatedPeer, resolvePeer, peerNames } from "./peers.js";
+import type { GetFederatedPeers } from "./federated-peers.js";
 import { filterAgentList } from "./visibility.js";
 
 // ── Types ───────────────────────────────────────────────────────
@@ -273,6 +274,7 @@ export function setupHealth(
 	pi: ExtensionAPI,
 	registry: Registry,
 	listMode: AgentListModeStore,
+	getFederation?: GetFederatedPeers,
 ): void {
 	const stallTracker = new Map<string, StallState>();
 
@@ -282,8 +284,8 @@ export function setupHealth(
 		name: "agent_status",
 		label: "Agent Status",
 		description:
-			"Get structured health status for one or all peer agents. " +
-			"Returns: alive, status (active/stalled/sleeping/terminated/api_error/blocked/waiting), " +
+			"Get local process health and separate availability observations for configured federated routes. " +
+			"Only local agents have alive, status (active/stalled/sleeping/terminated/api_error/blocked/waiting), " +
 			"heartbeat age, stall cycles, pending messages, and socket path. " +
 			"Call periodically for stall detection to accumulate cycles.",
 		promptSnippet: "Check agent health with structured status assessment",
@@ -306,8 +308,13 @@ export function setupHealth(
 
 		async execute(_id, params, _signal) {
 			const threshold = params.stall_threshold ?? DEFAULT_STALL_THRESHOLD;
+			const federation = getFederation?.();
 
 			if (params.name) {
+				if (federation?.hasTarget(params.name)) {
+					const route = federation.inspect(params.name, registry.readAllPeers());
+					if (route) return inspectFederatedPeer(route);
+				}
 				const rec = resolvePeer(registry, params.name);
 				if (!rec) {
 					return ok(`No agent named "${params.name}". Known peers: ${peerNames(registry)}`);
@@ -317,14 +324,18 @@ export function setupHealth(
 			}
 
 			const self = registry.getRecord();
-			const peers = filterAgentList(self, registry.readAllPeers(), listMode.get(self)).filter((r) => !self || r.id !== self.id);
+			const records = registry.readAllPeers();
+			const peers = filterAgentList(self, records, listMode.get(self)).filter((r) => !self || r.id !== self.id);
+			const federated = federation?.list(records) ?? [];
+			const remote = federated.length ? formatFederatedPeers(federated) : "";
+			const remoteDetails = federated.length ? { federated } : {};
 
 			if (peers.length === 0) {
-				return ok("No peer agents registered.", { agents: [] });
+				return ok(`No peer agents registered.${remote}`, { agents: [], ...remoteDetails });
 			}
 
 			const healths = peers.map((r) => assessHealth(r, stallTracker, threshold));
-			return ok(formatHealthTable(healths), { agents: healths, summary: summarizeHealth(healths) });
+			return ok(formatHealthTable(healths) + remote, { agents: healths, summary: summarizeHealth(healths), ...remoteDetails });
 		},
 	});
 }
