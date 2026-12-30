@@ -207,12 +207,114 @@ it.each(["revision", "interrupt", "cancel", "new mic", "hangup", "replace"])("re
 	f.stop.abort();
 });
 
-it("rejects a delayed pair after an untranscribed direct turn", async () => {
+it("keeps a natural pause with matching speech on both sides in one question", async () => {
+	const f = await call();
+	frames(f, 10, 1200);
+	f.receive(asr("Which timetable "));
+	frames(f, 23, 0);
+	speech(f);
+	f.receive(asr("did we choose?"));
+	f.receive(ask("paused"));
+	await tick();
+	expect(f.streamSimple).toHaveBeenCalledOnce();
+	f.stop.abort();
+});
+
+it.each(["interrupted", "turnComplete"])("a rejected segment never poisons fresh read-only speech after %s", async boundary => {
+	const f = await call();
+	frames(f, 3, 1200);
+	f.receive(asr("Old question"));
+	frames(f, 15, 0);
+	f.receive(ask("broken", "Old question"));
+	expect(f.status).toHaveBeenCalledWith("consult_segment");
+	f.receive({ serverContent: { [boundary]: true } });
+	speech(f);
+	f.receive(asr(natural));
+	f.receive(ask("fresh"));
+	await tick();
+	expect(f.streamSimple).toHaveBeenCalledOnce();
+	expect(f.status).toHaveBeenCalledWith("consult_answer");
+	f.receive({ serverContent: { turnComplete: true } });
+	f.receive(spoken(question));
+	f.receive(tool("late-final"));
+	await tick();
+	expect(f.streamSimple).toHaveBeenCalledOnce();
+	f.stop.abort();
+});
+
+it("never pairs a late second segment with an unrelated question", async () => {
 	const f = await call();
 	speech(f);
+	speech(f);
+	f.receive(ask("broken", "Old question"));
+	f.receive(asr("Old "));
+	f.receive(asr("question"));
+	await tick();
+	expect(f.status).toHaveBeenCalledWith("consult_segment");
 	f.receive({ serverContent: { turnComplete: true } });
 	speech(f);
 	f.receive(asr(natural));
+	f.receive(ask("next"));
+	await tick();
+	expect(f.streamSimple).not.toHaveBeenCalled();
+	expect(f.status).toHaveBeenCalledWith("consult_orphan");
+	f.stop.abort();
+});
+
+it("never forwards late work evidence from an untranscribed turn", async () => {
+	const base = ownerFixture();
+	const observeFinal = vi.fn(), request = vi.fn();
+	const route = sessionConsult(true);
+	route.replace({ ...base.consult, work: () => ({
+		pending: () => false, reset() {}, request, observeFinal,
+	}) });
+	const f = await call({ ...base, consult: route.binding });
+	speech(f);
+	f.receive({ serverContent: { turnComplete: true } });
+	speech(f);
+	f.receive(spoken("Request voice task check the private room membership"));
+	f.receive(tool("late-work", "request_work"));
+	await tick();
+	expect(observeFinal).not.toHaveBeenCalled();
+	expect(request).not.toHaveBeenCalled();
+	f.stop.abort();
+});
+
+it("does not bind an abandoned question to a new tool ID", async () => {
+	const f = await call();
+	speech(f);
+	f.receive(ask("lost"));
+	await vi.advanceTimersByTimeAsync(4001);
+	f.receive({ serverContent: { turnComplete: true } });
+	frames(f, 8, 1200);
+	f.receive(asr(natural));
+	frames(f, 15, 0);
+	f.receive(ask("late"));
+	await tick();
+	expect(f.streamSimple).not.toHaveBeenCalled();
+	f.stop.abort();
+});
+
+it("does not treat punctuation after a pause as fresh speech", async () => {
+	const f = await call();
+	speech(f);
+	f.receive(asr("Which timetable did we choose"));
+	speech(f);
+	f.receive(asr("?"));
+	f.receive(ask("old"));
+	await vi.advanceTimersByTimeAsync(4001);
+	expect(f.streamSimple).not.toHaveBeenCalled();
+	f.stop.abort();
+});
+
+it.each([true, false])("rejects late ASR after an untranscribed turn, during speech: %s", async during => {
+	const f = await call();
+	speech(f);
+	f.receive({ serverContent: { turnComplete: true } });
+	frames(f, 8, 1200);
+	if (!during) frames(f, 15, 0);
+	f.receive(asr(natural));
+	if (during) frames(f, 15, 0);
 	f.receive(ask("late"));
 	await tick();
 	expect(f.streamSimple).not.toHaveBeenCalled();
