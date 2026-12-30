@@ -41,11 +41,28 @@ function quotesContext(text: string, context: { text: string }[]) {
 }
 
 // Only projected conversational text goes to the already pinned Pi route. No raw entries or tool traces.
-function recent(ctx: ExtensionContext) {
+function recent(ctx: ExtensionContext, busy: boolean) {
 	const messages = ctx.sessionManager.buildSessionProjection().messages;
 	const result: { role: string; text: string }[] = [];
 	let remaining = 12000;
 	for (let i = messages.length - 1; i >= 0 && remaining > 0 && result.length < 24; i--) {
+		// While streaming, only copy complete, adjacent conversational pairs. Never walk into an unfinished turn.
+		if (busy) {
+			const reply = messages[i], user = messages[i - 1];
+			if (reply?.role !== "assistant" || reply.stopReason !== "stop" || user?.role !== "user" || !Array.isArray(reply.content) ||
+				reply.content.some(p => p.type !== "text" && p.type !== "thinking") ||
+				(typeof user.content !== "string" && user.content.some(p => p.type !== "text"))) continue;
+			const answer = reply.content.map(p => p.type === "text" ? p.text : "").join(" ").trim();
+			const prompt = typeof user.content === "string" ? user.content.trim() :
+				user.content.map(p => p.type === "text" ? p.text : "").join(" ").trim();
+			if (!answer || !prompt || [prompt, answer].some(s => sensitive.test(s) || /<external-messages>|<system-reminder>/i.test(s))) continue;
+			const question = prompt.slice(0, 2000), response = answer.slice(0, 2000);
+			if (question.length + response.length > remaining) break;
+			result.push({ role: "assistant", text: response }, { role: "user", text: question });
+			remaining -= question.length + response.length;
+			i--;
+			continue;
+		}
 		const m = messages[i];
 		if (!m || (m.role !== "user" && m.role !== "assistant")) continue;
 		if (m.role === "assistant" && m.stopReason !== "stop") continue;
@@ -87,12 +104,17 @@ export function bindConsult(ctx: ExtensionContext, workspace: string, owner: Con
 		open() {
 			let exchange: Exchange | undefined;
 			let origin: string | null | undefined;
+			// current() also gates work before ask(); only a completed read-only answer may bypass idle.
+			let busyAnswer = false;
+			let revision = 0;
 			return {
 				awaiting: () => !!exchange && exchange.until > Date.now(),
-				begin() { if (origin === undefined) origin = manager.getLeafId(); },
-				reset() { exchange = undefined; origin = undefined; },
-				current: () => valid() && origin === manager.getLeafId() && ctx.isIdle() && !ctx.hasPendingMessages(),
+				begin() { busyAnswer = false; if (origin === undefined) origin = manager.getLeafId(); },
+				reset() { revision++; busyAnswer = false; exchange = undefined; origin = undefined; },
+				current: () => valid() && origin === manager.getLeafId() && ctx.isIdle() === !busyAnswer && !ctx.hasPendingMessages(),
 				async ask(question: string, signal: AbortSignal, matchedSpeech = false): Promise<ConsultationResult> {
+					const request = ++revision;
+					busyAnswer = false;
 					const previous = exchange;
 					exchange = undefined;
 					if (!valid() || signal.aborted) return { reason: "consult_origin" };
@@ -102,11 +124,16 @@ export function bindConsult(ctx: ExtensionContext, workspace: string, owner: Con
 					if (origin === undefined || origin !== leaf || (previous && (previous.leaf !== leaf || Date.now() >= previous.until))) {
 						return { reason: "consult_stale" };
 					}
-					const current = () => valid() && !signal.aborted && manager.getLeafId() === leaf && ctx.isIdle() && !ctx.hasPendingMessages();
+					const busy = ctx.isIdle() === false;
+					const current = () => request === revision && valid() && !signal.aborted && origin === leaf &&
+						manager.getLeafId() === leaf && ctx.isIdle() === !busy && !ctx.hasPendingMessages();
 					if (!current()) return { reason: "consult_busy" };
-					const context = recent(ctx);
+					let context: ReturnType<typeof recent>;
+					try { context = recent(ctx, busy); } catch { return { reason: "consult_backend" }; }
+					if (busy && !context.length) return { reason: "consult_busy" };
 					const turns = previous?.turns ?? [];
-					const reasoning = createPiVoiceAnswer(ctx, instructions, pin);
+					const reasoning = createPiVoiceAnswer(ctx, busy ?
+						`${instructions}\nOnly past completed exchanges are visible. Do not infer current work or progress.` : instructions, pin);
 					try {
 						if (!current()) return { reason: "consult_stale" };
 						const raw = await reasoning.answer(JSON.stringify({ context, turns, question }), signal);
@@ -123,6 +150,7 @@ export function bindConsult(ctx: ExtensionContext, workspace: string, owner: Con
 							if (!text.endsWith("?")) return { reason: "consult_format" };
 							exchange = { leaf, until: Date.now() + 60000, turns: [...turns, { question, clarification: text }] };
 						}
+						busyAnswer = busy;
 						return { kind: answer.kind, text };
 					} catch { return { reason: "consult_backend" }; } finally { reasoning.close(); }
 				},
