@@ -107,6 +107,62 @@ it.each(["tool first", "asr first", "before quiet"])("supports natural read-only
 	f.stop.abort();
 });
 
+it.each(["before", "during", "after", "combined", "early ASR", "late cancel", "tool first"])("keeps a clarification across barge-in: %s", async order => {
+	const f = await call();
+	f.stream.mockResolvedValueOnce(result("ask", clarify));
+	speech(f);
+	f.receive(asr(natural));
+	f.receive(ask("one"));
+	await tick();
+	expect(f.status).toHaveBeenCalledWith("consult_question");
+	if (order === "before") f.receive({ serverContent: { turnComplete: true } });
+	if (order !== "after") frames(f, 5, 1200);
+	if (order === "early ASR") f.receive(asr("London"));
+	if (order === "combined") f.receive({ serverContent: { interrupted: true, inputTranscription: { text: "London" }, turnComplete: true } });
+	else f.receive({ serverContent: { interrupted: true } });
+	if (order === "late cancel") f.receive({ toolCallCancellation: { ids: ["one"] } });
+	if (order === "tool first") f.receive(ask("two", "London"));
+	if (order !== "before" && order !== "combined") f.receive({ serverContent: { turnComplete: true } });
+	frames(f, 8, 1200);
+	frames(f, 15, 0);
+	if (order !== "early ASR" && order !== "combined") f.receive(asr("London"));
+	if (order !== "tool first") f.receive(ask("two", "London"));
+	await tick();
+	expect(f.streamSimple).toHaveBeenCalledTimes(2);
+	expect(JSON.stringify(f.streamSimple.mock.calls[1]?.[1])).toContain(clarify);
+	expect(f.status).toHaveBeenCalledWith("consult_answer");
+	f.receive({ serverContent: { turnComplete: true } });
+	speech(f);
+	f.receive(asr("Which week?"));
+	f.receive(ask("three", "Which week?"));
+	await tick();
+	expect(f.streamSimple).toHaveBeenCalledTimes(3);
+	f.stop.abort();
+});
+
+it.each(["work", "repeat"])("refuses overlapping %s even without an interrupt event", async mode => {
+	const base = ownerFixture(), route = sessionConsult(true);
+	const request = vi.fn(), observeFinal = vi.fn();
+	route.replace({ ...base.consult, work: () => ({ pending: () => false, reset() {}, request, observeFinal }) });
+	const f = await call({ ...base, consult: route.binding });
+	if (mode === "repeat") f.stream.mockResolvedValueOnce(result("ask", clarify));
+	speech(f);
+	f.receive(asr(natural));
+	f.receive(ask("first"));
+	await tick();
+	speech(f);
+	if (mode === "work") f.receive(spoken("Request voice task check the private room membership"));
+	f.receive({ serverContent: { turnComplete: true } });
+	if (mode === "repeat") f.receive(asr(natural));
+	f.receive(mode === "work" ? tool("work", "request_work") : ask("duplicate"));
+	await tick();
+	expect(f.streamSimple).toHaveBeenCalledOnce();
+	expect(request).not.toHaveBeenCalled();
+	expect(observeFinal).not.toHaveBeenCalled();
+	expect(f.wire.terminate).not.toHaveBeenCalled();
+	f.stop.abort();
+});
+
 it("settles a same-turn retry without a second notice, inference or disconnection", async () => {
 	const f = await call();
 	speech(f);

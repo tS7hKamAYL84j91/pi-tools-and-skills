@@ -242,7 +242,8 @@ export function openConversation(live: Conversation, generation: string, port: P
 			if (content.interrupted === true) {
 				ownerReply = false;
 				ownerBuffered = undefined;
-				consultation?.cancel();
+				consultation?.interrupt();
+				if (consultation && !consultation.content(content)) return fail("protocol");
 				trimming = false;
 				try { flush(); } catch { return fail("clear"); }
 				status("live_interrupted");

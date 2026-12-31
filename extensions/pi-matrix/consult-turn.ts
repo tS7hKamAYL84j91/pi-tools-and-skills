@@ -32,6 +32,9 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 	let transcript = "", finished = false, asked = false, awaitingQuestion = false;
 	let received = false, partial = false, ambiguous = false;
 	let lastId: string | undefined;
+	// Gemini's interruption and trailing turnComplete describe output, not the next mic turn.
+	let spokenConsult: string | undefined;
+	let barging = false, trailing = false, overlap = false;
 	// Count 20 ms mono frames only. No audio buffer, second recognizer or provider.
 	let voiced = 0, quiet = 0, onset = 0, ended = 0, invalid = "";
 	let orphaned = false, notified = false, prefix = 0;
@@ -70,7 +73,8 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 		resetSpeech();
 		exchange.reset();
 		work?.reset();
-		lastId = undefined;
+		lastId = spokenConsult = undefined;
+		barging = trailing = overlap = false;
 		transcript = "";
 		received = partial = finished = asked = awaitingQuestion = false;
 	}
@@ -92,6 +96,14 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 				work?.reset();
 			}
 			awaitingQuestion = answer?.kind === "ask";
+			if (answer && request.question) {
+				spokenConsult = request.question;
+				trailing = true;
+				resetSpeech();
+				transcript = "";
+				received = partial = finished = false;
+				if (!awaitingQuestion) exchange.reset();
+			}
 			const response = answer ? { status: answer.kind, text: answer.text } :
 				request.name === "consult" ? { status: "unavailable", notice: !notified, retry: false } : { status: "unavailable" };
 			if (request.name === "consult") notified = !answer;
@@ -147,6 +159,13 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 	}
 	return {
 		cancel,
+		interrupt() {
+			if (!spokenConsult || pending || barging || !admitted() || signal.aborted) return cancel();
+			barging = trailing = overlap = true;
+			lastId = undefined; // The answered tool no longer owns the caller's new input.
+			asked = false;
+			work?.reset();
+		},
 		serverContent(content: Record<string, unknown>) {
 			if (work?.content && !signal.aborted && admitted() && work.mediaCurrent?.() === true) work.content(structuredClone(content));
 		},
@@ -159,6 +178,7 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 			for (const sample of frame) energy += sample * sample;
 			const now = Date.now();
 			if (energy > 320 * 350 ** 2) {
+				if (spokenConsult && asked) overlap = true;
 				if (!voiced) firstVoice = audioMs - 20;
 				lastVoice = audioMs;
 				if (ended && !asked && !received && !resumed && now >= ended && now - ended <= 1200) {
@@ -170,7 +190,7 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 					prefix = letters();
 					ended = 0;
 				}
-				if (ended || (asked && !pending)) {
+				if (ended || (asked && !pending && !spokenConsult)) {
 					invalid = "split";
 					if (pending?.question) respond(pending, { reason: "consult_stale" });
 					return;
@@ -216,7 +236,7 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 				question = words(call.args.question);
 				if (!question) return false;
 			}
-			if (asked) {
+			if (asked && !overlap) {
 				// A model retry is not another utterance. Settle its ID without reopening the exchange.
 				if (!notified || call.name !== "consult") return false;
 				seen.add(call.id);
@@ -224,6 +244,16 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 					response: { status: "unavailable", notice: false, retry: false } }] } });
 				return true;
 			}
+			if (overlap && (!question || question === spokenConsult)) {
+				seen.add(call.id);
+				send({ toolResponse: { functionResponses: [{ id: call.id, name: call.name,
+					response: { status: "unavailable", notice: false, retry: false } }] } });
+				cancel();
+				return true;
+			}
+			spokenConsult = undefined;
+			trailing = overlap && trailing;
+			barging = overlap = false;
 			if (call.name === "consult") work?.reset();
 			else if (exchange.awaiting()) return false;
 			exchange.begin();
@@ -249,6 +279,7 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 					return true;
 				}
 				if (finished && (input.text || input.finished === false)) cancel();
+				if (spokenConsult && asked && input.text) overlap = true;
 				if (!voiced) invalid = "early_asr";
 				if (input.text && (resumed || orphaned)) {
 					// Only a single timed transcript may account for an otherwise unresolved pause.
@@ -262,11 +293,16 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 				if (transcript.length > 2048) { cancel(); return true; }
 				const firstFinal = !finished && input.finished === true;
 				finished = input.finished === true;
-				if (!resumed && !orphaned && !ambiguous && !unaccounted() && firstFinal && work && transcript.trim()) work.observeFinal?.(transcript.trim(), signal);
+				if (!overlap && !(spokenConsult && asked) && !resumed && !orphaned && !ambiguous && !unaccounted() && firstFinal && work && transcript.trim()) work.observeFinal?.(transcript.trim(), signal);
 				run();
 			}
 			if (content.turnComplete === true) {
-				if (pending || !awaitingQuestion) cancel();
+				if (pending && trailing) trailing = false;
+				else if (spokenConsult && !pending && trailing) {
+					trailing = false;
+					asked = false;
+					if (!awaitingQuestion && !voiced && !received && !barging) spokenConsult = undefined;
+				} else if (spokenConsult || pending || !awaitingQuestion) cancel();
 				else { resetSpeech(); transcript = ""; received = partial = finished = asked = awaitingQuestion = false; }
 			}
 			return true;
