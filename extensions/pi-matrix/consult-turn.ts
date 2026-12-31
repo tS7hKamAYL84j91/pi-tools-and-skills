@@ -24,9 +24,14 @@ export const workInstruction = " Only when Jim says 'Request voice task' followe
 export const workSetup = { ...consultSetup, tools: [{ functionDeclarations: [...consultSetup.tools[0]!.functionDeclarations,
 	{ name: "request_work", description: "Submit a proposed task for independent owner verification; never execute it here." }] }] };
 
+export type BackgroundResult = (answer: Extract<ConsultationResult, { text: string }>, signal: AbortSignal,
+	current: () => boolean) => Promise<boolean>;
+
 export function consultTurn(binding: Consultation, signal: AbortSignal, send: (message: object) => void,
-	status: (stage: string) => void, failed: () => void, generation: string, admitted: () => boolean) {
-	const work = binding.work?.(generation, admitted);
+	status: (stage: string) => void, failed: () => void, generation: string, admitted: () => boolean,
+	background?: BackgroundResult) {
+	const work = background ? undefined : binding.work?.(generation, admitted);
+	let reasoning = false;
 	const exchange = binding.open();
 	const seen = new Set<string>();
 	let transcript = "", finished = false, asked = false, awaitingQuestion = false;
@@ -92,8 +97,21 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 			const answer = !("reason" in result) && (request.name === "request_work" ? binding.valid() && admitted() : exchange.current()) ? result : undefined;
 			if (!answer) {
 				status("reason" in result ? result.reason : "consult_stale");
-				exchange.reset();
+				if (!background) exchange.reset();
 				work?.reset();
+			}
+			if (background) {
+				// The tool ID was already settled. Only retain a clarification after its text was submitted.
+				if (answer?.kind !== "ask") exchange.reset();
+				resetSpeech();
+				transcript = "";
+				received = partial = finished = false;
+				asked = awaitingQuestion = answer?.kind === "ask";
+				spokenConsult = awaitingQuestion ? request.question : undefined;
+				trailing = awaitingQuestion;
+				lastId = undefined;
+				status(answer ? "consult_text_sent" : "consult_unavailable");
+				return;
 			}
 			awaitingQuestion = answer?.kind === "ask";
 			if (answer && request.question) {
@@ -153,7 +171,21 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 		const result = request.name === "request_work" && work
 			? work.request(transcript.trim(), request.id, request.abort.signal)
 			: exchange.ask(transcript.trim(), request.abort.signal, !!request.question);
-		void result.then(
+		if (background) {
+			// An abort-ignoring backend holds the slot until settlement; never overlap jobs.
+			reasoning = true;
+			const current = () => pending === request && !signal.aborted && !request.abort.signal.aborted &&
+				Date.now() < request.until && admitted() && exchange.current();
+			void result.then(async answer => {
+				reasoning = false;
+				if (pending !== request || "reason" in answer) return respond(request, answer);
+				const sent = current() && await background(answer, request.abort.signal, current);
+				respond(request, sent ? answer : { reason: "consult_stale" });
+			}, () => {
+				reasoning = false;
+				respond(request, { reason: "consult_backend" });
+			}).catch(() => respond(request, { reason: "consult_origin" }));
+		} else void result.then(
 			answer => respond(request, answer), () => respond(request, { reason: "consult_origin" }),
 		);
 	}
@@ -173,11 +205,13 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 			audioMs += 20;
 			if (signal.aborted || !admitted()) return;
 			if (work?.mic && work.mediaCurrent?.() === true) work.mic(new Int16Array(frame));
-			if (invalid) return;
+			if (invalid) return true;
 			let energy = 0;
 			for (const sample of frame) energy += sample * sample;
 			const now = Date.now();
-			if (energy > 320 * 350 ** 2) {
+			const speech = energy > 320 * 350 ** 2;
+			if (speech) {
+				if (background && pending && ended) cancel();
 				if (spokenConsult && asked) overlap = true;
 				if (!voiced) firstVoice = audioMs - 20;
 				lastVoice = audioMs;
@@ -193,7 +227,7 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 				if (ended || (asked && !pending && !spokenConsult)) {
 					invalid = "split";
 					if (pending?.question) respond(pending, { reason: "consult_stale" });
-					return;
+					return true;
 				}
 				if (!voiced) {
 					onset = now;
@@ -212,6 +246,7 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 				run();
 			}
 			if (!ended && voiced && (now - onset > 15000 || voiced > 750)) invalid = "long";
+			return speech;
 		},
 		busy: () => !!pending || asked || !!transcript || exchange.awaiting() || !!work?.pending(),
 		tool(message: Record<string, unknown>) {
@@ -224,7 +259,7 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 				return true;
 			}
 			const t = message.toolCall;
-			if (pending || !isPlainObject(t) || !Array.isArray(t.functionCalls) || t.functionCalls.length !== 1) return false;
+			if ((!background && pending) || !isPlainObject(t) || !Array.isArray(t.functionCalls) || t.functionCalls.length !== 1) return false;
 			const call = t.functionCalls[0];
 			if (!isPlainObject(call) || (call.name !== "consult" && !(work && call.name === "request_work")) || typeof call.id !== "string" ||
 				!/^[-A-Za-z0-9_.:]{1,256}$/.test(call.id) || seen.has(call.id) || seen.size >= 32 ||
@@ -235,6 +270,13 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 					!call.args.question.trim() || call.args.question.length > 2048 || /[\p{Cc}\p{Cf}]/u.test(call.args.question)) return false;
 				question = words(call.args.question);
 				if (!question) return false;
+			}
+			if (background && (!question || !voiced || pending || reasoning)) {
+				if (pending && pending.question !== question) cancel();
+				seen.add(call.id);
+				send({ toolResponse: { functionResponses: [{ id: call.id, name: call.name,
+					response: { status: "unavailable", notice: false, retry: false } }] } });
+				return true;
 			}
 			if (asked && !overlap) {
 				// A model retry is not another utterance. Settle its ID without reopening the exchange.
@@ -263,6 +305,8 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 			const request: Request = { id: call.id, question, name: call.name, abort: new AbortController(), running: false, until: Date.now() + 4000,
 				timer: setTimeout(() => respond(request, noFinal()), 4000) };
 			pending = request;
+			if (background) send({ toolResponse: { functionResponses: [{ id: call.id, name: call.name,
+				response: { status: "pending", retry: false } }] } });
 			run();
 			return true;
 		},
@@ -272,10 +316,11 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 				if (!isPlainObject(input) || (input.text !== undefined && typeof input.text !== "string") ||
 					(input.finished !== undefined && typeof input.finished !== "boolean")) return false;
 				if (pending && !pending.running && Date.now() >= pending.until) respond(pending, noFinal());
+				if (background && pending?.running && !input.text && input.finished !== false) return true;
 				if (pending?.question && pending.running && (input.text || input.finished === false)) {
 					status("consult_revision");
 					respond(pending, { reason: "consult_stale" });
-					invalid = "split";
+					if (!background) invalid = "split";
 					return true;
 				}
 				if (finished && (input.text || input.finished === false)) cancel();
@@ -297,6 +342,7 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 				run();
 			}
 			if (content.turnComplete === true) {
+				if (background && pending) return true;
 				if (pending && trailing) trailing = false;
 				else if (spokenConsult && !pending && trailing) {
 					trailing = false;

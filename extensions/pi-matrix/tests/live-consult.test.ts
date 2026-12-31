@@ -46,7 +46,7 @@ function ownerFixture() {
 	return { state, ctx, lifetime, pin, bind, consult, streamSimple, stream, offered };
 }
 
-async function call(owner = ownerFixture()) {
+async function call(owner = ownerFixture(), backgroundConsult = false) {
 	const stop = new AbortController();
 	const status = vi.fn();
 	const sent: string[] = [];
@@ -60,7 +60,7 @@ async function call(owner = ownerFixture()) {
 	const drainAudio = vi.fn(async () => {});
 	const capture = vi.fn(async () => {}), clear = vi.fn();
 	const live = openConversation({ authorize: async () => ({ apiKey: "offline", expiresAt: Date.now() + 640000 }),
-		WebSocket: WebSocket as never, consult: owner.consult, status, admitted: () => true }, "generation", {
+		WebSocket: WebSocket as never, consult: owner.consult, backgroundConsult, status, admitted: () => true }, "generation", {
 		signal: stop.signal, verify() {}, capture, clear, drainAudio, ready() {}, failed() {},
 	});
 	const receive = (message: object) => wire.emit("message", Buffer.from(JSON.stringify(message)));
@@ -107,14 +107,18 @@ it.each(["tool first", "asr first", "before quiet"])("supports natural read-only
 	f.stop.abort();
 });
 
-it.each(["before", "during", "after", "combined", "early ASR", "late cancel", "tool first"])("keeps a clarification across barge-in: %s", async order => {
-	const f = await call();
+for (const asyncCall of [false, true]) it.each(["before", "during", "after", "combined", "early ASR", "late cancel", "tool first"])(`keeps a clarification across barge-in (background=${asyncCall}): %s`, async order => {
+	const f = await call(ownerFixture(), asyncCall);
 	f.stream.mockResolvedValueOnce(result("ask", clarify));
 	speech(f);
 	f.receive(asr(natural));
 	f.receive(ask("one"));
 	await tick();
-	expect(f.status).toHaveBeenCalledWith("consult_question");
+	if (asyncCall) {
+		f.receive(complete);
+		await vi.advanceTimersByTimeAsync(751);
+		expect(pushed(f).map(m => m.kind)).toEqual(["ask"]);
+	} else expect(f.status).toHaveBeenCalledWith("consult_question");
 	if (order === "before") f.receive({ serverContent: { turnComplete: true } });
 	if (order !== "after") frames(f, 5, 1200);
 	if (order === "early ASR") f.receive(asr("London"));
@@ -130,7 +134,11 @@ it.each(["before", "during", "after", "combined", "early ASR", "late cancel", "t
 	await tick();
 	expect(f.streamSimple).toHaveBeenCalledTimes(2);
 	expect(JSON.stringify(f.streamSimple.mock.calls[1]?.[1])).toContain(clarify);
-	expect(f.status).toHaveBeenCalledWith("consult_answer");
+	if (asyncCall) {
+		f.receive(complete);
+		await vi.advanceTimersByTimeAsync(751);
+		expect(pushed(f).map(m => m.kind)).toEqual(["ask", "answer"]);
+	} else expect(f.status).toHaveBeenCalledWith("consult_answer");
 	f.receive({ serverContent: { turnComplete: true } });
 	speech(f);
 	f.receive(asr("Which week?"));
@@ -880,4 +888,171 @@ it("does not carry a pending question to a fresh call", async () => {
 	expect(second.streamSimple).toHaveBeenCalledOnce();
 	expect(second.sent.join("")).not.toContain(clarify);
 	second.stop.abort();
+});
+
+function hold<T>() {
+	let resolve!: (value: T) => void;
+	const promise = new Promise<T>(done => { resolve = done; });
+	return { promise, resolve };
+}
+const complete = { serverContent: { turnComplete: true } };
+const pushed = (f: Fixture) => f.sent.map(s => JSON.parse(s).realtimeInput?.text).filter(Boolean).map(s => JSON.parse(s));
+
+it("settles a background ID before ASR and reasoning and submits one answer after quiet playout", async () => {
+	const owner = ownerFixture();
+	const work = vi.fn();
+	const route = sessionConsult(true);
+	route.replace({ ...owner.consult, work });
+	const f = await call({ ...owner, consult: route.binding }, true);
+	const deferred = hold<ReturnType<typeof result>>();
+	f.stream.mockReturnValueOnce(deferred.promise);
+	speech(f);
+	f.receive(ask("one"));
+	expect(replies(f)[0].toolResponse.functionResponses).toEqual([{ id: "one", name: "consult", response: { status: "pending", retry: false } }]);
+	expect(f.streamSimple).not.toHaveBeenCalled();
+	f.receive(asr(natural));
+	f.receive(complete);
+	await tick();
+	expect(f.streamSimple).toHaveBeenCalledOnce();
+	expect(f.streamSimple.mock.calls[0]?.[1]).toMatchObject({ tools: [] });
+	expect(work).not.toHaveBeenCalled();
+	expect(f.offered).toEqual([]);
+	expect(f.sent[0]).not.toContain("request_work");
+	deferred.resolve(result("answer", answer));
+	await vi.advanceTimersByTimeAsync(749);
+	expect(pushed(f)).toEqual([]);
+	await vi.advanceTimersByTimeAsync(1);
+	expect(pushed(f)).toEqual([{ type: "consult_result", kind: "answer", text: answer }]);
+	expect(f.sent.join("")).not.toContain(background);
+	expect(f.status).toHaveBeenCalledWith("consult_text_sent");
+	f.receive(complete);
+	await vi.advanceTimersByTimeAsync(16000);
+	expect(replies(f)).toHaveLength(1);
+	expect(pushed(f)).toHaveLength(1);
+	f.stop.abort();
+});
+
+it.each(["leaf", "replace", "hangup", "interrupt", "cancel", "correction", "speech", "deadline", "privacy", "no boundary"])(
+	"discards a background answer on %s", async reason => {
+		const owner = ownerFixture(), route = sessionConsult();
+		route.replace(owner.consult);
+		const f = await call({ ...owner, consult: route.binding }, true);
+		if (reason === "privacy") f.stream.mockResolvedValueOnce(result("answer", background));
+		speech(f);
+		f.receive(asr(natural));
+		f.receive(ask("one"));
+		if (reason !== "no boundary") f.receive(complete);
+		await tick();
+		const drain = hold<void>();
+		f.drainAudio.mockReturnValueOnce(drain.promise);
+		await vi.advanceTimersByTimeAsync(750);
+		if (reason === "replace") route.replace(ownerFixture().consult);
+		if (reason === "leaf") f.state.leaf = "other";
+		if (reason === "hangup") f.stop.abort();
+		if (reason === "interrupt") f.receive({ serverContent: { interrupted: true } });
+		if (reason === "cancel") f.receive({ toolCallCancellation: { ids: ["one"] } });
+		if (reason === "correction") f.receive(asr("Actually, no."));
+		if (reason === "speech") frames(f, 4, 1200);
+		if (reason === "deadline") await vi.advanceTimersByTimeAsync(2001);
+		drain.resolve();
+		await vi.advanceTimersByTimeAsync(16000);
+		expect(pushed(f)).toEqual([]);
+		expect(replies(f)).toHaveLength(1);
+		expect(f.status).not.toHaveBeenCalledWith("consult_text_sent");
+		f.stop.abort();
+	},
+);
+
+it("never binds a background tool to future speech, legacy input or a mismatched transcript", async () => {
+	const f = await call(ownerFixture(), true);
+	f.receive(ask("early"));
+	speech(f);
+	f.receive(spoken(question));
+	f.receive(tool("legacy"));
+	f.receive(complete);
+	speech(f);
+	f.receive(asr("Different question"));
+	f.receive(ask("wrong"));
+	f.receive(complete);
+	await vi.advanceTimersByTimeAsync(16000);
+	expect(replies(f)).toHaveLength(3);
+	expect(f.streamSimple).not.toHaveBeenCalled();
+	expect(pushed(f)).toEqual([]);
+	f.stop.abort();
+});
+
+it("does not publish a timed-out answer even if the backend ignores abort", async () => {
+	const f = await call(ownerFixture(), true);
+	const held = hold<ReturnType<typeof result>>();
+	f.stream.mockReturnValueOnce(held.promise);
+	speech(f);
+	f.receive(asr(natural));
+	f.receive(ask("one"));
+	f.receive(complete);
+	await vi.advanceTimersByTimeAsync(15001);
+	expect(f.status).toHaveBeenCalledWith("consult_timeout");
+	held.resolve(result("answer", answer));
+	await vi.advanceTimersByTimeAsync(750);
+	expect(pushed(f)).toEqual([]);
+	expect(replies(f)).toHaveLength(1);
+	f.stop.abort();
+});
+
+it("bounds an abort-ignoring backend and refuses retries without closing audio", async () => {
+	const f = await call(ownerFixture(), true);
+	const held = hold<ReturnType<typeof result>>();
+	f.stream.mockReturnValueOnce(held.promise);
+	speech(f);
+	f.receive(asr(natural));
+	f.receive(ask("one"));
+	f.receive(ask("duplicate"));
+	f.receive(complete);
+	speech(f);
+	f.receive(asr("Which day?"));
+	f.receive(ask("two", "Which day?"));
+	f.receive(complete);
+	held.resolve(result("answer", answer));
+	await vi.advanceTimersByTimeAsync(16000);
+	expect(f.streamSimple).toHaveBeenCalledOnce();
+	expect(replies(f).map(m => m.toolResponse.functionResponses[0].response.status)).toEqual(["pending", "unavailable", "unavailable"]);
+	expect(pushed(f)).toEqual([]);
+	expect(f.wire.terminate).not.toHaveBeenCalled();
+	f.stop.abort();
+});
+
+it("waits out playback and tolerates low-level noise after a real provider boundary", async () => {
+	const f = await call(ownerFixture(), true);
+	const capture = hold<void>();
+	f.capture.mockReturnValueOnce(capture.promise);
+	speech(f);
+	f.receive(ask("one"));
+	f.receive({ serverContent: { modelTurn: { parts: [{ inlineData: {
+		mimeType: "audio/pcm;rate=24000", data: Buffer.alloc(960).toString("base64"),
+	} }] } } });
+	f.receive(complete);
+	f.receive(asr(natural));
+	frames(f, 1, 1);
+	await vi.advanceTimersByTimeAsync(1000);
+	expect(pushed(f)).toEqual([]);
+	capture.resolve();
+	await vi.advanceTimersByTimeAsync(10);
+	expect(pushed(f)).toEqual([{ type: "consult_result", kind: "answer", text: answer }]);
+	f.stop.abort();
+});
+
+it("retains a submitted read-only clarification for the next matched question", async () => {
+	const f = await call(ownerFixture(), true);
+	f.stream.mockResolvedValueOnce(result("ask", clarify));
+	for (const [id, question] of [["one", natural], ["two", "London"]] as const) {
+		speech(f);
+		f.receive(asr(question));
+		f.receive(ask(id, question));
+		await tick();
+		f.receive(complete);
+		await vi.advanceTimersByTimeAsync(751);
+		f.receive(complete);
+	}
+	expect(pushed(f).map(m => m.kind)).toEqual(["ask", "answer"]);
+	expect(JSON.stringify(f.streamSimple.mock.calls[1]?.[1])).toContain(clarify);
+	f.stop.abort();
 });

@@ -11,6 +11,7 @@ import type { AuthorizeLive } from "./live-conversation.js";
 import type { EchoOptions } from "./private-echo.js";
 
 export interface EchoPins extends Pick<EchoOptions, "bot" | "operator" | "phone" | "roomId" | "sfuUrl" | "endpoint" | "trust"> {
+	backgroundConsult?: boolean;
 	workspace: string;
 	backend: string;
 	deviceId: string;
@@ -92,7 +93,7 @@ function mediaOptions(owner: EchoPins, lifetime: AbortController, status?: (stag
 				if (!realpathSync(load.resolve("ws")).startsWith(dir + sep) || load("ws/package.json").version !== "8.23.2") return;
 				const consult = factory?.(ctx, lifetime.signal);
 				if (factory && !consult) return;
-				live = { authorize, WebSocket: load("ws").WebSocket, status, consult };
+				live = { authorize, WebSocket: load("ws").WebSocket, status, consult, backgroundConsult: owner.backgroundConsult === true };
 			}
 			return { ...owner, ...media, live, status(stage) {
 				if (!persistent && stage === "armed") ctx.ui.notify(live ? "Private conversation armed" : "Private audio echo armed", "info");
