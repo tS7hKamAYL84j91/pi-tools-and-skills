@@ -39,6 +39,7 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 	let lastId: string | undefined;
 	// Gemini's interruption and trailing turnComplete describe output, not the next mic turn.
 	let spokenConsult: string | undefined;
+	let submittedAsk: string | undefined, pendingTail = false, correcting = false;
 	let barging = false, trailing = false, overlap = false;
 	// Count 20 ms mono frames only. No audio buffer, second recognizer or provider.
 	let voiced = 0, quiet = 0, onset = 0, ended = 0, invalid = "";
@@ -78,7 +79,8 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 		resetSpeech();
 		exchange.reset();
 		work?.reset();
-		lastId = spokenConsult = undefined;
+		lastId = spokenConsult = submittedAsk = undefined;
+		pendingTail = correcting = false;
 		barging = trailing = overlap = false;
 		transcript = "";
 		received = partial = finished = asked = awaitingQuestion = false;
@@ -106,9 +108,8 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 				resetSpeech();
 				transcript = "";
 				received = partial = finished = false;
-				asked = awaitingQuestion = answer?.kind === "ask";
-				spokenConsult = awaitingQuestion ? request.question : undefined;
-				trailing = awaitingQuestion;
+				asked = awaitingQuestion = trailing = pendingTail = false;
+				submittedAsk = answer?.kind === "ask" ? request.question : undefined;
 				lastId = undefined;
 				status(answer ? "consult_text_sent" : "consult_unavailable");
 				return;
@@ -192,6 +193,10 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 	return {
 		cancel,
 		interrupt() {
+			if (background && correcting && !pending && !barging && admitted() && !signal.aborted) {
+				barging = trailing = true;
+				return;
+			}
 			if (!spokenConsult || pending || barging || !admitted() || signal.aborted) return cancel();
 			barging = trailing = overlap = true;
 			lastId = undefined; // The answered tool no longer owns the caller's new input.
@@ -211,7 +216,11 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 			const now = Date.now();
 			const speech = energy > 320 * 350 ** 2;
 			if (speech) {
-				if (background && pending && ended) cancel();
+				if (submittedAsk) cancel(); // A socket write alone does not establish a spoken clarification.
+				if (background && pending && ended) {
+					cancel();
+					correcting = true;
+				}
 				if (spokenConsult && asked) overlap = true;
 				if (!voiced) firstVoice = audioMs - 20;
 				lastVoice = audioMs;
@@ -305,12 +314,20 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 			const request: Request = { id: call.id, question, name: call.name, abort: new AbortController(), running: false, until: Date.now() + 4000,
 				timer: setTimeout(() => respond(request, noFinal()), 4000) };
 			pending = request;
+			pendingTail = !!background;
+			correcting = false;
 			if (background) send({ toolResponse: { functionResponses: [{ id: call.id, name: call.name,
 				response: { status: "pending", retry: false } }] } });
 			run();
 			return true;
 		},
 		content(content: Record<string, unknown>) {
+			if (submittedAsk && isPlainObject(content.modelTurn) && Array.isArray(content.modelTurn.parts) &&
+				content.modelTurn.parts.some(p => isPlainObject(p) && isPlainObject(p.inlineData) && !!p.inlineData.data)) {
+				spokenConsult = submittedAsk;
+				submittedAsk = undefined;
+				asked = awaitingQuestion = trailing = true;
+			}
 			if (content.inputTranscription !== undefined) {
 				const input = content.inputTranscription;
 				if (!isPlainObject(input) || (input.text !== undefined && typeof input.text !== "string") ||
@@ -342,7 +359,18 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 				run();
 			}
 			if (content.turnComplete === true) {
-				if (background && pending) return true;
+				if (background && pending && pendingTail) {
+					pendingTail = false;
+					return true;
+				}
+				if (correcting && barging && trailing) {
+					trailing = false;
+					return true;
+				}
+				if (background && spokenConsult && !barging && (voiced || received)) {
+					cancel();
+					return true;
+				}
 				if (pending && trailing) trailing = false;
 				else if (spokenConsult && !pending && trailing) {
 					trailing = false;

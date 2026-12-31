@@ -118,6 +118,7 @@ for (const asyncCall of [false, true]) it.each(["before", "during", "after", "co
 		f.receive(complete);
 		await vi.advanceTimersByTimeAsync(751);
 		expect(pushed(f).map(m => m.kind)).toEqual(["ask"]);
+		f.receive(spokenOutput);
 	} else expect(f.status).toHaveBeenCalledWith("consult_question");
 	if (order === "before") f.receive({ serverContent: { turnComplete: true } });
 	if (order !== "after") frames(f, 5, 1200);
@@ -896,6 +897,9 @@ function hold<T>() {
 	return { promise, resolve };
 }
 const complete = { serverContent: { turnComplete: true } };
+const spokenOutput = { serverContent: { modelTurn: { parts: [{ inlineData: {
+	mimeType: "audio/pcm;rate=24000", data: Buffer.alloc(960).toString("base64"),
+} }] } } };
 const pushed = (f: Fixture) => f.sent.map(s => JSON.parse(s).realtimeInput?.text).filter(Boolean).map(s => JSON.parse(s));
 
 it("settles a background ID before ASR and reasoning and submits one answer after quiet playout", async () => {
@@ -981,6 +985,45 @@ it("never binds a background tool to future speech, legacy input or a mismatched
 	f.stop.abort();
 });
 
+it("drops a pending handoff on a second unexplained boundary", async () => {
+	const f = await call(ownerFixture(), true);
+	const held = hold<ReturnType<typeof result>>();
+	f.stream.mockReturnValueOnce(held.promise);
+	speech(f);
+	f.receive(asr(natural));
+	f.receive(ask("one"));
+	f.receive(complete);
+	f.receive(complete);
+	held.resolve(result("answer", answer));
+	await vi.advanceTimersByTimeAsync(1000);
+	expect(pushed(f)).toEqual([]);
+	expect(f.status).toHaveBeenCalledWith("consult_cancelled");
+	f.stop.abort();
+});
+
+it("keeps the correction that interrupted a pending background answer", async () => {
+	const f = await call(ownerFixture(), true);
+	const held = hold<ReturnType<typeof result>>();
+	f.stream.mockReturnValueOnce(held.promise);
+	speech(f);
+	f.receive(asr(natural));
+	f.receive(ask("one"));
+	f.receive(complete);
+	frames(f, 5, 1200);
+	f.receive({ serverContent: { interrupted: true } });
+	f.receive(complete);
+	held.resolve(result("answer", "stale"));
+	await tick();
+	frames(f, 15, 0);
+	f.receive(asr("Which week?"));
+	f.receive(ask("two", "Which week?"));
+	f.receive(complete);
+	await vi.advanceTimersByTimeAsync(800);
+	expect(f.streamSimple).toHaveBeenCalledTimes(2);
+	expect(pushed(f)).toEqual([{ type: "consult_result", kind: "answer", text: answer }]);
+	f.stop.abort();
+});
+
 it("does not publish a timed-out answer even if the backend ignores abort", async () => {
 	const f = await call(ownerFixture(), true);
 	const held = hold<ReturnType<typeof result>>();
@@ -1040,7 +1083,28 @@ it("waits out playback and tolerates low-level noise after a real provider bound
 	f.stop.abort();
 });
 
-it("retains a submitted read-only clarification for the next matched question", async () => {
+it.each(["late", "stitched"])("does not treat unsounded ask submission as a spoken turn: %s", async mode => {
+	const f = await call(ownerFixture(), true);
+	f.stream.mockResolvedValueOnce(result("ask", clarify));
+	speech(f);
+	f.receive(asr(natural));
+	f.receive(ask("one"));
+	f.receive(complete);
+	await vi.advanceTimersByTimeAsync(751);
+	speech(f);
+	f.receive(asr("Good morning"));
+	f.receive(complete);
+	if (mode === "stitched") {
+		speech(f);
+		f.receive(asr(" London"));
+	}
+	f.receive(ask("two", mode === "stitched" ? "Good morning London" : "Good morning"));
+	await tick();
+	expect(f.streamSimple).toHaveBeenCalledOnce();
+	f.stop.abort();
+});
+
+it("retains a spoken read-only clarification for the next matched question", async () => {
 	const f = await call(ownerFixture(), true);
 	f.stream.mockResolvedValueOnce(result("ask", clarify));
 	for (const [id, question] of [["one", natural], ["two", "London"]] as const) {
@@ -1050,6 +1114,7 @@ it("retains a submitted read-only clarification for the next matched question", 
 		await tick();
 		f.receive(complete);
 		await vi.advanceTimersByTimeAsync(751);
+		f.receive(spokenOutput);
 		f.receive(complete);
 	}
 	expect(pushed(f).map(m => m.kind)).toEqual(["ask", "answer"]);
