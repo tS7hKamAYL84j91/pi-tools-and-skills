@@ -985,6 +985,66 @@ it("never binds a background tool to future speech, legacy input or a mismatched
 	f.stop.abort();
 });
 
+it.each(["answer", "ask"])("keeps a pending %s across unrelated two-way speech without adding it to the lookup", async kind => {
+	const f = await call(ownerFixture(), true);
+	const held = hold<ReturnType<typeof result>>();
+	f.stream.mockReturnValueOnce(held.promise);
+	speech(f);
+	f.receive(asr(natural));
+	f.receive(ask("first"));
+	f.receive(complete);
+	await tick();
+	for (const topic of ["Tell me a joke", "How tall is a giraffe?"]) {
+		speech(f);
+		f.receive(asr(topic));
+		f.receive(spokenOutput);
+		if (topic.endsWith("?")) held.resolve(result(kind, kind === "ask" ? clarify : answer));
+		await vi.advanceTimersByTimeAsync(1200);
+		expect(pushed(f)).toEqual([]);
+		f.receive(complete);
+	}
+	await vi.advanceTimersByTimeAsync(751);
+	expect(pushed(f).map(m => m.kind)).toEqual([kind]);
+	expect(replies(f)).toHaveLength(1);
+	expect(f.streamSimple).toHaveBeenCalledOnce();
+	expect(f.wire.terminate).not.toHaveBeenCalled();
+	if (kind === "ask") {
+		f.receive(spokenOutput);
+		f.receive(complete);
+		speech(f);
+		f.receive(asr("London"));
+		f.receive(ask("second", "London"));
+		f.receive(complete);
+		await vi.advanceTimersByTimeAsync(751);
+		expect(pushed(f).map(m => m.kind)).toEqual(["ask", "answer"]);
+		expect(JSON.stringify(f.streamSimple.mock.calls[1]?.[1])).toContain(clarify);
+	}
+	expect(JSON.stringify(f.streamSimple.mock.calls)).not.toMatch(/giraffe|joke/);
+	f.stop.abort();
+});
+
+it.each(["Actually, I meant Tuesday", "Forget that", "tool", "missing ASR", "missing output"])(
+	"does not return a superseded lookup: %s", async reason => {
+		const f = await call(ownerFixture(), true);
+		const held = hold<ReturnType<typeof result>>();
+		f.stream.mockReturnValueOnce(held.promise);
+		speech(f);
+		f.receive(asr(natural));
+		f.receive(ask("first"));
+		f.receive(complete);
+		speech(f);
+		if (reason === "tool") f.receive(tool("withdraw", "cancel_consult"));
+		else if (reason !== "missing ASR") f.receive(asr(reason));
+		if (reason !== "missing output") f.receive(spokenOutput);
+		f.receive(complete);
+		held.resolve(result("answer", answer));
+		await vi.advanceTimersByTimeAsync(16000);
+		expect(pushed(f)).toEqual([]);
+		expect(f.wire.terminate).not.toHaveBeenCalled();
+		f.stop.abort();
+	},
+);
+
 it("drops a pending handoff on a second unexplained boundary", async () => {
 	const f = await call(ownerFixture(), true);
 	const held = hold<ReturnType<typeof result>>();

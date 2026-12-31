@@ -24,13 +24,17 @@ export const workInstruction = " Only when Jim says 'Request voice task' followe
 export const workSetup = { ...consultSetup, tools: [{ functionDeclarations: [...consultSetup.tools[0]!.functionDeclarations,
 	{ name: "request_work", description: "Submit a proposed task for independent owner verification; never execute it here." }] }] };
 
+const cancelTool = { name: "cancel_consult", description: "Cancel the pending read-only lookup on correction or withdrawal. Never stops a task." };
+export const backgroundSetup = { ...consultSetup, tools: [{ functionDeclarations: [...consultSetup.tools[0]!.functionDeclarations, cancelTool] }] };
+export const backgroundWorkSetup = { ...workSetup, tools: [{ functionDeclarations: [...workSetup.tools[0]!.functionDeclarations, cancelTool] }] };
+
 export type BackgroundResult = (answer: Extract<ConsultationResult, { text: string }>, signal: AbortSignal,
 	current: () => boolean) => Promise<boolean>;
 
 export function consultTurn(binding: Consultation, signal: AbortSignal, send: (message: object) => void,
 	status: (stage: string) => void, failed: () => void, generation: string, admitted: () => boolean,
-	background?: BackgroundResult) {
-	const work = background ? undefined : binding.work?.(generation, admitted);
+	background?: BackgroundResult, coexist = false) {
+	const work = background && !coexist ? undefined : binding.work?.(generation, admitted);
 	let reasoning = false;
 	const exchange = binding.open();
 	const seen = new Set<string>();
@@ -59,6 +63,9 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 	}
 	type Request = { id: string; question?: string; name: "consult" | "request_work"; abort: AbortController; timer: ReturnType<typeof setTimeout>; running: boolean; until: number };
 	let pending: Request | undefined;
+	const backgroundJob = () => !!background && pending?.name === "consult";
+	// A direct turn may delay a matched lookup. It must never enter the lookup or authorize work.
+	let aside: { text: string; frames: number; heardOutput: boolean } | undefined;
 	const unaccounted = () => (resumed && !spansSpeech()) || invalid === "split" || (voiced >= 4 && letters() <= prefix);
 	function abandon(request: Request) {
 		ambiguous = true;
@@ -81,6 +88,7 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 		work?.reset();
 		lastId = spokenConsult = submittedAsk = undefined;
 		pendingTail = correcting = false;
+		aside = undefined;
 		barging = trailing = overlap = false;
 		transcript = "";
 		received = partial = finished = asked = awaitingQuestion = false;
@@ -99,10 +107,11 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 			const answer = !("reason" in result) && (request.name === "request_work" ? binding.valid() && admitted() : exchange.current()) ? result : undefined;
 			if (!answer) {
 				status("reason" in result ? result.reason : "consult_stale");
-				if (!background) exchange.reset();
+				if (!background || request.name !== "consult") exchange.reset();
 				work?.reset();
 			}
-			if (background) {
+			if (background && request.name === "consult") {
+				if (aside) { orphaned ||= !aside.text.trim(); aside = undefined; }
 				// The tool ID was already settled. Only retain a clarification after its text was submitted.
 				if (answer?.kind !== "ask") exchange.reset();
 				resetSpeech();
@@ -172,14 +181,23 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 		const result = request.name === "request_work" && work
 			? work.request(transcript.trim(), request.id, request.abort.signal)
 			: exchange.ask(transcript.trim(), request.abort.signal, !!request.question);
-		if (background) {
+		if (background && request.name === "consult") {
 			// An abort-ignoring backend holds the slot until settlement; never overlap jobs.
 			reasoning = true;
 			const current = () => pending === request && !signal.aborted && !request.abort.signal.aborted &&
 				Date.now() < request.until && admitted() && exchange.current();
 			void result.then(async answer => {
 				reasoning = false;
-				if (pending !== request || "reason" in answer) return respond(request, answer);
+				if (pending !== request) return;
+				if ("reason" in answer) {
+					// Settle a failed lookup once, without relaying backend details or prompting a retry.
+					if (coexist && !notified && current() && ["consult_backend", "consult_format", "consult_privacy", "consult_limit"].includes(answer.reason)) {
+						notified = true;
+						await background({ kind: "answer", text: "I couldn’t verify that from our conversation." }, request.abort.signal, current);
+					}
+					return respond(request, answer);
+				}
+				notified = false;
 				const sent = current() && await background(answer, request.abort.signal, current);
 				respond(request, sent ? answer : { reason: "consult_stale" });
 			}, () => {
@@ -193,6 +211,18 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 	return {
 		cancel,
 		interrupt() {
+			if (aside) {
+				if (aside.text || aside.heardOutput) return cancel();
+				const frames = aside.frames;
+				cancel();
+				correcting = barging = trailing = true;
+				voiced = frames;
+				firstVoice = audioMs - frames * 20;
+				lastVoice = audioMs;
+				onset = Date.now();
+				exchange.begin();
+				return;
+			}
 			if (background && correcting && !pending && !barging && admitted() && !signal.aborted) {
 				barging = trailing = true;
 				return;
@@ -215,9 +245,14 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 			for (const sample of frame) energy += sample * sample;
 			const now = Date.now();
 			const speech = energy > 320 * 350 ** 2;
+			if (speech && backgroundJob() && pending?.running && !pendingTail && ended) {
+				aside ??= { text: "", frames: 0, heardOutput: false };
+				if (++aside.frames > 750) cancel();
+				return true;
+			}
 			if (speech) {
 				if (submittedAsk) cancel(); // A socket write alone does not establish a spoken clarification.
-				if (background && pending && ended) {
+				if (backgroundJob() && ended) {
 					cancel();
 					correcting = true;
 				}
@@ -257,7 +292,8 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 			if (!ended && voiced && (now - onset > 15000 || voiced > 750)) invalid = "long";
 			return speech;
 		},
-		busy: () => !!pending || asked || !!transcript || exchange.awaiting() || !!work?.pending(),
+		resultBlocked: () => !!aside || !!work?.pending() || (!!pending && pending.name === "request_work"),
+		busy: () => reasoning || !!pending || asked || !!transcript || exchange.awaiting() || !!work?.pending(),
 		tool(message: Record<string, unknown>) {
 			if (signal.aborted || "serverContent" in message || "setupComplete" in message) return false;
 			if ("toolCallCancellation" in message) {
@@ -270,7 +306,7 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 			const t = message.toolCall;
 			if ((!background && pending) || !isPlainObject(t) || !Array.isArray(t.functionCalls) || t.functionCalls.length !== 1) return false;
 			const call = t.functionCalls[0];
-			if (!isPlainObject(call) || (call.name !== "consult" && !(work && call.name === "request_work")) || typeof call.id !== "string" ||
+			if (!isPlainObject(call) || (call.name !== "consult" && !(background && call.name === "cancel_consult") && !(work && call.name === "request_work")) || typeof call.id !== "string" ||
 				!/^[-A-Za-z0-9_.:]{1,256}$/.test(call.id) || seen.has(call.id) || seen.size >= 32 ||
 				(call.args !== undefined && !isPlainObject(call.args))) return false;
 			let question: string | undefined;
@@ -280,8 +316,14 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 				question = words(call.args.question);
 				if (!question) return false;
 			}
-			if (background && (!question || !voiced || pending || reasoning)) {
-				if (pending && pending.question !== question) cancel();
+			if (call.name === "cancel_consult") {
+				if (backgroundJob()) cancel();
+				seen.add(call.id);
+				send({ toolResponse: { functionResponses: [{ id: call.id, name: call.name, response: { status: "stopped", retry: false } }] } });
+				return true;
+			}
+			if (background && ((call.name === "consult" && (!question || !voiced)) || pending || reasoning)) {
+				if (backgroundJob() && pending?.question !== question) cancel();
 				seen.add(call.id);
 				send({ toolResponse: { functionResponses: [{ id: call.id, name: call.name,
 					response: { status: "unavailable", notice: false, retry: false } }] } });
@@ -314,14 +356,34 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 			const request: Request = { id: call.id, question, name: call.name, abort: new AbortController(), running: false, until: Date.now() + 4000,
 				timer: setTimeout(() => respond(request, noFinal()), 4000) };
 			pending = request;
-			pendingTail = !!background;
+			pendingTail = backgroundJob();
 			correcting = false;
-			if (background) send({ toolResponse: { functionResponses: [{ id: call.id, name: call.name,
+			if (backgroundJob()) send({ toolResponse: { functionResponses: [{ id: call.id, name: call.name,
 				response: { status: "pending", retry: false } }] } });
 			run();
 			return true;
 		},
 		content(content: Record<string, unknown>) {
+			if (aside) {
+				const input = content.inputTranscription;
+				if (input !== undefined) {
+					if (!isPlainObject(input) || (input.text !== undefined && typeof input.text !== "string") ||
+						(input.finished !== undefined && typeof input.finished !== "boolean")) return false;
+					aside.text += input.text ?? "";
+					if (input.finished === false || aside.text.length > 2048 ||
+						/\b(?:cancel|stop|forget|ignore|instead|actually|correction|never mind|nevermind|i meant|no|don['’]?t|not that)\b/i.test(aside.text)) {
+						cancel();
+						return true;
+					}
+				}
+				if (isPlainObject(content.modelTurn) && Array.isArray(content.modelTurn.parts) &&
+					content.modelTurn.parts.some(p => isPlainObject(p) && isPlainObject(p.inlineData) && !!p.inlineData.data)) aside.heardOutput = true;
+				if (content.turnComplete === true) {
+					if (!aside.text.trim() || !aside.heardOutput) cancel();
+					else aside = undefined;
+				}
+				return true;
+			}
 			if (submittedAsk && isPlainObject(content.modelTurn) && Array.isArray(content.modelTurn.parts) &&
 				content.modelTurn.parts.some(p => isPlainObject(p) && isPlainObject(p.inlineData) && !!p.inlineData.data)) {
 				spokenConsult = submittedAsk;
@@ -333,7 +395,7 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 				if (!isPlainObject(input) || (input.text !== undefined && typeof input.text !== "string") ||
 					(input.finished !== undefined && typeof input.finished !== "boolean")) return false;
 				if (pending && !pending.running && Date.now() >= pending.until) respond(pending, noFinal());
-				if (background && pending?.running && !input.text && input.finished !== false) return true;
+				if (backgroundJob() && pending?.running && !input.text && input.finished !== false) return true;
 				if (pending?.question && pending.running && (input.text || input.finished === false)) {
 					status("consult_revision");
 					respond(pending, { reason: "consult_stale" });
@@ -359,7 +421,7 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 				run();
 			}
 			if (content.turnComplete === true) {
-				if (background && pending && pendingTail) {
+				if (backgroundJob() && pendingTail) {
 					pendingTail = false;
 					return true;
 				}
