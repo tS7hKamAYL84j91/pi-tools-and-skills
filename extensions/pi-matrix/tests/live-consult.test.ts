@@ -46,7 +46,7 @@ function ownerFixture() {
 	return { state, ctx, lifetime, pin, bind, consult, streamSimple, stream, offered };
 }
 
-async function call(owner = ownerFixture(), backgroundConsult = false) {
+async function call(owner = ownerFixture(), backgroundConsult: boolean | "coexist" = false) {
 	const stop = new AbortController();
 	const status = vi.fn();
 	const sent: string[] = [];
@@ -901,6 +901,39 @@ const spokenOutput = { serverContent: { modelTurn: { parts: [{ inlineData: {
 	mimeType: "audio/pcm;rate=24000", data: Buffer.alloc(960).toString("base64"),
 } }] } } };
 const pushed = (f: Fixture) => f.sent.map(s => JSON.parse(s).realtimeInput?.text).filter(Boolean).map(s => JSON.parse(s));
+
+it("settles rejected handoffs without a pending promise or repeated notice", async () => {
+	const f = await call(ownerFixture(), "coexist");
+	for (const id of ["one", "two"]) {
+		speech(f);
+		f.receive(asr("Unrelated words"));
+		f.receive(ask(id));
+		f.receive(complete);
+	}
+	expect(replies(f).map(v => v.toolResponse.functionResponses[0].response)).toEqual([
+		{ status: "unavailable", notice: true, retry: false },
+		{ status: "unavailable", notice: false, retry: false },
+	]);
+	expect(f.streamSimple).not.toHaveBeenCalled();
+	f.stop.abort();
+});
+
+it("reports a backend failure once without giving Gemini the reason or prompting a retry", async () => {
+	const f = await call(ownerFixture(), "coexist");
+	for (const id of ["one", "two"]) {
+		f.stream.mockRejectedValueOnce(new Error("private details"));
+		speech(f);
+		f.receive(asr(natural));
+		f.receive(ask(id));
+		f.receive(complete);
+		await vi.advanceTimersByTimeAsync(751);
+		f.receive(complete);
+	}
+	expect(pushed(f)).toEqual([{ type: "consult_result", kind: "answer", text: "I couldn’t verify that from our conversation." }]);
+	expect(f.sent.join("")).not.toContain("private details");
+	expect(replies(f)).toHaveLength(2);
+	f.stop.abort();
+});
 
 it("settles a background ID before ASR and reasoning and submits one answer after quiet playout", async () => {
 	const owner = ownerFixture();

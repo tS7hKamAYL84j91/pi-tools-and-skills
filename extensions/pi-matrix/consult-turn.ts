@@ -358,9 +358,16 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 			pending = request;
 			pendingTail = backgroundJob();
 			correcting = false;
-			if (backgroundJob()) send({ toolResponse: { functionResponses: [{ id: call.id, name: call.name,
-				response: { status: "pending", retry: false } }] } });
+			const asynchronous = backgroundJob();
 			run();
+			// Settle once. Do not promise a pending result when validation already refused it.
+			if (asynchronous) {
+				const accepted = pending === request;
+				const response = accepted ? { status: "pending", retry: false } :
+					{ status: "unavailable", notice: !notified, retry: false };
+				if (!accepted) notified = true;
+				send({ toolResponse: { functionResponses: [{ id: call.id, name: call.name, response }] } });
+			}
 			return true;
 		},
 		content(content: Record<string, unknown>) {

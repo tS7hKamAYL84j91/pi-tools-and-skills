@@ -7,11 +7,12 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { sessionConsult } from "./session-consult.js";
 import { createMatrixInstaller, installMatrixExtension } from "./index.js";
 import { bindConsult, type Consultation, type ConsultOwner } from "./live-consult.js";
-import type { AuthorizeLive } from "./live-conversation.js";
+import type { AuthorizeLive, Conversation } from "./live-conversation.js";
 import type { EchoOptions } from "./private-echo.js";
 
 export interface EchoPins extends Pick<EchoOptions, "bot" | "operator" | "phone" | "roomId" | "sfuUrl" | "endpoint" | "trust"> {
-	backgroundConsult?: boolean;
+	/** true is the read-only lab. Only explicit coexistence retains trusted work and readiness. */
+	backgroundConsult?: Conversation["backgroundConsult"];
 	workspace: string;
 	backend: string;
 	deviceId: string;
@@ -93,7 +94,7 @@ function mediaOptions(owner: EchoPins, lifetime: AbortController, status?: (stag
 				if (!realpathSync(load.resolve("ws")).startsWith(dir + sep) || load("ws/package.json").version !== "8.23.2") return;
 				const consult = factory?.(ctx, lifetime.signal);
 				if (factory && !consult) return;
-				live = { authorize, WebSocket: load("ws").WebSocket, status, consult, backgroundConsult: owner.backgroundConsult === true };
+				live = { authorize, WebSocket: load("ws").WebSocket, status, consult, backgroundConsult: owner.backgroundConsult };
 			}
 			return { ...owner, ...media, live, status(stage) {
 				if (!persistent && stage === "armed") ctx.ui.notify(live ? "Private conversation armed" : "Private audio echo armed", "info");
