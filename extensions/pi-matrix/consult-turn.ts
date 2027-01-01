@@ -307,8 +307,10 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 				conversation.content(content);
 				if (isPlainObject(input) && typeof input.text === "string" && input.text.trim()) {
 					inputAt = Date.now();
-					const end = offsetMs(input.endOffset);
-					contradictory ||= input.endOffset !== undefined && (!Number.isFinite(end) || end > audioMs + 80 || (firstVoice > 0 && end < firstVoice - 80));
+					const start = offsetMs(input.startOffset), end = offsetMs(input.endOffset);
+					contradictory ||= (input.startOffset !== undefined && (!Number.isFinite(start) || start > audioMs + 80 ||
+						start < firstVoice - 80 || start >= end)) ||
+						(input.endOffset !== undefined && (!Number.isFinite(end) || end > audioMs + 80 || end < firstVoice - 80));
 				}
 			}
 			if (work?.content && !signal.aborted && admitted() && work.mediaCurrent?.() === true) work.content(structuredClone(content));

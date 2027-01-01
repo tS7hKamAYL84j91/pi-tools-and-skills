@@ -22,7 +22,8 @@ export function copyTranscript(lines: CallSnapshot): CallSnapshot {
 	return result;
 }
 
-export function createCallTranscript() {
+export function createCallTranscript(capacity = 12) {
+	if (!Number.isInteger(capacity) || capacity < 1 || capacity > 12) throw new RangeError("Invalid transcript capacity");
 	const lines: Line[] = [];
 	const blocked = new Set<Line["role"]>();
 	const partials = new Map<Line["role"], Line>();
@@ -35,8 +36,13 @@ export function createCallTranscript() {
 			// Gemini may send deltas (including spaces) or repeat a cumulative partial.
 			const duplicate = chunk.trim().length >= 2 && (old.endsWith(chunk) || old.startsWith(chunk));
 			const text = chunk.startsWith(old) ? chunk : duplicate ? old : old + chunk;
-			if (unsafeSpeech(text)) {
+			// Output boundaries can split a sensitive word across otherwise innocuous lines.
+			const previous = lines.filter(line => line.role === role && line !== open).at(-1);
+			const unsafe = unsafeSpeech(text);
+			const split = previous && !unsafe && unsafeSpeech(previous.text.slice(-64) + text.slice(0, 64));
+			if (unsafe || split) {
 				if (open) lines.splice(lines.indexOf(open), 1);
+				if (split) lines.splice(lines.indexOf(previous), 1);
 				partials.delete(role);
 				if (role === "user") latest = undefined;
 				blocked.add(role);
@@ -46,7 +52,7 @@ export function createCallTranscript() {
 				lines.push(line);
 				partials.set(role, line);
 				if (role === "user") latest = line;
-				if (lines.length > 12) {
+				if (lines.length > capacity) {
 					const removed = lines.shift();
 					if (removed === latest) latest = undefined;
 					if (removed && partials.get(removed.role) === removed) partials.delete(removed.role);

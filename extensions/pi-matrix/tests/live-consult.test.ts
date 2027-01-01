@@ -486,6 +486,24 @@ it("deduplicates finished speech and rejects unvoiced work after replacement", a
 	f.stop.abort();
 });
 
+it.each(["9s", "invalid", "2.16s"])("refuses a contradictory transcript start %s for both tools", async startOffset => {
+	for (const name of ["consult", "request_work"]) {
+		const owner = ownerFixture(), route = sessionConsult(true);
+		const observeFinal = vi.fn(), request = vi.fn();
+		route.replace({ ...owner.consult, work: () => ({ pending: () => false, reset() {}, request, observeFinal }) });
+		const f = await call({ ...owner, consult: route.binding }, "transcript");
+		frames(f, 100, 0);
+		speech(f);
+		f.receive({ serverContent: { inputTranscription: { text: natural, startOffset, endOffset: "2.16s", finished: true } } });
+		f.receive(name === "consult" ? ask("one") : tool("work", name));
+		await vi.advanceTimersByTimeAsync(800);
+		expect(f.streamSimple).not.toHaveBeenCalled();
+		expect(observeFinal).not.toHaveBeenCalled();
+		expect(request).not.toHaveBeenCalled();
+		f.stop.abort();
+	}
+});
+
 it("recovers only a timed current question after orphaned input, never work", async () => {
 	const base = ownerFixture(), route = sessionConsult(true);
 	const observeFinal = vi.fn(), request = vi.fn();

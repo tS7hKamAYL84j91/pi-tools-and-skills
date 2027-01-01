@@ -44,6 +44,15 @@ it("screens and deduplicates interleaved partials independently", () => {
 	expect(call.snapshot()).toEqual([{ role: "user", text: "Which train?" }]);
 });
 
+it("evicts oldest speech first and filters words split across output boundaries", () => {
+	const call = createCallTranscript(2);
+	for (const text of ["First", "Second", "My pass"]) call.content({ inputTranscription: { text }, turnComplete: true });
+	expect(call.snapshot().map(line => line.text)).toEqual(["Second", "My pass"]);
+	call.content({ inputTranscription: { text: "word is synthetic value" } });
+	expect(call.latestUser()).toBeUndefined();
+	expect(call.snapshot().map(line => line.text)).toEqual(["Second"]);
+});
+
 it("bounds both the number and size of retained messages", () => {
 	const call = createCallTranscript();
 	for (let i = 0; i < 20; i++) call.content({ inputTranscription: { text: String(i) }, turnComplete: true });
