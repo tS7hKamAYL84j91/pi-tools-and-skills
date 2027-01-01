@@ -380,8 +380,9 @@ it.each(["tool first", "input first", "orphan"])("uses call speech, not generate
 		await vi.advanceTimersByTimeAsync(800);
 		f.receive(complete);
 	}
-	expect(f.streamSimple).toHaveBeenCalledTimes(2);
-	expect(pushed(f)).toHaveLength(2);
+	// A fresh spoken repeat isn't a duplicate transport event.
+	expect(f.streamSimple).toHaveBeenCalledTimes(3);
+	expect(pushed(f)).toHaveLength(3);
 	f.stop.abort();
 });
 
@@ -546,9 +547,37 @@ it("does not mistake repeated metadata for speech during an async return", async
 	f.stop.abort();
 });
 
+it.each(["noise", "barge", "cancel"])("resolves once through silent pending and %s without talking over the caller", async mode => {
+	const f = await call(ownerFixture(), "transcript");
+	const deferred = hold<ReturnType<typeof result>>();
+	f.stream.mockReturnValueOnce(deferred.promise);
+	speech(f);
+	f.receive(asr(natural));
+	f.receive(ask("pending"));
+	await vi.advanceTimersByTimeAsync(500);
+	expect(f.streamSimple).toHaveBeenCalledOnce();
+	frames(f, 1, 450);
+	if (mode !== "noise") {
+		f.receive({ serverContent: { interrupted: true } });
+		frames(f, 5, 1200);
+		f.receive(asr("Actually, no rush, go on."));
+	}
+	deferred.resolve(result("answer", answer));
+	await tick();
+	expect(pushed(f)).toHaveLength(0);
+	if (mode === "cancel") f.receive(tool("cancel", "cancel_consult"));
+	frames(f, 45, 0);
+	await vi.advanceTimersByTimeAsync(1000);
+	expect(pushed(f)).toHaveLength(mode === "cancel" ? 0 : 1);
+	expect(f.streamSimple).toHaveBeenCalledOnce();
+	f.stop.abort();
+});
+
 it("briefs the voice on identity, tools and the result channel without exposing Pi history", async () => {
 	const f = await call(ownerFixture(), "transcript", "The team is reviewing the winter routes.");
-	const prompt = JSON.parse(f.sent[0]!).setup.systemInstruction.parts[0].text;
+	const setup = JSON.parse(f.sent[0]!).setup;
+	expect(setup.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName).toBe("Charon");
+	const prompt = setup.systemInstruction.parts[0].text;
 	for (const term of ["Gemini", "Codex", "Gravitas", "consult_result", "winter routes"]) expect(prompt).toContain(term);
 	expect(prompt).not.toContain(background);
 	f.stop.abort();

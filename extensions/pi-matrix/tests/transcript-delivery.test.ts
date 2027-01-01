@@ -69,7 +69,7 @@ it.each(["rejected", "backend", "timeout"])("queues a safe failure notice once: 
 	if (mode === "rejected") f.inference.reject(Error("internal"));
 	if (mode === "backend") f.inference.resolve({ reason: "consult_backend" });
 	if (mode === "timeout") {
-		await tick(15000);
+		await tick(21000);
 		expect(f.ask.mock.calls[0]?.[1].aborted).toBe(true);
 		expect(f.status).toHaveBeenCalledWith("consult_reasoning_timeout");
 		f.inference.resolve(answer);
@@ -82,7 +82,7 @@ it.each(["rejected", "backend", "timeout"])("queues a safe failure notice once: 
 	expect(f.status).not.toHaveBeenCalledWith("consult_text_sent");
 });
 
-it.each(["timeout", "failed", "sent"])("releases duplicate suppression only after a failed handoff: %s", async mode => {
+it.each(["timeout", "failed", "sent"])("allows a fresh spoken question after a settled handoff: %s", async mode => {
 	const f = fixture();
 	await f.start(); f.inference.resolve(answer); await tick();
 	if (mode === "timeout") {
@@ -92,7 +92,7 @@ it.each(["timeout", "failed", "sent"])("releases duplicate suppression only afte
 	} else f.delivery.resolve(mode === "sent");
 	await tick(1);
 	await f.start("another");
-	expect(f.ask).toHaveBeenCalledTimes(mode === "sent" ? 1 : 2);
+	expect(f.ask).toHaveBeenCalledTimes(2);
 	f.life.abort();
 });
 
@@ -106,11 +106,11 @@ it("does not replay delayed ASR after cancellation without new speech", async ()
 
 it("honors cancellation before reasoning and after a queued aside", async () => {
 	const f = fixture();
-	f.mic(); f.asr(question); f.tool("one"); f.asr("Cancel that");
+	f.mic(); f.asr(question); f.tool("one"); f.asr("Cancel that"); f.tool("withdraw", "cancel_consult");
 	await tick(400);
 	expect(f.ask).not.toHaveBeenCalled();
 	await f.start("another"); f.inference.resolve(answer); await tick();
-	f.asr("Thanks"); f.content({ turnComplete: true }); f.asr("Stop");
+	f.asr("Thanks"); f.content({ turnComplete: true }); f.asr("Stop"); f.tool("withdraw2", "cancel_consult");
 	expect(f.queue.mock.calls[0]?.[1].aborted).toBe(true);
 });
 
@@ -118,9 +118,9 @@ it.each(["owner", "stop", "tool", "correction", "work", "revoked", "hangup"])("f
 	const f = fixture();
 	await f.start();
 	if (mode === "owner") f.turn.ownerChanged();
-	if (mode === "stop") f.asr("Cancel that");
+	if (mode === "stop") { f.asr("Cancel that"); f.tool("withdraw", "cancel_consult"); }
 	if (mode === "tool") f.tool("stop", "cancel_consult");
-	if (mode === "correction") { f.asr("Actu"); f.asr("ally, next week"); }
+	if (mode === "correction") { f.asr("Actu"); f.asr("ally, next week"); f.tool("correct", "cancel_consult"); }
 	if (mode === "work") { f.asr("Confirm voice task"); f.tool("work", "request_work"); }
 	if (mode === "revoked") f.state.admitted = false;
 	if (mode === "hangup") f.life.abort();

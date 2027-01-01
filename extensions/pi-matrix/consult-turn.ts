@@ -4,7 +4,6 @@ import { isPlainObject } from "./primitives.js";
 
 // Only read-only questions can use the local segment + verbatim transcript match.
 const words = (text: string) => text.normalize("NFC").trim().replace(/ +/g, " ").replace(/[.?!]$/, "").trim().toLowerCase();
-const withdrawal = /\b(?:cancel|instead|actually|correction|never mind|nevermind|i meant|not that|forget (?:it|that)|ignore (?:it|that)|don['’]?t (?:answer|check|look|do))\b|^(?:please )?(?:stop|forget|ignore|no(?! worries| problem| rush))\b/i;
 // Gemini duration strings refer to the beginning of the continuous input audio stream.
 const offsetMs = (s: unknown) => typeof s === "string" && /^\d{1,5}(?:\.\d{1,9})?s$/.test(s) ? Math.round(Number(s.slice(0, -1)) * 1000) : NaN;
 export const consultSetup = {
@@ -38,12 +37,11 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 	background?: BackgroundResult, coexist = false, transcriptMode = false) {
 	let conversation = transcriptMode && coexist && background ? createCallTranscript() : undefined;
 	let inputAt = -Infinity, speechAt = -Infinity, consumed = -Infinity;
-	let lastLookup = "", lastLookupAt = -Infinity, contradictory = false;
+	let contradictory = false;
 	let settle: ReturnType<typeof setTimeout> | undefined;
 	function clearHistory() {
 		conversation?.clear();
-		inputAt = speechAt = consumed = lastLookupAt = -Infinity;
-		lastLookup = "";
+		inputAt = speechAt = consumed = -Infinity;
 		contradictory = false;
 		cancel();
 	}
@@ -77,7 +75,6 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 	}
 	type Request = { id: string; question?: string; name: "consult" | "request_work"; abort: AbortController; timer: ReturnType<typeof setTimeout>; running: boolean; until: number };
 	let pending: Request | undefined;
-	let asideWords = "";
 	const transcriptJob = () => !!conversation && pending?.name === "consult";
 	const backgroundJob = () => !!background && pending?.name === "consult";
 	// A direct turn may delay a matched lookup. It must never enter the lookup or authorize work.
@@ -89,13 +86,9 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 		else if (!finished) orphaned = true;
 	}
 	function cancel() {
-		asideWords = "";
 		clearTimeout(settle);
 		if (conversation) {
-			if (transcriptJob()) {
-				speechAt = -Infinity;
-				if (pending?.running) lastLookup = "";
-			}
+			if (transcriptJob()) speechAt = -Infinity;
 			consumed = inputAt;
 			conversation.content({ turnComplete: true });
 			contradictory = false;
@@ -140,10 +133,7 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 			}
 			if (background && request.name === "consult") {
 				if (conversation && request.running) {
-					asideWords = "";
 					speechAt = -Infinity;
-					if (!answer) lastLookup = "";
-					else lastLookupAt = Date.now();
 					consumed = inputAt;
 					conversation.content({ turnComplete: true });
 					contradictory = false;
@@ -198,7 +188,7 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 		let answer = await Promise.race([result, new Promise<ConsultationResult>(resolve => {
 			const timeout = () => resolve({ reason: "consult_timeout" });
 			inference.addEventListener("abort", timeout, { once: true });
-			request.timer = setTimeout(timeout, 15000);
+			request.timer = setTimeout(timeout, 21000);
 		})]);
 		clearTimeout(request.timer);
 		if (pending !== request) return;
@@ -221,6 +211,7 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 		const sent = await queue("reason" in answer ? { kind: "answer", text: "I couldn’t verify that from our conversation." } : answer,
 			request.abort.signal, current);
 		if (pending === request && Date.now() >= request.until) status("consult_queue_timeout");
+		if (sent && "reason" in answer) status("consult_failure_sent");
 		respond(request, sent || "reason" in answer ? answer : { reason: "consult_stale" });
 	}
 	function run() {
@@ -246,10 +237,7 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 				return;
 			}
 			questionText = latest.trim();
-			const key = words(questionText);
-			if (!key || (key === lastLookup && now - lastLookupAt < 15000)) return stale("consult_ambiguous");
-			lastLookup = key;
-			lastLookupAt = now;
+			if (!words(questionText)) return stale("consult_ambiguous");
 			consumed = inputAt;
 		} else if ((ambiguous || orphaned) && (!request.question || abandoned.has(request.question))) {
 			return stale("consult_ambiguous");
@@ -275,11 +263,10 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 			if (resumed || unaccounted() || (transcriptMode && (voiced < 4 || invalid || contradictory))) return stale("consult_ambiguous");
 		}
 		request.running = true;
-		request.until = Date.now() + 15000;
+		request.until = Date.now() + (lookup ? 21000 : 15000);
 		clearTimeout(request.timer);
 		status("consult_started");
 		if (lookup && background) {
-			asideWords = "";
 			void handoff(request, questionText, lookup, background).catch(() => respond(request, { reason: "consult_backend" }));
 			return;
 		}
@@ -386,7 +373,7 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 			const speech = energy > 320 * 350 ** 2;
 			if (speech) speechAt = now;
 			if (transcriptJob() && pending?.running) return speech;
-			if (invalid) return true;
+			if (invalid) return transcriptMode ? speech : true;
 			if (speech && backgroundJob() && pending?.running && !pendingTail && ended) {
 				aside ??= { text: "", frames: 0, heardOutput: false };
 				if (++aside.frames > 750) cancel();
@@ -498,7 +485,6 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 			const request: Request = { id: call.id, question, name: call.name, abort: new AbortController(), running: false, until: Date.now() + 4000,
 				timer: setTimeout(() => respond(request, noFinal()), 4000) };
 			pending = request;
-			asideWords = "";
 			pendingTail = backgroundJob();
 			correcting = false;
 			const asynchronous = backgroundJob();
@@ -519,15 +505,7 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 				if (input !== undefined) {
 					if (!isPlainObject(input) || (input.text !== undefined && typeof input.text !== "string") ||
 						(input.finished !== undefined && typeof input.finished !== "boolean")) return false;
-					if (typeof input.text === "string" && words(input.text) !== lastLookup) {
-						asideWords += input.text;
-						if (asideWords.length > 2048 || withdrawal.test(asideWords.trim()) || withdrawal.test(input.text.trim())) {
-							cancel();
-							return true;
-						}
-					}
 				}
-				if (content.turnComplete === true) asideWords = "";
 				if (pending?.running) return true;
 			}
 			if (aside) {
