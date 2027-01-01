@@ -287,6 +287,70 @@ it.each(["current", "prior", "first only", "missing", "future", "invalid"])("use
 	f.stop.abort();
 });
 
+it.each(["mic first", "interrupt first", "combined", "early words", "no tail"])(
+	"preserves the first lookup and subsequent questions across interrupted direct output: %s", async order => {
+		const f = await call(ownerFixture(), "coexist");
+		f.receive(spokenOutput);
+		if (order !== "interrupt first") frames(f, 5, 1200);
+		if (order === "early words") f.receive(asr("Which timetable "));
+		f.receive({ serverContent: { interrupted: true, ...(order === "combined" ? { turnComplete: true } : {}) } });
+		if (order === "interrupt first") frames(f, 5, 1200);
+		if (order !== "combined" && order !== "no tail") f.receive(complete);
+		for (const [i, text] of [natural, "Where are we meeting?", "Which week?"].entries()) {
+			speech(f);
+			f.receive(asr(i === 0 && order === "early words" ? "did we choose?" : text));
+			f.receive(ask("lookup-" + i, text));
+			f.receive(complete);
+			await vi.advanceTimersByTimeAsync(751);
+			expect(pushed(f)).toHaveLength(i + 1);
+			f.receive(spokenOutput);
+			f.receive(complete);
+		}
+		expect(f.streamSimple).toHaveBeenCalledTimes(3);
+		expect(f.status).not.toHaveBeenCalledWith("consult_orphan");
+		f.stop.abort();
+	},
+);
+
+it.each(["late tail", "contradictory offset", "late work"])("checks interrupted caller evidence: %s", async mode => {
+	const base = ownerFixture(), route = sessionConsult(true);
+	const observeFinal = vi.fn(), request = vi.fn();
+	route.replace({ ...base.consult, work: () => ({ pending: () => false, reset() {}, request, observeFinal }) });
+	const f = await call({ ...base, consult: route.binding }, "coexist");
+	frames(f, 100, 0);
+	f.receive(spokenOutput);
+	frames(f, 5, 1200);
+	f.receive({ serverContent: { interrupted: true } });
+	frames(f, 15, 0);
+	f.receive(complete);
+	f.receive(ask("first"));
+	if (mode === "contradictory offset") {
+		f.receive({ serverContent: { inputTranscription: { text: natural, startOffset: "0s", endOffset: "0.1s" } } });
+	} else f.receive(spoken(mode === "late work" ? "Confirm voice task" : natural));
+	await tick();
+	expect(f.streamSimple).toHaveBeenCalledTimes(mode === "late tail" ? 1 : 0);
+	expect(observeFinal).not.toHaveBeenCalled();
+	expect(request).not.toHaveBeenCalled();
+	f.stop.abort();
+});
+
+it("does not send readiness into caller speech just because interrupted output completed", async () => {
+	const f = await call(ownerFixture(), "coexist");
+	f.receive(spokenOutput);
+	frames(f, 5, 1200);
+	f.receive({ serverContent: { interrupted: true } });
+	f.receive(complete);
+	frames(f, 15, 0);
+	await vi.advanceTimersByTimeAsync(751);
+	expect(await f.offered[0]?.update("Ready.", f.stop.signal)).toBe(false);
+	f.receive(asr(natural));
+	f.receive(ask("lookup"));
+	f.receive(complete);
+	await vi.advanceTimersByTimeAsync(751);
+	expect(pushed(f).map(m => m.kind)).toEqual(["answer"]);
+	f.stop.abort();
+});
+
 it("recovers only a timed current question after orphaned input, never work", async () => {
 	const base = ownerFixture(), route = sessionConsult(true);
 	const observeFinal = vi.fn(), request = vi.fn();

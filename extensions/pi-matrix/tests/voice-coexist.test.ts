@@ -78,6 +78,21 @@ it.each([false, true])("advertises work only with the trusted binder: %s", async
 	f.stop.abort();
 });
 
+it.each(["Confirm voice task", "Request voice task check readiness"])("does not accept interrupted speech as work: %s", async text => {
+	const f = await call();
+	f.content(audio);
+	f.content({ interrupted: true });
+	f.content(turn);
+	f.speech(text, true);
+	f.tool("request_work", "work");
+	await tick();
+	expect(f.request).not.toHaveBeenCalled();
+	expect(f.observeFinal).not.toHaveBeenCalled();
+	expect(f.ask).not.toHaveBeenCalled();
+	expect(f.replies()[0].response.status).toBe("unavailable");
+	f.stop.abort();
+});
+
 it("keeps strict work synchronous and requires a finished transcript", async () => {
 	const f = await call();
 	f.speech("Request voice task check readiness");

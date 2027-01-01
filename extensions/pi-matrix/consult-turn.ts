@@ -45,6 +45,7 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 	let spokenConsult: string | undefined;
 	let submittedAsk: string | undefined, pendingTail = false, correcting = false;
 	let barging = false, trailing = false, overlap = false;
+	let interruptedInput = false;
 	// Count 20 ms mono frames only. No audio buffer, second recognizer or provider.
 	let voiced = 0, quiet = 0, onset = 0, ended = 0, invalid = "";
 	let orphaned = false, notified = false, prefix = 0;
@@ -89,7 +90,7 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 		lastId = spokenConsult = submittedAsk = undefined;
 		pendingTail = correcting = false;
 		aside = undefined;
-		barging = trailing = overlap = false;
+		interruptedInput = barging = trailing = overlap = false;
 		transcript = "";
 		received = partial = finished = asked = awaitingQuestion = false;
 	}
@@ -115,6 +116,7 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 				// The tool ID was already settled. Only retain a clarification after its text was submitted.
 				if (answer?.kind !== "ask") exchange.reset();
 				resetSpeech();
+				interruptedInput = false;
 				transcript = "";
 				received = partial = finished = false;
 				asked = awaitingQuestion = trailing = pendingTail = false;
@@ -153,6 +155,7 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 		if ((ambiguous || orphaned) && (!request.question || abandoned.has(request.question))) return stale("consult_ambiguous");
 		if (Date.now() >= request.until) return respond(request, noFinal());
 		if (request.question) {
+			if (interruptedInput && span && !spansSpeech()) return stale("consult_segment");
 			if (orphaned && received && !spansSpeech()) return stale("consult_orphan");
 			const problem = invalid || (!voiced ? "absent" : partial ? "partial" : !admitted() ? "revoked" : "");
 			if (problem) {
@@ -227,6 +230,15 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 				barging = trailing = true;
 				return;
 			}
+			// Gemini can interrupt its greeting or direct reply after the next mic input has begun.
+			// Its output tail is not a boundary for that still-open read-only utterance.
+			if (coexist && !spokenConsult && !submittedAsk && !pending && !asked && !barging &&
+				!awaitingQuestion && !exchange.awaiting() && !work?.pending() && !ended && !invalid &&
+				!partial && !finished && admitted() && !signal.aborted) {
+				interruptedInput = correcting = barging = trailing = overlap = true;
+				work?.reset();
+				return;
+			}
 			if (!spokenConsult || pending || barging || !admitted() || signal.aborted) return cancel();
 			barging = trailing = overlap = true;
 			lastId = undefined; // The answered tool no longer owns the caller's new input.
@@ -293,7 +305,7 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 			return speech;
 		},
 		resultBlocked: () => !!aside || !!work?.pending() || (!!pending && pending.name === "request_work"),
-		busy: () => reasoning || !!pending || asked || !!transcript || exchange.awaiting() || !!work?.pending(),
+		busy: () => (coexist && voiced > 0) || reasoning || !!pending || asked || !!transcript || exchange.awaiting() || !!work?.pending(),
 		tool(message: Record<string, unknown>) {
 			if (signal.aborted || "serverContent" in message || "setupComplete" in message) return false;
 			if ("toolCallCancellation" in message) {
@@ -412,7 +424,7 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 				if (finished && (input.text || input.finished === false)) cancel();
 				if (spokenConsult && asked && input.text) overlap = true;
 				if (!voiced) invalid = "early_asr";
-				if (input.text && (resumed || orphaned)) {
+				if (input.text && (resumed || orphaned || (interruptedInput && (input.startOffset !== undefined || input.endOffset !== undefined)))) {
 					// Only a single timed transcript may account for an otherwise unresolved pause.
 					const end = offsetMs(input.endOffset);
 					span = { start: received ? NaN : offsetMs(input.startOffset), end: end <= audioMs ? end : NaN };
@@ -424,7 +436,7 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 				if (transcript.length > 2048) { cancel(); return true; }
 				const firstFinal = !finished && input.finished === true;
 				finished = input.finished === true;
-				if (!overlap && !(spokenConsult && asked) && !resumed && !orphaned && !ambiguous && !unaccounted() && firstFinal && work && transcript.trim()) work.observeFinal?.(transcript.trim(), signal);
+				if (!interruptedInput && pending?.name !== "consult" && !overlap && !(spokenConsult && asked) && !resumed && !orphaned && !ambiguous && !unaccounted() && firstFinal && work && transcript.trim()) work.observeFinal?.(transcript.trim(), signal);
 				run();
 			}
 			if (content.turnComplete === true) {
@@ -433,6 +445,7 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 					return true;
 				}
 				if (correcting && barging && trailing) {
+					if (ended && overlap && received) { cancel(); return true; }
 					trailing = false;
 					return true;
 				}
