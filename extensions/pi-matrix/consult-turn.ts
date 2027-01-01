@@ -35,7 +35,7 @@ export type BackgroundResult = (answer: Extract<ConsultationResult, { text: stri
 export function consultTurn(binding: Consultation, signal: AbortSignal, send: (message: object) => void,
 	status: (stage: string) => void, failed: () => void, generation: string, admitted: () => boolean,
 	background?: BackgroundResult, coexist = false, transcriptMode = false) {
-	const conversation = transcriptMode && coexist && background ? createCallTranscript() : undefined;
+	let conversation = transcriptMode && coexist && background ? createCallTranscript() : undefined;
 	let inputAt = -Infinity, speechAt = -Infinity, consumed = -Infinity;
 	let lastLookup = "", lastLookupAt = -Infinity, contradictory = false;
 	let settle: ReturnType<typeof setTimeout> | undefined;
@@ -87,7 +87,11 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 	}
 	function cancel() {
 		clearTimeout(settle);
-		if (conversation) consumed = inputAt;
+		if (conversation) {
+			consumed = inputAt;
+			conversation.content({ turnComplete: true });
+			contradictory = false;
+		}
 		// Unordered ASR without an utterance ID can land on the next segment.
 		if (unaccounted()) orphaned = true;
 		const request = pending;
@@ -160,6 +164,10 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 		return { reason: !received ? "consult_no_transcript" :
 			partial ? "consult_partial" : !transcript.trim() ? "consult_empty" : "consult_no_final" };
 	}
+	function duplicateFinal(input: unknown) {
+		return !!conversation && finished && isPlainObject(input) && input.finished === true &&
+			typeof input.text === "string" && words(input.text) === words(transcript);
+	}
 	function run() {
 		const request = pending;
 		if (!request || request.running) return;
@@ -209,7 +217,7 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 			if (prefix || resumed) status("consult_mic_pause");
 		} else {
 			if (!finished) return;
-			if (resumed || unaccounted()) return stale("consult_ambiguous");
+			if (resumed || unaccounted() || (transcriptMode && (voiced < 4 || invalid || contradictory))) return stale("consult_ambiguous");
 		}
 		request.running = true;
 		request.until = Date.now() + 15000;
@@ -249,7 +257,14 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 	}
 	return {
 		cancel,
-		ownerChanged: clearHistory,
+		ownerChanged() {
+			clearHistory();
+			if (conversation) {
+				// Unordered ASR may still belong to the departed owner. Only timed mic matches until redial.
+				conversation = undefined;
+				orphaned = true;
+			}
+		},
 		interrupt() {
 			if (aside) {
 				if (aside.text || aside.heardOutput) return cancel();
@@ -284,12 +299,16 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 		},
 		serverContent(content: Record<string, unknown>) {
 			if (conversation && !signal.aborted && admitted()) {
-				conversation.content(content);
 				const input = content.inputTranscription;
+				if (duplicateFinal(input)) {
+					conversation.content({ ...content, inputTranscription: undefined });
+					return;
+				}
+				conversation.content(content);
 				if (isPlainObject(input) && typeof input.text === "string" && input.text.trim()) {
 					inputAt = Date.now();
 					const end = offsetMs(input.endOffset);
-					contradictory = input.endOffset !== undefined && (!Number.isFinite(end) || end > audioMs + 80 || (firstVoice > 0 && end < firstVoice - 80));
+					contradictory ||= input.endOffset !== undefined && (!Number.isFinite(end) || end > audioMs + 80 || (firstVoice > 0 && end < firstVoice - 80));
 				}
 			}
 			if (work?.content && !signal.aborted && admitted() && work.mediaCurrent?.() === true) work.content(structuredClone(content));
@@ -459,7 +478,7 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 				submittedAsk = undefined;
 				asked = awaitingQuestion = trailing = true;
 			}
-			if (content.inputTranscription !== undefined) {
+			if (content.inputTranscription !== undefined && !duplicateFinal(content.inputTranscription)) {
 				const input = content.inputTranscription;
 				if (!isPlainObject(input) || (input.text !== undefined && typeof input.text !== "string") ||
 					(input.finished !== undefined && typeof input.finished !== "boolean")) return false;
@@ -488,7 +507,7 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 				if (transcript.length > 2048) { cancel(); return true; }
 				const firstFinal = !finished && input.finished === true;
 				finished = input.finished === true;
-				if (!interruptedInput && pending?.name !== "consult" && !overlap && !(spokenConsult && asked) && !resumed && !orphaned && !ambiguous && !unaccounted() && firstFinal && work && transcript.trim()) work.observeFinal?.(transcript.trim(), signal);
+				if ((!transcriptMode || (voiced >= 4 && !invalid && !contradictory)) && !interruptedInput && pending?.name !== "consult" && !overlap && !(spokenConsult && asked) && !resumed && !orphaned && !ambiguous && !unaccounted() && firstFinal && work && transcript.trim()) work.observeFinal?.(transcript.trim(), signal);
 				run();
 			}
 			if (content.turnComplete === true) {

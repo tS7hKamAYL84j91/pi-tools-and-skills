@@ -62,10 +62,8 @@ export function createCallTranscript() {
 		content(content: Record<string, unknown>) {
 			append("user", content.inputTranscription);
 			append("assistant", content.outputTranscription);
-			if (content.turnComplete === true) {
-				partials.clear();
-				blocked.clear();
-			}
+			// Output can finish before a sensitive input's remaining fragments arrive.
+			if (content.turnComplete === true) partials.clear();
 		},
 		clear() {
 			lines.length = 0;

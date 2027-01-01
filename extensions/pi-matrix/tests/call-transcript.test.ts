@@ -29,6 +29,8 @@ it("drops a whole unsafe line including subsequent fragments and never selects a
 	call.content({ outputTranscription: { text: "Bearer redacted" }, turnComplete: true });
 	expect(call.snapshot()).toEqual([{ role: "user", text: "Earlier?" }]);
 	expect(call.latestUser()).toBeUndefined();
+	call.content({ inputTranscription: { text: "unsafe suffix", finished: true } });
+	expect(call.latestUser()).toBeUndefined();
 	call.content({ inputTranscription: { text: "Next?" } });
 	expect(call.latestUser()).toBe("Next?");
 });

@@ -413,20 +413,76 @@ it.each(["prior direct", "new owner", "cancelled"])("does not use a %s transcrip
 	}
 	f.receive(spokenOutput);
 	f.receive(complete);
-	if (mode === "new owner") route.replace(ownerFixture().consult);
+	const next = ownerFixture();
+	if (mode === "new owner") {
+		route.replace(next.consult);
+		f.receive({ serverContent: { outputTranscription: { text: "Old owner text" } } });
+	}
 	speech(f);
 	f.receive(ask("latest"));
 	f.receive(complete);
 	await vi.advanceTimersByTimeAsync(750);
 	expect(pushed(f)).toEqual([]);
 	expect(f.streamSimple).not.toHaveBeenCalled();
-	f.receive(asr(natural));
+	if (mode === "new owner") f.receive({ serverContent: { inputTranscription: { text: natural, startOffset: "0.46s", endOffset: "0.62s" } } });
+	else f.receive(asr(natural));
 	await vi.advanceTimersByTimeAsync(1000);
+	expect(JSON.stringify(next.streamSimple.mock.calls)).not.toMatch(/Old owner text|Earlier discussion/);
 	expect(pushed(f)).toHaveLength(1);
 	if (mode !== "new owner") {
 		const body = JSON.stringify(f.streamSimple.mock.calls[0]?.[1]);
 		expect(body).toContain(natural);
 	}
+	f.stop.abort();
+});
+
+it("does not combine cancelled and fresh ASR or accept a stale offset with an untimed suffix", async () => {
+	const f = await call(ownerFixture(), "transcript");
+	speech(f);
+	f.receive(asr("Earlier"));
+	f.receive({ serverContent: { interrupted: true } });
+	speech(f);
+	f.receive(asr("Next"));
+	f.receive(ask("first"));
+	f.receive(complete);
+	await vi.advanceTimersByTimeAsync(800);
+	expect(JSON.stringify(f.streamSimple.mock.calls)).not.toContain("EarlierNext");
+	expect(f.streamSimple).toHaveBeenCalledOnce();
+	f.receive(complete);
+	speech(f);
+	f.receive({ serverContent: { inputTranscription: { text: "Stale ", endOffset: "0.1s" } } });
+	f.receive(asr("suffix"));
+	f.receive(ask("second"));
+	f.receive(complete);
+	await vi.advanceTimersByTimeAsync(1000);
+	expect(f.streamSimple).toHaveBeenCalledOnce();
+	f.stop.abort();
+});
+
+it("deduplicates finished speech and rejects unvoiced work after replacement", async () => {
+	const owner = ownerFixture(), route = sessionConsult(true);
+	const observeFinal = vi.fn(), request = vi.fn();
+	const binding = { ...owner.consult, work: () => ({ pending: () => false, reset() {}, request, observeFinal }) };
+	route.replace(binding);
+	const f = await call({ ...owner, consult: route.binding }, "transcript");
+	speech(f);
+	f.receive(spoken(natural));
+	f.receive(spoken(natural));
+	f.receive(ask("one"));
+	f.receive(complete);
+	await vi.advanceTimersByTimeAsync(800);
+	expect(f.streamSimple).toHaveBeenCalledOnce();
+	expect(observeFinal).toHaveBeenCalledOnce();
+	f.receive(complete);
+	route.replace({ ...binding });
+	for (const text of ["Request voice task check readiness", "Confirm voice task"]) {
+		f.receive(spoken(text));
+		f.receive(tool(text.split(" ")[0]!, "request_work"));
+		f.receive(complete);
+	}
+	await tick();
+	expect(observeFinal).toHaveBeenCalledOnce();
+	expect(request).not.toHaveBeenCalled();
 	f.stop.abort();
 });
 
