@@ -46,7 +46,7 @@ function ownerFixture() {
 	return { state, ctx, lifetime, pin, bind, consult, streamSimple, stream, offered };
 }
 
-async function call(owner = ownerFixture(), backgroundConsult: boolean | "coexist" | "transcript" = false) {
+async function call(owner = ownerFixture(), backgroundConsult: boolean | "coexist" | "transcript" = false, voiceBriefing?: string) {
 	const stop = new AbortController();
 	const status = vi.fn();
 	const sent: string[] = [];
@@ -60,7 +60,7 @@ async function call(owner = ownerFixture(), backgroundConsult: boolean | "coexis
 	const drainAudio = vi.fn(async () => {});
 	const capture = vi.fn(async () => {}), clear = vi.fn();
 	const live = openConversation({ authorize: async () => ({ apiKey: "offline", expiresAt: Date.now() + 640000 }),
-		WebSocket: WebSocket as never, consult: owner.consult, backgroundConsult, status, admitted: () => true }, "generation", {
+		WebSocket: WebSocket as never, consult: owner.consult, backgroundConsult, voiceBriefing, status, admitted: () => true }, "generation", {
 		signal: stop.signal, verify() {}, capture, clear, drainAudio, ready() {}, failed() {},
 	});
 	const receive = (message: object) => wire.emit("message", Buffer.from(JSON.stringify(message)));
@@ -502,6 +502,56 @@ it.each(["9s", "invalid", "2.16s"])("refuses a contradictory transcript start %s
 		expect(request).not.toHaveBeenCalled();
 		f.stop.abort();
 	}
+});
+
+it.each(["silent", "waiting", "metadata", "audio", "generation"])("returns a lookup after a %s pending acknowledgement", async mode => {
+	const f = await call(ownerFixture(), "transcript");
+	speech(f);
+	f.receive(asr(natural));
+	f.receive(ask("return"));
+	if (mode === "waiting") f.receive({ serverContent: { waitingForInput: true } });
+	if (mode === "metadata") {
+		f.receive(complete);
+		f.receive({ serverContent: { generationComplete: true } });
+	}
+	if (mode === "audio" || mode === "generation") f.receive(spokenOutput);
+	await vi.advanceTimersByTimeAsync(749);
+	expect(pushed(f)).toHaveLength(0);
+	if (mode === "audio" || mode === "generation") {
+		await vi.advanceTimersByTimeAsync(900);
+		expect(pushed(f)).toHaveLength(0);
+		f.receive(mode === "audio" ? complete : { serverContent: { generationComplete: true } });
+	}
+	await vi.advanceTimersByTimeAsync(1200);
+	expect(pushed(f)).toHaveLength(1);
+	expect(f.drainAudio).toHaveBeenCalled();
+	expect(f.status).toHaveBeenCalledWith("consult_queued");
+	expect(f.status).not.toHaveBeenCalledWith("consult_playback");
+	f.receive(spokenOutput);
+	await tick();
+	expect(f.status).toHaveBeenCalledWith("consult_playback");
+	f.stop.abort();
+});
+
+it("does not mistake repeated metadata for speech during an async return", async () => {
+	const f = await call(ownerFixture(), "transcript");
+	speech(f);
+	f.receive(asr(natural));
+	f.receive(ask("metadata"));
+	for (let i = 0; i < 10; i++) {
+		await vi.advanceTimersByTimeAsync(200);
+		f.receive({ serverContent: { waitingForInput: true } });
+	}
+	expect(pushed(f)).toHaveLength(1);
+	f.stop.abort();
+});
+
+it("briefs the voice on identity, tools and the result channel without exposing Pi history", async () => {
+	const f = await call(ownerFixture(), "transcript", "The team is reviewing the winter routes.");
+	const prompt = JSON.parse(f.sent[0]!).setup.systemInstruction.parts[0].text;
+	for (const term of ["Gemini", "Codex", "Gravitas", "consult_result", "winter routes"]) expect(prompt).toContain(term);
+	expect(prompt).not.toContain(background);
+	f.stop.abort();
 });
 
 it("recovers only a timed current question after orphaned input, never work", async () => {
