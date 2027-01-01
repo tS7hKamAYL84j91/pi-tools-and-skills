@@ -28,7 +28,7 @@ export interface Conversation {
 	status?: (stage: string) => void;
 	admitted?: () => boolean;
 	consult?: Consultation;
-	backgroundConsult?: boolean | "coexist";
+	backgroundConsult?: boolean | "coexist" | "transcript";
 }
 interface Port {
 	signal: AbortSignal;
@@ -59,7 +59,8 @@ export function openConversation(live: Conversation, generation: string, port: P
 	const status = (stage: string) => { try { live.status?.(stage); } catch { /* diagnostics only */ } };
 	let timer = setTimeout(() => fail("setup"), 10000);
 	let ownerReply = false, ownerAudio = false, ownerBuffered: symbol | undefined;
-	const coexist = live.backgroundConsult === "coexist" && !!live.consult;
+	const transcriptMode = live.backgroundConsult === "transcript" && !!live.consult;
+	const coexist = transcriptMode || (live.backgroundConsult === "coexist" && !!live.consult);
 	const background = coexist || (live.backgroundConsult === true && !!live.consult);
 	const work = (!background || coexist) && !!live.consult?.work;
 	const setup = background ? (work ? backgroundWorkSetup : backgroundSetup) : (work ? workSetup : consultSetup);
@@ -69,9 +70,9 @@ export function openConversation(live: Conversation, generation: string, port: P
 		send(value);
 	}, status, () => fail("send"),
 		generation, () => !stopped && listening && Date.now() < expiresAt && live.admitted?.() === true,
-		background ? queueResult : undefined, coexist);
+		background ? queueResult : undefined, coexist, transcriptMode);
 	live.consult?.onOwnerChange?.(() => {
-		if (background) consultation?.cancel();
+		if (background) consultation?.ownerChanged();
 		if (!ownerReply && !ownerBuffered) return;
 		if (ownerReply) trimming = true;
 		ownerReply = ownerAudio = false;
@@ -292,7 +293,8 @@ export function openConversation(live: Conversation, generation: string, port: P
 			check(isPlainObject(content) && listening);
 			consultation?.serverContent(content);
 			activity();
-			const transcriptOnly = background && content.inputTranscription !== undefined && Object.keys(content).length === 1;
+			const transcriptOnly = background && (content.inputTranscription !== undefined || (transcriptMode && content.outputTranscription !== undefined)) &&
+				Object.keys(content).every(key => key === "inputTranscription" || key === "outputTranscription");
 			if (!transcriptOnly) boundary = content.turnComplete === true;
 			if (content.interrupted === true) {
 				ownerReply = ownerAudio = false;
@@ -367,6 +369,7 @@ export function openConversation(live: Conversation, generation: string, port: P
 					generationConfig: { responseModalities: ["AUDIO"] },
 					realtimeInputConfig: { automaticActivityDetection: { disabled: false }, activityHandling: "START_OF_ACTIVITY_INTERRUPTS" },
 					...(consultation ? setup : {}),
+					...(transcriptMode ? { outputAudioTranscription: {} } : {}),
 					systemInstruction: { parts: [{ text: "You are Gravitas, Jim's thinking partner, speaking with Jim. Conversation only. Never claim to have acted." +
 						(consultation ? consultInstruction + (background ? handoff : "") + (work ? workInstruction : "") : " You cannot use tools or take actions.") }] },
 				} });

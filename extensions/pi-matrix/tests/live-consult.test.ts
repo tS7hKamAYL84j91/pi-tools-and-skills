@@ -46,7 +46,7 @@ function ownerFixture() {
 	return { state, ctx, lifetime, pin, bind, consult, streamSimple, stream, offered };
 }
 
-async function call(owner = ownerFixture(), backgroundConsult: boolean | "coexist" = false) {
+async function call(owner = ownerFixture(), backgroundConsult: boolean | "coexist" | "transcript" = false) {
 	const stop = new AbortController();
 	const status = vi.fn();
 	const sent: string[] = [];
@@ -348,6 +348,85 @@ it("does not send readiness into caller speech just because interrupted output c
 	f.receive(complete);
 	await vi.advanceTimersByTimeAsync(751);
 	expect(pushed(f).map(m => m.kind)).toEqual(["answer"]);
+	f.stop.abort();
+});
+
+it.each(["tool first", "input first", "orphan"])("uses call speech, not generated tool wording, after an interrupted greeting with a gap: %s", async order => {
+	const f = await call(ownerFixture(), "transcript");
+	expect(JSON.parse(f.sent[0] ?? "{}").setup.outputAudioTranscription).toEqual({});
+	f.receive(spokenOutput);
+	f.receive({ serverContent: { outputTranscription: { text: "How can I help?" } } });
+	frames(f, 5, 1200);
+	if (order !== "orphan") f.receive({ serverContent: { interrupted: true } });
+	f.receive(complete);
+	frames(f, 56, 0);
+	speech(f);
+	if (order === "tool first") f.receive(ask("one", "Invented summary"));
+	f.receive(asr(natural));
+	if (order !== "tool first") f.receive(ask("one", "Invented summary"));
+	f.receive(complete);
+	await vi.advanceTimersByTimeAsync(800);
+	expect(pushed(f).map(m => m.kind)).toEqual(["answer"]);
+	const json = JSON.stringify(f.streamSimple.mock.calls[0]?.[1]);
+	expect(json).toContain("How can I help?");
+	expect(json).toContain(natural);
+	expect(json).not.toContain("Invented summary");
+	f.receive(complete);
+	for (const [id, text] of [["again", natural], ["fresh", "What day was it?"]] as const) {
+		speech(f);
+		f.receive(asr(text));
+		f.receive(ask(id, text));
+		f.receive(complete);
+		await vi.advanceTimersByTimeAsync(800);
+		f.receive(complete);
+	}
+	expect(f.streamSimple).toHaveBeenCalledTimes(2);
+	expect(pushed(f)).toHaveLength(2);
+	f.stop.abort();
+});
+
+it.each(["no speech", "only output", "no text", "secret", "explicit offset", "cancel"])("rejects transcript lookup: %s", async reason => {
+	const f = await call(ownerFixture(), "transcript");
+	if (reason !== "no speech") speech(f);
+	if (reason === "secret") f.receive(asr("My password is bad"));
+	if (reason === "only output") f.receive({ serverContent: { outputTranscription: { text: natural } } });
+	if (reason === "no speech" || reason === "cancel") f.receive(asr(natural));
+	if (reason === "explicit offset") f.receive({ serverContent: { inputTranscription: { text: natural, endOffset: "99s" } } });
+	f.receive(ask("one"));
+	if (reason === "cancel") f.receive(tool("withdraw", "cancel_consult"));
+	f.receive(complete);
+	await vi.advanceTimersByTimeAsync(5000);
+	expect(f.streamSimple).not.toHaveBeenCalled();
+	expect(pushed(f)).toEqual([]);
+	f.stop.abort();
+});
+
+it.each(["prior direct", "new owner", "cancelled"])("does not use a %s transcript for a later tool before its input arrives", async mode => {
+	const base = ownerFixture(), route = sessionConsult();
+	route.replace(base.consult);
+	const f = await call({ ...base, consult: route.binding }, "transcript");
+	speech(f);
+	f.receive(asr("Earlier discussion"));
+	if (mode === "cancelled") {
+		f.receive(ask("cancelled"));
+		f.receive(tool("cancel", "cancel_consult"));
+	}
+	f.receive(spokenOutput);
+	f.receive(complete);
+	if (mode === "new owner") route.replace(ownerFixture().consult);
+	speech(f);
+	f.receive(ask("latest"));
+	f.receive(complete);
+	await vi.advanceTimersByTimeAsync(750);
+	expect(pushed(f)).toEqual([]);
+	expect(f.streamSimple).not.toHaveBeenCalled();
+	f.receive(asr(natural));
+	await vi.advanceTimersByTimeAsync(1000);
+	expect(pushed(f)).toHaveLength(1);
+	if (mode !== "new owner") {
+		const body = JSON.stringify(f.streamSimple.mock.calls[0]?.[1]);
+		expect(body).toContain(natural);
+	}
 	f.stop.abort();
 });
 

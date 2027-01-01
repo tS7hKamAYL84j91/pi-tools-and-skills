@@ -1,4 +1,5 @@
 import type { Consultation, ConsultationResult } from "./live-consult.js";
+import { createCallTranscript } from "./call-transcript.js";
 import { isPlainObject } from "./primitives.js";
 
 // Only read-only questions can use the local segment + verbatim transcript match.
@@ -33,7 +34,18 @@ export type BackgroundResult = (answer: Extract<ConsultationResult, { text: stri
 
 export function consultTurn(binding: Consultation, signal: AbortSignal, send: (message: object) => void,
 	status: (stage: string) => void, failed: () => void, generation: string, admitted: () => boolean,
-	background?: BackgroundResult, coexist = false) {
+	background?: BackgroundResult, coexist = false, transcriptMode = false) {
+	const conversation = transcriptMode && coexist && background ? createCallTranscript() : undefined;
+	let inputAt = -Infinity, speechAt = -Infinity, consumed = -Infinity;
+	let lastLookup = "", lastLookupAt = -Infinity, contradictory = false;
+	let settle: ReturnType<typeof setTimeout> | undefined;
+	function clearHistory() {
+		conversation?.clear();
+		inputAt = speechAt = consumed = lastLookupAt = -Infinity;
+		lastLookup = "";
+		contradictory = false;
+		cancel();
+	}
 	const work = background && !coexist ? undefined : binding.work?.(generation, admitted);
 	let reasoning = false;
 	const exchange = binding.open();
@@ -74,6 +86,8 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 		else if (!finished) orphaned = true;
 	}
 	function cancel() {
+		clearTimeout(settle);
+		if (conversation) consumed = inputAt;
 		// Unordered ASR without an utterance ID can land on the next segment.
 		if (unaccounted()) orphaned = true;
 		const request = pending;
@@ -94,10 +108,11 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 		transcript = "";
 		received = partial = finished = asked = awaitingQuestion = false;
 	}
-	signal.addEventListener("abort", cancel, { once: true });
+	signal.addEventListener("abort", clearHistory, { once: true });
 
 	function respond(request: NonNullable<typeof pending>, result: ConsultationResult) {
 		if (signal.aborted || pending !== request) return;
+		clearTimeout(settle);
 		if (!request.running && unaccounted()) orphaned = true;
 		if (!request.running && !(request.question && ended && !invalid && !partial && transcript.trim())) abandon(request);
 		else if (request.running && Date.now() >= request.until) result = { reason: "consult_timeout" };
@@ -152,9 +167,30 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 			status(detail);
 			respond(request, { reason: "consult_stale" });
 		};
-		if ((ambiguous || orphaned) && (!request.question || abandoned.has(request.question))) return stale("consult_ambiguous");
 		if (Date.now() >= request.until) return respond(request, noFinal());
-		if (request.question) {
+		let questionText = transcript.trim();
+		const lookup = conversation && request.name === "consult" ? conversation : undefined;
+		if (lookup) {
+			// The tool only requests a read. Neither its generated wording nor a turn ID supplies the question.
+			const now = Date.now();
+			const latest = lookup.latestUser();
+			if (!admitted() || contradictory) return stale("consult_segment");
+			if (!latest || inputAt <= consumed || now - inputAt > 12000 || now - speechAt > 12000) return;
+			const quiet = Math.max(inputAt, speechAt) + 350 - now;
+			if (quiet > 0) {
+				clearTimeout(settle);
+				settle = setTimeout(() => { if (pending === request) run(); }, quiet);
+				return;
+			}
+			questionText = latest.trim();
+			const key = words(questionText);
+			if (!key || (key === lastLookup && now - lastLookupAt < 15000)) return stale("consult_ambiguous");
+			lastLookup = key;
+			lastLookupAt = now;
+			consumed = inputAt;
+		} else if ((ambiguous || orphaned) && (!request.question || abandoned.has(request.question))) {
+			return stale("consult_ambiguous");
+		} else if (request.question) {
 			if (interruptedInput && span && !spansSpeech()) return stale("consult_segment");
 			if (orphaned && received && !spansSpeech()) return stale("consult_orphan");
 			const problem = invalid || (!voiced ? "absent" : partial ? "partial" : !admitted() ? "revoked" : "");
@@ -183,7 +219,7 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 		if (request.name === "request_work" && !exchange.current()) return respond(request, { reason: "consult_stale" });
 		const result = request.name === "request_work" && work
 			? work.request(transcript.trim(), request.id, request.abort.signal)
-			: exchange.ask(transcript.trim(), request.abort.signal, !!request.question);
+			: exchange.ask(questionText, request.abort.signal, !!request.question || !!lookup, lookup?.snapshot());
 		if (background && request.name === "consult") {
 			// An abort-ignoring backend holds the slot until settlement; never overlap jobs.
 			reasoning = true;
@@ -213,6 +249,7 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 	}
 	return {
 		cancel,
+		ownerChanged: clearHistory,
 		interrupt() {
 			if (aside) {
 				if (aside.text || aside.heardOutput) return cancel();
@@ -246,17 +283,27 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 			work?.reset();
 		},
 		serverContent(content: Record<string, unknown>) {
+			if (conversation && !signal.aborted && admitted()) {
+				conversation.content(content);
+				const input = content.inputTranscription;
+				if (isPlainObject(input) && typeof input.text === "string" && input.text.trim()) {
+					inputAt = Date.now();
+					const end = offsetMs(input.endOffset);
+					contradictory = input.endOffset !== undefined && (!Number.isFinite(end) || end > audioMs + 80 || (firstVoice > 0 && end < firstVoice - 80));
+				}
+			}
 			if (work?.content && !signal.aborted && admitted() && work.mediaCurrent?.() === true) work.content(structuredClone(content));
 		},
 		mic(frame: Int16Array) {
 			audioMs += 20;
 			if (signal.aborted || !admitted()) return;
 			if (work?.mic && work.mediaCurrent?.() === true) work.mic(new Int16Array(frame));
-			if (invalid) return true;
 			let energy = 0;
 			for (const sample of frame) energy += sample * sample;
 			const now = Date.now();
 			const speech = energy > 320 * 350 ** 2;
+			if (speech) speechAt = now;
+			if (invalid) return true;
 			if (speech && backgroundJob() && pending?.running && !pendingTail && ended) {
 				aside ??= { text: "", frames: 0, heardOutput: false };
 				if (++aside.frames > 750) cancel();
@@ -264,7 +311,7 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 			}
 			if (speech) {
 				if (submittedAsk) cancel(); // A socket write alone does not establish a spoken clarification.
-				if (backgroundJob() && ended) {
+				if (backgroundJob() && ended && (!conversation || pending?.running)) {
 					cancel();
 					correcting = true;
 				}
@@ -282,7 +329,7 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 				}
 				if (ended || (asked && !pending && !spokenConsult)) {
 					invalid = "split";
-					if (pending?.question) respond(pending, { reason: "consult_stale" });
+					if (pending?.question && (!conversation || pending.running)) respond(pending, { reason: "consult_stale" });
 					return true;
 				}
 				if (!voiced) {
@@ -334,8 +381,8 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 				send({ toolResponse: { functionResponses: [{ id: call.id, name: call.name, response: { status: "stopped", retry: false } }] } });
 				return true;
 			}
-			if (background && ((call.name === "consult" && (!question || !voiced)) || pending || reasoning)) {
-				if (backgroundJob() && pending?.question !== question) cancel();
+			if (background && ((call.name === "consult" && (!question || (!voiced && !conversation))) || pending || reasoning)) {
+				if (backgroundJob() && (!conversation || call.name !== "consult") && pending?.question !== question) cancel();
 				seen.add(call.id);
 				send({ toolResponse: { functionResponses: [{ id: call.id, name: call.name,
 					response: { status: "unavailable", notice: false, retry: false } }] } });
@@ -399,7 +446,10 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 					content.modelTurn.parts.some(p => isPlainObject(p) && isPlainObject(p.inlineData) && !!p.inlineData.data)) aside.heardOutput = true;
 				if (content.turnComplete === true) {
 					if (!aside.text.trim() || !aside.heardOutput) cancel();
-					else aside = undefined;
+					else {
+						consumed = inputAt;
+						aside = undefined;
+					}
 				}
 				return true;
 			}
@@ -415,13 +465,15 @@ export function consultTurn(binding: Consultation, signal: AbortSignal, send: (m
 					(input.finished !== undefined && typeof input.finished !== "boolean")) return false;
 				if (pending && !pending.running && Date.now() >= pending.until) respond(pending, noFinal());
 				if (backgroundJob() && pending?.running && !input.text && input.finished !== false) return true;
+				if (conversation && backgroundJob() && pending?.running && typeof input.text === "string" &&
+					words(input.text) === lastLookup) return true;
 				if (pending?.question && pending.running && (input.text || input.finished === false)) {
 					status("consult_revision");
 					respond(pending, { reason: "consult_stale" });
 					if (!background) invalid = "split";
 					return true;
 				}
-				if (finished && (input.text || input.finished === false)) cancel();
+				if (finished && (input.text || input.finished === false) && !(conversation && backgroundJob())) cancel();
 				if (spokenConsult && asked && input.text) overlap = true;
 				if (!voiced) invalid = "early_asr";
 				if (input.text && (resumed || orphaned || (interruptedInput && (input.startOffset !== undefined || input.endOffset !== undefined)))) {

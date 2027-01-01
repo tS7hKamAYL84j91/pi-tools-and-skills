@@ -45,10 +45,10 @@ export function sessionConsult(enableWork = false) {
 				},
 				awaiting: () => exchange?.awaiting() ?? false,
 				current: () => origin === active && !!exchange?.current(),
-				async ask(question, signal, matchedSpeech) {
+				async ask(question, signal, matchedSpeech, snapshot) {
 					if (!exchange || origin !== active) return { reason: "consult_stale" };
 					const original = exchange;
-					const answer = await original.ask(question, signal, matchedSpeech);
+					const answer = await original.ask(question, signal, matchedSpeech, snapshot);
 					return original === exchange && origin === active ? answer : { reason: "consult_stale" };
 				},
 			};

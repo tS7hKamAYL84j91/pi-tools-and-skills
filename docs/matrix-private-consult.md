@@ -1,5 +1,11 @@
 # Stage 3 — originating Gravitas consultation (offline candidate)
 
+### Call transcript for read-only handoff
+
+With the trusted host option `backgroundConsult: "transcript"`, the same admitted socket requests both input and output transcription. The bridge keeps up to 12 recent lines in memory and projects at most 8,192 characters, excluding unsafe lines. It clears that buffer on hangup or owner replacement. No transcript or recording is written by this path. This says nothing about provider-side retention. Transcription can lag or mishear speech; output text is not proof of playback.
+
+The `consult` tool is a request to read, not the source of the question. Use the latest unconsumed caller text and detached call snapshot, not the generated wording. Require recent admitted speech and caller text (12 seconds), allow 350 ms for more fragments, reject contradictory timing and suppress consecutive duplicate lookups for 15 seconds. The transcript can be used without matching an exact mic turn; it cannot prove speaker intent, authorize work, or trigger an action. Strict work still needs its separate checks. The read-only owner, leaf, cancellation, no-tool and quiet delivery checks remain in effect.
+
 ### Optional background consultation
 
 The trusted host may set `EchoPins.backgroundConsult: "coexist"` for a separate pending read-only lookup while preserving the pinned work binder and readiness offer. Only the existing work path may process `request_work`, synchronously, with its separate finality and authority checks. Readiness yields to a pending lookup. No provider call outside an admitted call. Leave the option unset for the synchronous path.
