@@ -1,5 +1,11 @@
 # Stage 3 — originating Gravitas consultation (offline candidate)
 
+### Lumen via Agent Hub
+
+With `voiceHub: true` on the private call host, Lumen receives the pinned briefing and has one asynchronous tool: `message_gravitas({message})`. No parallel model inference, approval or work tool. Agent Hub notifies the active session using its normal idle-gated notification. Read with `message_read`, then reply once with `message_send` on the exact `lumen/<uuid>` address. No channel substitution. The address expires on cancellation, hangup, owner change or after 120 seconds. Accepted means queued, not heard. Up to four requests may be outstanding.
+
+At call end, the `lumen` mailbox delivers a speaker-labelled automatic transcript as context only. This is ordinary Hub tool history, not a separate audio archive. It may be incomplete, out of order or inaccurate. Sensitive lines are screened; the report is bounded to 512 lines and 32,000 characters. Unread reports stay in memory only for the current owner. On owner change discard the transcript and disable messaging until redial; if an answer went to Gemini, close the socket to prevent replay. Messages and transcripts never grant action authority.
+
 ### Call transcript for read-only handoff
 
 With the trusted host option `backgroundConsult: "transcript"`, the same admitted socket requests both input and output transcription. The bridge keeps up to 12 recent lines in memory and projects at most 8,192 characters, excluding unsafe lines. It clears that buffer on hangup or owner replacement. No transcript or recording is written by this path. After owner replacement the socket cannot distinguish delayed old text, so call history stays disabled until redial; only read-only questions corroborated by current input offsets can cross to the fresh owner. A sensitive fragment blocks that speaker’s following text until their own transcript final, not just an output boundary. This says nothing about provider-side retention. Transcription can lag or mishear speech; output text is not proof of playback.

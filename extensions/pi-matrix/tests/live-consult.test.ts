@@ -1,3 +1,5 @@
+import { getChannels, onChannelNotify } from "../../../lib/message-transport.js";
+import { lumenMailbox } from "../voice-channel.js";
 import { sessionConsult } from "../session-consult.js";
 import { EventEmitter } from "node:events";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -46,7 +48,7 @@ function ownerFixture() {
 	return { state, ctx, lifetime, pin, bind, consult, streamSimple, stream, offered };
 }
 
-async function call(owner = ownerFixture(), backgroundConsult: boolean | "coexist" | "transcript" = false, voiceBriefing?: string) {
+async function call(owner = ownerFixture(), backgroundConsult: boolean | "coexist" | "transcript" = false, voiceBriefing?: string, voiceHub = false) {
 	const stop = new AbortController();
 	const status = vi.fn();
 	const sent: string[] = [];
@@ -60,7 +62,7 @@ async function call(owner = ownerFixture(), backgroundConsult: boolean | "coexis
 	const drainAudio = vi.fn(async () => {});
 	const capture = vi.fn(async () => {}), clear = vi.fn();
 	const live = openConversation({ authorize: async () => ({ apiKey: "offline", expiresAt: Date.now() + 640000 }),
-		WebSocket: WebSocket as never, consult: owner.consult, backgroundConsult, voiceBriefing, status, admitted: () => true }, "generation", {
+		WebSocket: WebSocket as never, consult: owner.consult, backgroundConsult, voiceBriefing, voiceHub, status, admitted: () => true }, "generation", {
 		signal: stop.signal, verify() {}, capture, clear, drainAudio, ready() {}, failed() {},
 	});
 	const receive = (message: object) => wire.emit("message", Buffer.from(JSON.stringify(message)));
@@ -571,6 +573,96 @@ it.each(["noise", "barge", "cancel"])("resolves once through silent pending and 
 	expect(pushed(f)).toHaveLength(mode === "cancel" ? 0 : 1);
 	expect(f.streamSimple).toHaveBeenCalledOnce();
 	f.stop.abort();
+});
+
+const lumen = (id: string) => tool(id, "message_gravitas", { message: "Which room?" });
+const liveAddresses = () => [...getChannels()].filter(([name]) => name.startsWith("lumen/"));
+
+it("routes Lumen through Hub, not inference, and posts one transcript on hangup", async () => {
+	const owner = ownerFixture(), route = sessionConsult(), notify = vi.fn();
+	const off = onChannelNotify(notify);
+	const postTranscript = lumenMailbox(owner.consult.valid, owner.lifetime.signal, vi.fn());
+	route.replace({ ...owner.consult, postTranscript });
+	const f = await call({ ...owner, consult: route.binding }, false, "Project Web", true);
+	try {
+		const setup = JSON.parse(f.sent[0]!).setup;
+		expect(setup.tools[0].functionDeclarations.map((x: { name: string }) => x.name)).toEqual(["message_gravitas"]);
+		expect(setup.systemInstruction.parts[0].text).toContain("You are Lumen");
+		expect(setup.systemInstruction.parts[0].text).toContain("Project Web");
+		expect(setup.outputAudioTranscription).toEqual({});
+		expect(setup.inputAudioTranscription).toEqual({});
+		f.receive(asr("Where are we meeting?"));
+		f.receive(lumen("one"));
+		f.receive(lumen("one"));
+		f.receive(lumen("two"));
+		expect(notify).toHaveBeenCalledTimes(2);
+		expect(liveAddresses()).toHaveLength(2);
+		expect(replies(f)).toHaveLength(2);
+		owner.state.leaf = "after message_read";
+		for (const [, transport] of liveAddresses()) {
+			expect(transport.skipDuringShutdown).toBe(true);
+			expect((await transport.send({} as never, "self", "early")).accepted).toBe(false);
+			const [msg] = transport.receive("self");
+			expect(msg?.text).toBe("Which room?");
+			transport.ack("self", msg!.id);
+			expect(transport.pendingCount("self")).toBe(0);
+			expect((await transport.send({} as never, "self", "My password is private")).accepted).toBe(false);
+			expect((await transport.send({} as never, "self", "The library.")).accepted).toBe(true);
+			expect((await transport.send({} as never, "self", "again")).accepted).toBe(false);
+		}
+		await vi.advanceTimersByTimeAsync(2000);
+		expect(pushed(f)).toEqual([{ type: "gravitas_reply", text: "The library." }]);
+		f.receive(spokenOutput);
+		f.receive({ serverContent: { outputTranscription: { text: "The library." }, turnComplete: true } });
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(pushed(f)).toHaveLength(2);
+		expect(owner.streamSimple).not.toHaveBeenCalled();
+		f.stop.abort();
+		expect(liveAddresses()).toHaveLength(0);
+		const mailbox = getChannels().get("lumen")!;
+		const [end] = mailbox.receive("self");
+		expect(end?.text).toBe("Jim: Where are we meeting?\nLumen: The library.");
+		mailbox.ack("self", end!.id);
+		expect(mailbox.pendingCount("self")).toBe(0);
+	} finally { f.stop.abort(); owner.lifetime.abort(); off(); }
+	expect(getChannels().has("lumen")).toBe(false);
+});
+
+it("retires the provider after a delivered Hub reply even if Jim interrupted its audio", async () => {
+	const owner = ownerFixture(), route = sessionConsult();
+	route.replace(owner.consult);
+	const f = await call({ ...owner, consult: route.binding }, false, "", true);
+	f.receive(lumen("one"));
+	const [, transport] = liveAddresses()[0]!;
+	transport.ack("self", "one");
+	await transport.send({} as never, "self", "The library.");
+	await vi.advanceTimersByTimeAsync(800);
+	expect(pushed(f)).toHaveLength(1);
+	f.receive({ serverContent: { interrupted: true } });
+	route.replace(ownerFixture().consult);
+	expect(f.wire.terminate).toHaveBeenCalledOnce();
+	f.stop.abort();
+});
+
+it.each(["hangup", "expire", "cancel", "switch"])("rejects stale Hub voice replies after %s", async mode => {
+	const owner = ownerFixture(), route = sessionConsult();
+	route.replace(owner.consult);
+	const f = await call({ ...owner, consult: route.binding }, false, "", true);
+	try {
+		f.receive(lumen("one"));
+		const [, transport] = liveAddresses()[0]!;
+		transport.ack("self", "one");
+		if (mode === "hangup") f.stop.abort();
+		if (mode === "expire") await vi.advanceTimersByTimeAsync(120001);
+		if (mode === "cancel") f.receive({ toolCallCancellation: { ids: ["one"] } });
+		if (mode === "switch") {
+			route.replace(ownerFixture().consult);
+			f.receive(lumen("late"));
+		}
+		expect(liveAddresses()).toHaveLength(0);
+		expect((await transport.send({} as never, "self", "late")).accepted).toBe(false);
+		expect(pushed(f)).toHaveLength(0);
+	} finally { f.stop.abort(); }
 });
 
 it("briefs the voice on identity, tools and the result channel without exposing Pi history", async () => {

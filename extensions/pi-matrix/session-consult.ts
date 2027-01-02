@@ -14,6 +14,8 @@ export function sessionConsult(enableWork = false) {
 			update(text, AbortSignal.any([lease, cancel])), lease);
 	}
 	const binding: Consultation = {
+		ownerCurrent: () => active?.valid() === true,
+		postTranscript: text => active?.postTranscript?.(text),
 		onOwnerChange(clear, signal) {
 			invalidate = clear;
 			signal.addEventListener("abort", () => { if (invalidate === clear) invalidate = undefined; }, { once: true });

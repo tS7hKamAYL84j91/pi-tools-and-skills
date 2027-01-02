@@ -22,9 +22,10 @@ export function copyTranscript(lines: CallSnapshot): CallSnapshot {
 	return result;
 }
 
-export function createCallTranscript(capacity = 12) {
-	if (!Number.isInteger(capacity) || capacity < 1 || capacity > 12) throw new RangeError("Invalid transcript capacity");
+export function createCallTranscript(capacity = 12, wholeCall = false) {
+	if (!Number.isInteger(capacity) || capacity < 1 || capacity > (wholeCall ? 512 : 12)) throw new RangeError("Invalid transcript capacity");
 	const lines: Line[] = [];
+	let omitted = false;
 	const blocked = new Set<Line["role"]>();
 	const partials = new Map<Line["role"], Line>();
 	let latest: Line | undefined;
@@ -41,6 +42,7 @@ export function createCallTranscript(capacity = 12) {
 			const unsafe = unsafeSpeech(text);
 			const split = previous && !unsafe && unsafeSpeech(previous.text.slice(-64) + text.slice(0, 64));
 			if (unsafe || split) {
+				omitted = true;
 				if (open) lines.splice(lines.indexOf(open), 1);
 				if (split) lines.splice(lines.indexOf(previous), 1);
 				partials.delete(role);
@@ -53,6 +55,7 @@ export function createCallTranscript(capacity = 12) {
 				partials.set(role, line);
 				if (role === "user") latest = line;
 				if (lines.length > capacity) {
+					omitted = true;
 					const removed = lines.shift();
 					if (removed === latest) latest = undefined;
 					if (removed && partials.get(removed.role) === removed) partials.delete(removed.role);
@@ -73,9 +76,14 @@ export function createCallTranscript(capacity = 12) {
 		},
 		clear() {
 			lines.length = 0;
+			omitted = false;
 			partials.clear();
 			latest = undefined;
 			blocked.clear();
+		},
+		report() {
+			const text = lines.map(line => (line.role === "user" ? "Jim: " : "Lumen: ") + line.text.trim()).join("\n");
+			return text && ((omitted || text.length > 32000 ? "[Partial transcript]\n" : "") + text.slice(0, 32000));
 		},
 		snapshot: () => copyTranscript(lines),
 		latestUser: () => latest?.text.trim(),
