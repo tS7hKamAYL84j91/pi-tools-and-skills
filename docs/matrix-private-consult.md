@@ -1,5 +1,9 @@
 # Stage 3 — originating Gravitas consultation (offline candidate)
 
+### Lumen startup
+
+The trusted host can provide `lumenStartup()` on the private Hub route. At Gemini setup for each call, load the approved Lumen `AGENTS.md` and its adjacent `[STATE.md](STATE.md)` as dated context. The host fixes both paths; the model never resolves links or reads the parent workspace. A missing state leaves the instructions intact, and a failed loader falls back to the built-in persona, never the previous call’s state. Update the state at milestones, not on a timer. The new text applies to the next call.
+
 ### Lumen via Agent Hub
 
 With `voiceHub: true` on the private call host, Lumen receives the pinned briefing and has one asynchronous tool: `message_gravitas({message})`. No parallel model inference, approval or work tool. Agent Hub notifies the active session using its normal idle-gated notification. Read with `message_read`, then reply once with `message_send` on the exact `lumen/<uuid>` address. No channel substitution. The address expires on cancellation, hangup, owner change or after 120 seconds. Accepted means queued, not heard. Up to four requests may be outstanding.

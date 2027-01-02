@@ -15,6 +15,7 @@ export interface EchoPins extends Pick<EchoOptions, "bot" | "operator" | "phone"
 	/** true is the read-only lab. Only explicit coexistence retains trusted work and readiness. */
 	backgroundConsult?: Conversation["backgroundConsult"];
 	voiceBriefing?: string;
+	lumenStartup?: Conversation["lumenStartup"];
 	voiceHub?: boolean;
 	workspace: string;
 	backend: string;
@@ -97,7 +98,7 @@ function mediaOptions(owner: EchoPins, lifetime: AbortController, status?: (stag
 				if (!realpathSync(load.resolve("ws")).startsWith(dir + sep) || load("ws/package.json").version !== "8.23.2") return;
 				const consult = factory?.(ctx, lifetime.signal);
 				if (factory && !consult) return;
-				live = { authorize, WebSocket: load("ws").WebSocket, status, consult, backgroundConsult: owner.backgroundConsult, voiceBriefing: owner.voiceBriefing, voiceHub: owner.voiceHub };
+				live = { authorize, WebSocket: load("ws").WebSocket, status, consult, backgroundConsult: owner.backgroundConsult, voiceBriefing: owner.voiceBriefing, voiceHub: owner.voiceHub, lumenStartup: owner.lumenStartup };
 			}
 			return { ...owner, ...media, live, status(stage) {
 				if (!persistent && stage === "armed") ctx.ui.notify(live ? "Private conversation armed" : "Private audio echo armed", "info");

@@ -48,7 +48,8 @@ function ownerFixture() {
 	return { state, ctx, lifetime, pin, bind, consult, streamSimple, stream, offered };
 }
 
-async function call(owner = ownerFixture(), backgroundConsult: boolean | "coexist" | "transcript" = false, voiceBriefing?: string, voiceHub = false) {
+async function call(owner = ownerFixture(), backgroundConsult: boolean | "coexist" | "transcript" = false, voiceBriefing?: string, voiceHub = false,
+	lumenStartup?: () => { instructions: string; state?: string }) {
 	const stop = new AbortController();
 	const status = vi.fn();
 	const sent: string[] = [];
@@ -62,7 +63,7 @@ async function call(owner = ownerFixture(), backgroundConsult: boolean | "coexis
 	const drainAudio = vi.fn(async () => {});
 	const capture = vi.fn(async () => {}), clear = vi.fn();
 	const live = openConversation({ authorize: async () => ({ apiKey: "offline", expiresAt: Date.now() + 640000 }),
-		WebSocket: WebSocket as never, consult: owner.consult, backgroundConsult, voiceBriefing, voiceHub, status, admitted: () => true }, "generation", {
+		WebSocket: WebSocket as never, consult: owner.consult, backgroundConsult, voiceBriefing, voiceHub, lumenStartup, status, admitted: () => true }, "generation", {
 		signal: stop.signal, verify() {}, capture, clear, drainAudio, ready() {}, failed() {},
 	});
 	const receive = (message: object) => wire.emit("message", Buffer.from(JSON.stringify(message)));
@@ -577,6 +578,32 @@ it.each(["noise", "barge", "cancel"])("resolves once through silent pending and 
 
 const lumen = (id: string) => tool(id, "message_gravitas", { message: "Which room?" });
 const liveAddresses = () => [...getChannels()].filter(([name]) => name.startsWith("lumen/"));
+
+it("loads the Lumen agent and fresh state once per call, never reusing an earlier state", async () => {
+	const instructions = "You are Lumen. Read [STATE.md](STATE.md).";
+	let state: string | undefined = "Review Monday";
+	const load = vi.fn(() => ({ instructions, state }));
+	const prompt = async () => {
+		const f = await call(ownerFixture(), false, undefined, true, load);
+		f.stop.abort();
+		return JSON.parse(f.sent[0]!).setup.systemInstruction.parts[0].text;
+	};
+	expect(await prompt()).toContain("Review Monday");
+	state = "Review Tuesday";
+	const second = await prompt();
+	expect(second).toContain("Review Tuesday");
+	expect(second).not.toContain("Monday");
+	state = undefined;
+	expect(await prompt()).toBe(instructions);
+	state = "x".repeat(4097);
+	expect(await prompt()).toBe(instructions);
+	load.mockImplementationOnce(() => { throw Error("missing file"); });
+	expect(await prompt()).toContain("You are Lumen, the ship");
+	expect(load).toHaveBeenCalledTimes(5);
+	const other = await call(ownerFixture(), false, undefined, false, load);
+	expect(load).toHaveBeenCalledTimes(5);
+	other.stop.abort();
+});
 
 it("routes Lumen through Hub, not inference, and posts one transcript on hangup", async () => {
 	const owner = ownerFixture(), route = sessionConsult(), notify = vi.fn();
