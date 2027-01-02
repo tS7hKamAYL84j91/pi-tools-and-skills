@@ -614,6 +614,8 @@ it("routes Lumen through Hub, not inference, and posts one transcript on hangup"
 	try {
 		const setup = JSON.parse(f.sent[0]!).setup;
 		expect(setup.tools[0].functionDeclarations.map((x: { name: string }) => x.name)).toEqual(["message_gravitas"]);
+		expect(setup.generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName).toBe("Kore");
+		expect(setup.systemInstruction.parts[0].text).toContain("British English accent");
 		expect(setup.systemInstruction.parts[0].text).toContain("You are Lumen");
 		expect(setup.systemInstruction.parts[0].text).toContain("Project Web");
 		expect(setup.outputAudioTranscription).toEqual({});
