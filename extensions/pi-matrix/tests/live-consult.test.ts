@@ -623,16 +623,19 @@ it("routes Lumen through Hub, not inference, and posts one transcript on hangup"
 		f.receive(lumen("one"));
 		f.receive(lumen("two"));
 		expect(notify).toHaveBeenCalledTimes(2);
-		expect(liveAddresses()).toHaveLength(2);
+		expect(liveAddresses()).toHaveLength(1);
 		expect(replies(f)).toHaveLength(2);
 		owner.state.leaf = "after message_read";
-		for (const [, transport] of liveAddresses()) {
+		await vi.advanceTimersByTimeAsync(120001);
+		const [, transport] = liveAddresses()[0]!;
+		expect(transport.pendingCount("self")).toBe(2);
+		for (const remaining of [1, 0]) {
 			expect(transport.skipDuringShutdown).toBe(true);
 			expect((await transport.send({} as never, "self", "early")).accepted).toBe(false);
-			const [msg] = transport.receive("self");
+			const [msg] = transport.receive("self", undefined, 1);
 			expect(msg?.text).toBe("Which room?");
 			transport.ack("self", msg!.id);
-			expect(transport.pendingCount("self")).toBe(0);
+			expect(transport.pendingCount("self")).toBe(remaining);
 			expect((await transport.send({} as never, "self", "My password is private")).accepted).toBe(false);
 			expect((await transport.send({} as never, "self", "The library.")).accepted).toBe(true);
 			expect((await transport.send({} as never, "self", "again")).accepted).toBe(false);
@@ -671,7 +674,7 @@ it("retires the provider after a delivered Hub reply even if Jim interrupted its
 	f.stop.abort();
 });
 
-it.each(["hangup", "expire", "cancel", "switch"])("rejects stale Hub voice replies after %s", async mode => {
+it.each(["hangup", "cancel", "switch"])("rejects stale Hub voice replies after %s", async mode => {
 	const owner = ownerFixture(), route = sessionConsult();
 	route.replace(owner.consult);
 	const f = await call({ ...owner, consult: route.binding }, false, "", true);
@@ -680,13 +683,12 @@ it.each(["hangup", "expire", "cancel", "switch"])("rejects stale Hub voice repli
 		const [, transport] = liveAddresses()[0]!;
 		transport.ack("self", "one");
 		if (mode === "hangup") f.stop.abort();
-		if (mode === "expire") await vi.advanceTimersByTimeAsync(120001);
 		if (mode === "cancel") f.receive({ toolCallCancellation: { ids: ["one"] } });
 		if (mode === "switch") {
 			route.replace(ownerFixture().consult);
 			f.receive(lumen("late"));
 		}
-		expect(liveAddresses()).toHaveLength(0);
+		expect(liveAddresses()).toHaveLength(mode === "cancel" ? 1 : 0);
 		expect((await transport.send({} as never, "self", "late")).accepted).toBe(false);
 		expect(pushed(f)).toHaveLength(0);
 	} finally { f.stop.abort(); }

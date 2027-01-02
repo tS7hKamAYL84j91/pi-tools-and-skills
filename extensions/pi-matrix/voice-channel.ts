@@ -37,15 +37,50 @@ export function lumenMailbox(valid: () => boolean, lifetime: AbortSignal, status
 	};
 }
 
-// Each message has its own return address. A delayed reply cannot land on a later call.
+// One address per call. A delayed reply cannot land on a later call.
 export function voiceChannel(life: AbortSignal, current: () => boolean, send: (value: object) => void,
 	queue: BackgroundResult, status: (stage: string) => void, post: (text: string) => void) {
 	const transcript = createCallTranscript(512, true);
 	let switched = false;
-	const requests = new Map<string, () => void>();
+	const channel = `lumen/${randomUUID()}`;
+	const requests = new Map<string, InboundMessage>();
+	const read = new Set<string>();
+	const sending = new Map<string, AbortController>();
 	const seen = new Set<string>();
+	const active = () => !switched && !life.aborted && getChannels().get(channel) === transport && current();
 	let delivery = Promise.resolve();
-	function clear() { for (const cancel of requests.values()) cancel(); }
+	const transport: MessageTransport = {
+		skipDuringShutdown: true,
+		init() {}, prune() {}, cleanup: clear,
+		pendingCount: () => active() ? requests.size : 0,
+		receive: (_agent, _path, limit) => active() ? [...requests.values()].slice(0, limit) : [],
+		ack(_agent, id) {
+			if (active() && requests.delete(id)) { read.add(id); status("consult_hub_read"); }
+		},
+		async send(_peer, _from, reply) {
+			const id = read.values().next().value;
+			if (!id || !active() || !reply.trim() || reply.length > 768 || unsafeSpeech(reply))
+				return { accepted: false, immediate: false, error: "Voice reply unavailable or unsafe" };
+			read.delete(id);
+			const controller = new AbortController();
+			sending.set(id, controller);
+			status("consult_hub_replied");
+			delivery = delivery.then(async () => {
+				if (!controller.signal.aborted && active() && await queue({ kind: "answer", text: reply.trim() }, controller.signal, active))
+					status("consult_text_sent");
+			}).catch(() => status("consult_unavailable")).finally(() => { sending.delete(id); });
+			return { accepted: true, immediate: false, reference: id };
+		},
+	};
+	function clear() {
+		const unread = requests.size;
+		requests.clear();
+		read.clear();
+		for (const controller of sending.values()) controller.abort();
+		sending.clear();
+		if (getChannels().get(channel) === transport) unregisterChannel(channel);
+		if (unread) notifyChannel();
+	}
 	life.addEventListener("abort", () => {
 		clear();
 		const text = transcript.report();
@@ -53,50 +88,12 @@ export function voiceChannel(life: AbortSignal, current: () => boolean, send: (v
 		if (text && !switched) { try { post(text); } catch { status("consult_unavailable"); } }
 	}, { once: true });
 	function publish(id: string, text: string) {
-		const channel = "lumen/" + randomUUID(), ts = Date.now();
-		if (switched || !current() || life.aborted || requests.size >= 4 || getChannels().has(channel)) return false;
-		const controller = new AbortController();
-		const active = () => !controller.signal.aborted && !life.aborted && Date.now() < ts + 120000 && current();
-		let read = false;
-		function detach() {
-			if (getChannels().get(channel) === transport) {
-				unregisterChannel(channel);
-				if (!read) notifyChannel();
-			}
-		}
-		function cancel() {
-			detach();
-			requests.delete(id);
-			clearTimeout(timer);
-			controller.abort();
-		}
-		const transport: MessageTransport = {
-			skipDuringShutdown: true,
-			init() {}, prune() {}, cleanup: cancel,
-			pendingCount: () => !read && active() ? 1 : 0,
-			receive: (_agent, _path, limit) => !read && limit !== 0 && active()
-				? [{ id, from: "Lumen (private voice)", type: "request", text, ts }] : [],
-			ack(_agent, key) {
-				if (key === id && !read && active()) { read = true; status("consult_hub_read"); }
-			},
-			async send(_peer, _from, reply) {
-				if (!read || !active() || getChannels().get(channel) !== transport ||
-					!reply.trim() || reply.length > 768 || unsafeSpeech(reply))
-					return { accepted: false, immediate: false, error: "Voice reply unavailable or unsafe" };
-				detach();
-				status("consult_hub_replied");
-				delivery = delivery.then(async () => {
-					if (active() && await queue({ kind: "answer", text: reply.trim() }, controller.signal, active))
-						status("consult_text_sent");
-				}).catch(() => status("consult_unavailable")).finally(cancel);
-				return { accepted: true, immediate: false, reference: id };
-			},
-		};
-		const timer = setTimeout(cancel, 120000);
-		requests.set(id, cancel);
-		registerChannel(channel, transport);
+		if (switched || life.aborted || !current()) return false;
+		if (!getChannels().has(channel)) registerChannel(channel, transport);
+		if (!active()) return false;
+		requests.set(id, { id, from: "Lumen (private voice)", type: "request", text, ts: Date.now() });
 		try { notifyChannel(); status("consult_hub_queued"); return true; }
-		catch { cancel(); return false; }
+		catch { requests.delete(id); return false; }
 	}
 	return {
 		ownerChanged() { clear(); switched = true; transcript.clear(); },
@@ -114,7 +111,8 @@ export function voiceChannel(life: AbortSignal, current: () => boolean, send: (v
 			if (life.aborted || "serverContent" in event || "setupComplete" in event) return false;
 			const cancellation = event.toolCallCancellation;
 			if (isPlainObject(cancellation) && Array.isArray(cancellation.ids) && !event.toolCall) {
-				for (const id of cancellation.ids) requests.get(id)?.();
+				for (const id of cancellation.ids) { requests.delete(id); read.delete(id); sending.get(id)?.abort(); }
+				notifyChannel();
 				return true;
 			}
 			const t = event.toolCall;
